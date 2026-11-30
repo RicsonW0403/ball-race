@@ -130,15 +130,25 @@ export class Course {
     const custom = ['bridge', 'runin', 'snake', 'spiral'].includes(kind);
     if (!custom) this.box(seg, 0, -BOARD_T / 2, -L / 2, TRACK_W + WALL_T * 2, BOARD_T, L, { mat: fm, body: 'board' });
     const wallH = WALL_H - wallBottom;
+    seg.rails = [];
     for (const s of [-1, 1]) {
       if ((kind === 'runin' && s > 0) || kind === 'snake' || kind === 'spiral') continue;
-      this.box(seg, s * (TRACK_W / 2 + WALL_T / 2), wallBottom + wallH / 2, -L / 2, WALL_T, wallH, L + 0.5, { mat: this.matRail, body: 'board' });
+      seg.rails.push(this.box(seg, s * (TRACK_W / 2 + WALL_T / 2), wallBottom + wallH / 2, -L / 2, WALL_T, wallH, L + 0.5, { mat: this.matRail, body: 'board' }));
     }
+    // Rails overhang each end by 0.25 so they overlap the next board's rails, which start lower. Next to a
+    // hairpin they stop flush instead (the turn's curved walls overlap them), or the overhang juts into the curve.
+    if (prev?.turn) this.trimRails(seg, 0, -L - 0.25);
     // trestle legs down to the floor, like a workbench
     for (const z of kind === 'runin' ? [-0.4] : [-0.4, -L + 0.4]) for (const s of [-1, 1]) {
       this.legs.push(new THREE.Vector3(s * (TRACK_W / 2 + 0.25), 0, z).applyQuaternion(quat).add(origin));
     }
     return seg;
+  }
+
+  // Set the visible span of a segment's straight rails to local z0..z1 (colliders are left as they are).
+  trimRails(seg, z0, z1) {
+    for (const m of seg.rails || []) { m.scale.z = (z0 - z1) / (seg.L + 0.5); m.position.z = (z0 + z1) / 2; }
+    seg.railSpan = [z0, z1];
   }
 
   // Box in segment-local coords; body: 'board' | 'obst' | a body from chunkBody() | null. mat: null = collider only.
@@ -243,7 +253,7 @@ export class Course {
     for (const p of this.legs) {
       if (Math.hypot(p.x - C.x, p.z - C.z) < this.funnel.radius + 0.5) continue;   // would pierce the spiral bowl
       // or a mid-course bowl's plate further down (the plate is wider than the rails)
-      if (this.bowls.some(B => !B.final && B.center.y < p.y - 0.5 && Math.abs(p.x - B.center.x) < B.radius + 0.15 && Math.abs(p.z - B.center.z) < B.radius + 0.15)) continue;
+      if (this.bowls.some(B => !B.final && B.center.y < p.y - 0.5 && Math.abs(p.x - B.center.x) < B.half + 0.15 && Math.abs(p.z - B.center.z) < B.half + 0.15)) continue;
       const h = p.y - this.floorY;
       const leg = new THREE.Mesh(new THREE.BoxGeometry(0.18, h, 0.18), this.matDark);
       leg.position.set(p.x, this.floorY + h / 2, p.z); leg.castShadow = true;
@@ -425,7 +435,8 @@ export class Course {
     const C = edge.clone().addScaledVector(seg.fwd, Rb); C.y = edge.y - 0.12 - depth;
     const holeLocal = C.clone().sub(seg.origin).applyQuaternion(seg.inv);
     const drop = fall - holeLocal.y;   // catch floor, segment-local depth below the board plane
-    const farZ = -entry - 2 * Rb * Math.cos(seg.slope) - 0.15;   // local z just past the bowl's far rim
+    const PH = Rb + 0.2;   // half-size of the square plate the bowl is carved into (the rim sits fully on it)
+    const farZ = -entry - (Rb + PH) * Math.cos(seg.slope);   // local z of the plate's far edge
 
     // entry board, rails, and the guide wall into the left lane
     const W = TRACK_W + WALL_T * 2;
@@ -434,9 +445,6 @@ export class Course {
     const xa = TRACK_W / 2, za = -0.1, xb = -0.15, zb = -entry;
     const glen = Math.hypot(xa - xb, za - zb), gang = Math.atan2(xb - xa, zb - za);
     this.box(seg, (xa + xb) / 2, 0.25, (za + zb) / 2, 0.12, 0.5, glen, { mat: this.matRail, body: 'board', rot: [0, gang, 0] });
-    // both rails carry on over the plate to where the cone begins
-    const railEnd = Math.sqrt(Rb * Rb - (TRACK_W / 2 + WALL_T / 2) ** 2);
-    for (const s of [-1, 1]) this.box(seg, s * (TRACK_W / 2 + WALL_T / 2), 0.15, -entry - (Rb - railEnd) / 2, WALL_T, 0.8, Rb - railEnd + 0.1, { mat: this.matRail, body: 'board' });
 
     // catch board below: full length under the bowl, low side walls under it, full rails after it
     this.box(seg, 0, -drop - BOARD_T / 2, -(entry + L) / 2, W, BOARD_T, L - entry, { mat: this.matBoard, body: 'board' });
@@ -463,34 +471,76 @@ export class Course {
     const P = C.clone().addScaledVector(seg.right, ex).addScaledVector(seg.fwd, -ez);
     const spin = Math.sign((P.z - C.z) * seg.fwd.x - (P.x - C.x) * seg.fwd.z) || 1;
     const bowl = { center: C, radius: Rb, hole, depth, tilt, spin, seg, along0: entry, inScale: 0.6, lipBrake: 0.04,
-      bottom: C.y - 0.25, top: C.y + depth + 0.8 };
+      bottom: C.y - 0.25, top: C.y + depth + 0.8, half: PH };
     this.bowls.push(bowl);
     seg.bowl = bowl;
 
-    // visuals: a square wooden plate with the cone carved into it, a spiral groove painted on the cone
+    // Visuals, in a level frame at the bowl centre: x = right of travel, -z = forward (the plate is level,
+    // the boards around it slope). A square wooden plate with the cone carved into it, a solid rim wall on
+    // it, and panels boxing it in down to the catch board, with a tunnel mouth where marbles roll out.
     const group = new THREE.Group(); group.position.copy(C); group.rotation.y = this.yaw; this.root.add(group);
-    const wood = woodTexture('#d4a36c', '#a8743f', 21);
+    const yawQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.yaw);
+    const wood = woodTexture('#d4a36c', '#a8743f', 21).clone();
+    wood.wrapS = wood.wrapT = THREE.RepeatWrapping; wood.repeat.set(0.25, 0.25); wood.needsUpdate = true;
+    const matPlate = new THREE.MeshStandardMaterial({ map: wood, roughness: 0.55 });
+    const rimMat = this.matRail.clone();
+    const front = Rb;   // the plate's near edge is where the entry board ends
+    // catch board's top surface height (relative to the bowl centre) at plate-frame z
+    const fA = new THREE.Vector3(0, -drop, -entry).applyQuaternion(seg.quat).add(seg.origin);
+    const fB = new THREE.Vector3(0, -drop, -L).applyQuaternion(seg.quat).add(seg.origin);
+    const dA = fA.clone().sub(C).dot(seg.fwd), dB = fB.clone().sub(C).dot(seg.fwd);
+    const floorAt = gz => fA.y + (fB.y - fA.y) * (-gz - dA) / (dB - dA) - C.y;
+    // solid panel from a 2D outline extruded by thickness t; axis 'x' = panel runs along z, 'z' = along x
+    const panel = (outline, t, axis, at, mat = matPlate) => {
+      const sh = new THREE.Shape(outline.map(([u, v]) => new THREE.Vector2(u, v)));
+      const m = new THREE.Mesh(new THREE.ExtrudeGeometry(sh, { depth: t, bevelEnabled: false }), mat);
+      if (axis === 'x') { m.rotation.y = Math.PI / 2; m.position.x = at; } else m.position.z = at;
+      m.castShadow = true; m.receiveShadow = true; group.add(m);
+    };
+
     const plateShape = new THREE.Shape();
-    plateShape.moveTo(-Rb, -Rb); plateShape.lineTo(Rb, -Rb); plateShape.lineTo(Rb, Rb); plateShape.lineTo(-Rb, Rb); plateShape.lineTo(-Rb, -Rb);
+    plateShape.moveTo(-PH, -front); plateShape.lineTo(PH, -front); plateShape.lineTo(PH, PH); plateShape.lineTo(-PH, PH); plateShape.lineTo(-PH, -front);
     plateShape.holes.push(new THREE.Path().absarc(0, 0, Rb, 0, Math.PI * 2, true));
-    const plate = new THREE.Mesh(new THREE.ExtrudeGeometry(plateShape, { depth: 0.16, bevelEnabled: false, curveSegments: 48 }),
-      new THREE.MeshStandardMaterial({ map: wood, roughness: 0.55 }));
+    const plate = new THREE.Mesh(new THREE.ExtrudeGeometry(plateShape, { depth: 0.16, bevelEnabled: false, curveSegments: 48 }), matPlate);
     plate.rotation.x = -Math.PI / 2; plate.position.y = depth - 0.16; plate.castShadow = true; plate.receiveShadow = true;
-    plate.material.map = wood.clone(); plate.material.map.repeat.set(0.25, 0.25); plate.material.map.wrapS = plate.material.map.wrapT = THREE.RepeatWrapping; plate.material.map.needsUpdate = true;
     group.add(plate);
     const pts = [];
     for (let i = 0; i <= 16; i++) { const r = hole + (Rb - hole) * (i / 16); pts.push(new THREE.Vector2(r, (r - hole) * Math.tan(tilt))); }
     pts.push(new THREE.Vector2(Rb, depth - 0.16), new THREE.Vector2(hole, -0.25));
     const cone = new THREE.Mesh(new THREE.LatheGeometry(pts, 64), new THREE.MeshStandardMaterial({ map: spiralTex(), roughness: 0.55, side: THREE.DoubleSide }));
     cone.receiveShadow = true; cone.castShadow = true; group.add(cone);
-    // rim wall (an arc, open at the lane) and a golden ring round the hole
-    const openA = [], step = Math.PI * 2 / 180;
-    for (let a = 0; a < Math.PI * 2; a += step) if (open(a)) openA.push(a);
-    const a0 = Math.max(...openA) + step, a1 = Math.min(...openA) + Math.PI * 2 - step;
-    const rim = new THREE.Mesh(new THREE.CylinderGeometry(Rb + 0.12, Rb + 0.12, 0.3, 64, 1, true, Math.PI / 2 - a1, a1 - a0), this.matRail.clone());
-    rim.material.side = THREE.DoubleSide; rim.position.y = depth + 0.15;
-    rim.castShadow = true;
-    const rimGroup = new THREE.Group(); rimGroup.position.copy(C); rimGroup.add(rim); this.root.add(rimGroup);
+
+    // panels: both sides full depth; the front under the entry board's end; the back split round a tunnel mouth
+    const T = WALL_T, laneHalf = TRACK_W / 2 + T, mouth = 0.75;
+    const side = [[PH, floorAt(-PH) - BOARD_T], [-front, floorAt(front) - BOARD_T], [-front, depth], [PH, depth]];   // (u = -z, v = y)
+    panel(side, T, 'x', -PH); panel(side, T, 'x', PH - T);
+    panel([[-PH, floorAt(front) - BOARD_T], [PH, floorAt(front) - BOARD_T], [PH, depth - 0.16], [-PH, depth - 0.16]], T, 'z', front - T);
+    const yb = floorAt(-PH) - BOARD_T;
+    for (const s of [-1, 1]) panel([[s * laneHalf, yb], [s * PH, yb], [s * PH, depth], [s * laneHalf, depth]], T, 'z', -PH);
+    panel([[-laneHalf, floorAt(-PH) + mouth], [laneHalf, floorAt(-PH) + mouth], [laneHalf, depth], [-laneHalf, depth]], T, 'z', -PH);
+
+    // solid rim wall on the plate, open between the rails; its ends bury into the rail stubs below.
+    // Rim and stubs are as tall as the entry board's rails where they meet (the plate sits 0.12 lower).
+    const RH = WALL_H + 0.12;
+    const openV = a => { const [x, z] = rel(a); return z > 0 && Math.abs(x * Rb) < TRACK_W / 2; };
+    const openA = [], step = Math.PI * 2 / 360;
+    for (let a = 0; a < Math.PI * 2; a += step) if (openV(a)) openA.push(a);
+    const a0 = Math.max(...openA) + step, a1 = Math.min(...openA) + Math.PI * 2 - step;   // closed arc, world angles
+    const rimShape = new THREE.Shape();   // world angle a is shape angle -a once laid flat
+    rimShape.absarc(0, 0, Rb + 0.16, -a1, -a0, false);
+    rimShape.absarc(0, 0, Rb, -a0, -a1, true);
+    const rim = new THREE.Mesh(new THREE.ExtrudeGeometry(rimShape, { depth: RH, bevelEnabled: false, curveSegments: 64 }), rimMat);
+    rim.rotation.x = -Math.PI / 2; rim.position.copy(C); rim.position.y += depth; rim.castShadow = true; rim.receiveShadow = true;
+    this.root.add(rim);
+    // short level rails on the plate carry the track's rails from the entry board to the rim
+    const railEnd = Math.sqrt(Rb ** 2 - (TRACK_W / 2 + T) ** 2);   // where the stub's outer face meets the cone's edge
+    for (const s of [-1, 1]) {
+      const x = s * (TRACK_W / 2 + T / 2), len = front - railEnd, gz = (front + railEnd) / 2;
+      const m = new THREE.Mesh(new THREE.BoxGeometry(T, RH, len), this.matRail);
+      m.position.set(x, depth + RH / 2, gz); m.castShadow = true; m.receiveShadow = true; group.add(m);
+      const off = new THREE.Vector3(x, depth + RH / 2, gz).applyQuaternion(yawQ);
+      body.addShape(new CANNON.Box(new CANNON.Vec3(T / 2, RH / 2, len / 2)), cv(off), toCQuat(yawQ));
+    }
     const ring = new THREE.Mesh(new THREE.TorusGeometry(hole + 0.03, 0.035, 8, 40), new THREE.MeshStandardMaterial({ color: 0xffc94a, metalness: 0.9, roughness: 0.25 }));
     ring.rotation.x = Math.PI / 2; ring.position.y = 0.01; group.add(ring);
   }
@@ -613,7 +663,8 @@ export class Course {
   // Floor: a smooth trimesh (helicoid); walls: short boxes along both arcs.
   modTurn() {
     const prev = this.segments[this.segments.length - 1];
-    const S = prev.end.clone(); S.y -= prev.nextDrop ?? 0.05;
+    if (prev.rails) this.trimRails(prev, prev.railSpan?.[0] ?? 0.25, -prev.L);
+    const S = prev.end.clone(); S.y -= prev.nextDrop ?? 0.01;   // flush with the board before (a hair lower, so nothing catches)
     const f = prev.fwd.clone(), right = prev.right.clone(), R = TURN_R;
     const seg = { kind: 'turn', turn: true, S, origin: S.clone(), f, right, R, drop: TURN_DROP, bank: Math.tan(TURN_BANK),
       center: S.clone().addScaledVector(right, R), L: Math.PI * R, index: this.segments.length, startDist: this.dist, slope: 0 };
@@ -621,8 +672,9 @@ export class Course {
     this.segments.push(seg);
     this.dist += seg.L;
     this.yaw += Math.PI;
+    seg.nextDrop = 0.01;   // the next board starts flush with the turn's end (rails meet without a step)
 
-    const ri = R - TRACK_W / 2 - 0.08, ro = R + TRACK_W / 2 + 0.08, N = 42;
+    const ri = R - TRACK_W / 2, ro = R + TRACK_W / 2, N = 42;   // walls on the same line as the straights' rails
     // physics floor
     // Physics is split into SECTORS bodies, each centred on its own arc piece, so a marble is only
     // tested against the few shapes near it (a body's shapes are all checked once its bounds overlap).
@@ -656,15 +708,16 @@ export class Course {
     }
 
     // visuals: swept cross-sections (floor board + two rails)
-    const sweep = (poly, mat, uvScale = 1) => {
+    // walls run a little past both ends (ext, radians) so they overlap the straights' rails with no seam
+    const sweep = (poly, mat, ext = 0) => {
       const pos = [], uv = [], ind = [];
       for (let e = 0; e < poly.length; e++) {
         const [r0, h0] = poly[e], [r1, h1] = poly[(e + 1) % poly.length];
         const base = pos.length / 3;
         for (let i = 0; i <= N; i++) {
-          const phi = Math.PI * i / N;
+          const phi = -ext + (Math.PI + 2 * ext) * i / N;
           for (const [r, h] of [[r0, h0], [r1, h1]]) { const p = this.turnPoint(seg, phi, r); pos.push(p.x, p.y + h, p.z); }
-          uv.push(0, phi * R / 3 * uvScale, 1, phi * R / 3 * uvScale);
+          uv.push(0, phi * R / 3, 1, phi * R / 3);
           if (i < N) { const a = base + i * 2; ind.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
         }
       }
@@ -678,8 +731,8 @@ export class Course {
     const matFloor = this.matBoard.clone(); matFloor.side = THREE.DoubleSide;
     const matRail = this.matRail.clone(); matRail.side = THREE.DoubleSide;
     sweep([[ri, 0], [ro, 0], [ro, -BOARD_T], [ri, -BOARD_T]], matFloor);
-    sweep([[ro, -0.3], [ro, WALL_H], [ro + WALL_T, WALL_H], [ro + WALL_T, -0.3]], matRail);
-    sweep([[ri - WALL_T, -0.3], [ri - WALL_T, WALL_H], [ri, WALL_H], [ri, -0.3]], matRail);
+    sweep([[ro, -0.3], [ro, WALL_H], [ro + WALL_T, WALL_H], [ro + WALL_T, -0.3]], matRail, 0.06 / ro);
+    sweep([[ri - WALL_T, -0.3], [ri - WALL_T, WALL_H], [ri, WALL_H], [ri, -0.3]], matRail, 0.06 / ri);
   }
 
   // Point on a hairpin at angle phi (0..PI) and radius rho from its centre, on the floor surface.
