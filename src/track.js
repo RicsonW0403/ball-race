@@ -1,0 +1,900 @@
+// Builds the marble-race course: visual meshes + cannon-es colliders that share one layout.
+// The course is a zig-zag tower: LEVELS levels of tilted wooden boards ("segments"), each carrying
+// one obstacle module. Levels alternate between two side-by-side columns and directions (-Z, +Z),
+// joined by banked hairpin turns, and the last level ends in a spiral funnel with a finish cup below.
+import * as THREE from 'three';
+import * as CANNON from 'cannon-es';
+import { mdfTexture, woodTexture, feltTexture, rng } from './textures.js';
+
+export const MARBLE_R = 0.2;
+export const TRACK_W = 3.0;
+const WALL_T = 0.15, WALL_H = 0.6, BOARD_T = 0.2;
+export const GROUP = { BOARD: 1, OBST: 2, MARBLE: 4 };
+
+export const MODULE_INFO = {
+  start:  { name: 'Starting Gate' },
+  plain:  { name: 'Straight' },
+  turn:   { name: 'Hairpin',        line: 'Hairpin turn! Hug the wall!' },
+  wedges: { name: 'Wedge Gauntlet', line: 'Into the wedges — who finds the gap?' },
+  pegs:   { name: 'Peg Forest',     line: 'The peg forest! Pure luck now!' },
+  slalom: { name: 'S-Bend Slalom',  line: 'S-bends! Left, right, left!' },
+  blocks: { name: 'Block Party',    line: 'Toy blocks everywhere!' },
+  bridge: { name: 'Chopstick Bridge', line: 'Chopstick bridge — don\'t fall!' },
+  buffer: { name: 'Felt Buffer',    line: 'Felt buffer zone — everyone slows down!' },
+  speed:  { name: 'Speedway',       line: 'Speedway! Full throttle!' },
+  snake:  { name: 'Snake Grooves',  line: 'Snake grooves! Every lane wiggles!' },
+  spiral: { name: 'Spiral Drop',    line: 'Spiral bowl! Round and round and down the hole!' },
+  jar:    { name: 'Marble Jar',     line: 'Glass jars on the track — go around!' },
+  rods:   { name: 'Steel Rails',    line: 'Steel rails! Ride them across!' },
+  runin:  { name: 'Final Chute',    line: 'Final chute — here comes the spiral!' },
+};
+export const SHUFFLE_MODULES = ['wedges', 'pegs', 'slalom', 'blocks', 'bridge', 'buffer', 'speed', 'snake', 'spiral', 'jar', 'rods'];
+
+export const LEVELS = 5;                 // odd, so the last level heads -Z like the first
+const TURN_R = 2.4;                      // hairpin centreline radius; the columns sit 2R apart
+const TURN_DROP = 2.0, TURN_BANK = THREE.MathUtils.degToRad(8);
+const PLAIN_SLOPE = 14;
+// [length along the board, slope in degrees] of each module
+const DIMS = {
+  start: [4, 12], wedges: [9, 14], pegs: [8, 15], slalom: [10, 16], blocks: [8, 14],
+  buffer: [8, 14], speed: [9, 15.5], bridge: [7.5, 13], runin: [6.5, 13], snake: [10, 13], spiral: [8, 12],
+  jar: [8, 14], rods: [10, 14.5],
+};
+// Mid-course spiral bowl: entry board length, bowl radius, hole radius, cone tilt, hole-to-catch-floor drop
+const SPIRAL = { entry: 2.0, radius: 2.0, hole: 0.38, tilt: THREE.MathUtils.degToRad(13), fall: 0.9 };
+const run = k => DIMS[k][0] * Math.cos(THREE.MathUtils.degToRad(DIMS[k][1]));   // horizontal length
+
+// n obstacle modules: every module once and the Spiral Drop twice (shuffled), then random repeats;
+// never the same module twice in a row.
+export function randomCourse(n, rand = Math.random) {
+  const out = [];
+  let bag = [];
+  while (out.length < n) {
+    if (!bag.length) bag = out.length ? [...SHUFFLE_MODULES] : [...SHUFFLE_MODULES, 'spiral'];
+    const ok = bag.filter(k => k !== out[out.length - 1]);
+    if (!ok.length) { bag.push(...SHUFFLE_MODULES); continue; }   // only a repeat of the last one is left
+    const k = ok[Math.floor(rand() * ok.length)];
+    bag.splice(bag.indexOf(k), 1);
+    out.push(k);
+  }
+  return out;
+}
+
+const _q = new THREE.Quaternion(), _e = new THREE.Euler(), _v = new THREE.Vector3();
+const toCQuat = q => new CANNON.Quaternion(q.x, q.y, q.z, q.w);
+const cv = v => new CANNON.Vec3(v.x, v.y, v.z);
+
+export class Course {
+  constructor(scene, world, mats, seed = Date.now()) {
+    this.scene = scene;
+    this.world = world;
+    this.mats = mats;
+    // Smooth, low-bounce hairpin walls: marbles ride them round the turn, so grip there would brake them.
+    this.slickMat = new CANNON.Material({ friction: 0.12, restitution: 0.3 });
+    this.rand = rng(seed);
+    this.root = new THREE.Group();
+    scene.add(this.root);
+    this.segments = [];
+    this.bodies = [];
+    this.dampZones = [];   // { seg, z0, z1 } in local coords
+    this.legs = [];        // trestle-leg tops; legs are built once the floor height is known
+    this.bowls = [];       // spiral bowls (mid-course ones and the final funnel), see bowlAt()
+    this.cursor = new THREE.Vector3(0, 0, 0);
+    this.yaw = 0;          // current heading: 0 = -Z, PI = +Z
+    this.dist = 0;         // route distance at the end of the last segment
+    this.floorY = -Infinity;
+
+    const mdf = mdfTexture();
+    this.matBoard = new THREE.MeshStandardMaterial({ map: mdf, roughness: 0.85 });
+    this.matRail = new THREE.MeshStandardMaterial({ map: woodTexture(), roughness: 0.6 });
+    this.matWhite = new THREE.MeshStandardMaterial({ color: 0xf4f2ee, roughness: 0.5 });
+    this.matFelt = new THREE.MeshStandardMaterial({ map: feltTexture(), roughness: 1 });
+    this.matDark = new THREE.MeshStandardMaterial({ map: woodTexture('#8a6a4a', '#5a4028', 9), roughness: 0.7 });
+    this.matStick = new THREE.MeshStandardMaterial({ map: woodTexture('#e9cf9f', '#c7a56e', 5), roughness: 0.5 });
+    this.matGroove = new THREE.MeshStandardMaterial({ map: woodTexture('#dcb37f', '#b0824e', 13), roughness: 0.55 });
+    this.matSteel = new THREE.MeshStandardMaterial({ color: 0xd4d8de, metalness: 0.95, roughness: 0.22 });
+    this.matSponge = new THREE.MeshStandardMaterial({ color: 0xf5d31c, roughness: 0.95 });
+  }
+
+  rnd(a, b) { return a + (b - a) * this.rand(); }
+
+  // ---------- segment scaffolding ----------
+  addSegment(kind, L, slopeDeg, drop = 0.35, wallBottom = -BOARD_T) {
+    const prev = this.segments[this.segments.length - 1];
+    if (prev?.nextDrop) drop = prev.nextDrop;
+    const origin = prev ? prev.end.clone().add(new THREE.Vector3(0, -drop, 0)) : this.cursor.clone();
+    const slope = THREE.MathUtils.degToRad(slopeDeg);
+    const quat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.yaw)
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -slope));
+    const end = origin.clone().add(new THREE.Vector3(0, 0, -L).applyQuaternion(quat));
+    const group = new THREE.Group();
+    group.position.copy(origin); group.quaternion.copy(quat);
+    this.root.add(group);
+
+    const mk = (grp) => {
+      const b = new CANNON.Body({ type: CANNON.Body.STATIC, material: grp === GROUP.BOARD ? this.mats.board : this.mats.obst,
+        collisionFilterGroup: grp, collisionFilterMask: GROUP.MARBLE });
+      b.position.copy(cv(origin)); b.quaternion.copy(toCQuat(quat));
+      this.world.addBody(b); this.bodies.push(b);
+      return b;
+    };
+    const seg = { kind, L, slope, origin, quat, inv: quat.clone().invert(), end, group, board: mk(GROUP.BOARD), obst: mk(GROUP.OBST),
+      index: this.segments.length, startDist: this.dist,
+      fwd: new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)), right: new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw)) };
+    this.segments.push(seg);
+    this.dist += L;
+
+    // floor + side rails
+    const fm = this.matBoard.clone(); fm.map = this.matBoard.map.clone(); fm.map.repeat.set(1, L / 3); fm.map.needsUpdate = true;
+    // bridge and run-in build their own (partial) floors and rails
+    const custom = ['bridge', 'runin', 'snake', 'spiral'].includes(kind);
+    if (!custom) this.box(seg, 0, -BOARD_T / 2, -L / 2, TRACK_W + WALL_T * 2, BOARD_T, L, { mat: fm, body: 'board' });
+    const wallH = WALL_H - wallBottom;
+    for (const s of [-1, 1]) {
+      if ((kind === 'runin' && s > 0) || kind === 'snake' || kind === 'spiral') continue;
+      this.box(seg, s * (TRACK_W / 2 + WALL_T / 2), wallBottom + wallH / 2, -L / 2, WALL_T, wallH, L + 0.5, { mat: this.matRail, body: 'board' });
+    }
+    // trestle legs down to the floor, like a workbench
+    for (const z of kind === 'runin' ? [-0.4] : [-0.4, -L + 0.4]) for (const s of [-1, 1]) {
+      this.legs.push(new THREE.Vector3(s * (TRACK_W / 2 + 0.25), 0, z).applyQuaternion(quat).add(origin));
+    }
+    return seg;
+  }
+
+  // Box in segment-local coords; body: 'board' | 'obst' | a body from chunkBody() | null. mat: null = collider only.
+  box(seg, x, y, z, w, h, d, { mat, body = null, rot = [0, 0, 0], cast = true } = {}) {
+    let m = null;
+    if (mat) {
+      m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      m.position.set(x, y, z); m.rotation.set(...rot);
+      m.castShadow = cast; m.receiveShadow = true;
+      seg.group.add(m);
+    }
+    if (body) {
+      _q.setFromEuler(_e.set(...rot));
+      const b = typeof body === 'string' ? seg[body] : body, o = b.localOrigin;
+      b.addShape(new CANNON.Box(new CANNON.Vec3(w / 2, h / 2, d / 2)), new CANNON.Vec3(x - (o?.x ?? 0), y - (o?.y ?? 0), z - (o?.z ?? 0)), toCQuat(_q));
+    }
+    return m;
+  }
+
+  // An extra static body in a segment's frame, centred at local z. Long runs of small colliders are split
+  // over several of these, so the broadphase only tests a marble against the shapes near it.
+  chunkBody(seg, z, material = this.mats.board) {
+    const b = new CANNON.Body({ type: CANNON.Body.STATIC, material, collisionFilterGroup: GROUP.BOARD, collisionFilterMask: GROUP.MARBLE });
+    b.localOrigin = new THREE.Vector3(0, 0, z);
+    b.position.copy(cv(b.localOrigin.clone().applyQuaternion(seg.quat).add(seg.origin)));
+    b.quaternion.copy(toCQuat(seg.quat));
+    this.world.addBody(b); this.bodies.push(b);
+    return b;
+  }
+
+  // Visual wall swept along a polyline of segment-local [x, z] points: thickness t, from height y0 to y1.
+  sweepWall(seg, pts, t, y0, y1, mat) {
+    const pos = [], uv = [], ind = [];
+    const n = pts.map((p, i) => {
+      const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+      const dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz);
+      return [dz / l, -dx / l];
+    });
+    let run = 0;
+    const strip = (fa, fb) => {   // one face: two edges per sample
+      const base = pos.length / 3;
+      run = 0;
+      pts.forEach((p, i) => {
+        if (i) run += Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]);
+        for (const [side, y, u] of [fa, fb]) pos.push(p[0] + n[i][0] * side * t / 2, y, p[1] + n[i][1] * side * t / 2), uv.push(u, run / 3);
+        if (i < pts.length - 1) { const a = base + i * 2; ind.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+      });
+    };
+    strip([-1, y0, 0], [-1, y1, 0.1]);
+    strip([-1, y1, 0], [1, y1, 0.1]);
+    strip([1, y1, 0], [1, y0, 0.1]);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setIndex(ind); g.computeVertexNormals();
+    const m = new THREE.Mesh(g, mat); m.castShadow = true; m.receiveShadow = true;
+    seg.group.add(m);
+  }
+
+  cyl(seg, x, y, z, r, h, n, { mat, body = 'obst', rot = [0, 0, 0] } = {}) {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, n), mat);
+    m.position.set(x, y, z); m.rotation.set(...rot); m.castShadow = true; m.receiveShadow = true;
+    seg.group.add(m);
+    if (body) {
+      _q.setFromEuler(_e.set(...rot));
+      seg[body].addShape(new CANNON.Cylinder(r, r, h, n), new CANNON.Vec3(x, y, z), toCQuat(_q));
+    }
+    return m;
+  }
+
+  // ---------- modules ----------
+  build(order) {
+    // Split the modules into levels (the inner levels take the remainder), then pad every level
+    // with a plain straight to the same length, so all hairpins line up at the two ends of the tower.
+    const n = order.length, counts = [];
+    for (let i = 0; i < LEVELS; i++) counts.push(Math.floor(n / LEVELS) + (i >= 1 && i <= n % LEVELS ? 1 : 0));
+    const levels = [];
+    for (let i = 0, k = 0; i < LEVELS; k += counts[i++]) levels.push(order.slice(k, k + counts[i]));
+    const extent = levels.map((lv, i) => lv.reduce((s, k) => s + run(k), 0) + (i === 0 ? run('start') : 0) + (i === LEVELS - 1 ? run('runin') : 0));
+    const full = Math.max(...extent);
+    this.levels = levels;
+
+    this.modStart();
+    levels.forEach((lv, i) => {
+      for (const k of lv) this['mod_' + k]();
+      const pad = full - extent[i];
+      if (pad > 0.2) this.mod_plain(pad / Math.cos(THREE.MathUtils.degToRad(PLAIN_SLOPE)));
+      if (i < LEVELS - 1) this.modTurn();
+    });
+    this.modRunIn();
+    this.modFunnel();
+    this.totalLen = this.runIn.startDist + this.runIn.L;
+    this.funnelProgress = this.totalLen + 10;   // progress values past this are inside the bowl
+    // The course starts at y=0 and runs downhill, so the floor goes in last, a little below the finish cup.
+    this.floorY = this.funnel.cupY - 2.5;
+    this.addLegs();
+    this.addRoom();
+  }
+
+  addLegs() {
+    const C = this.funnel.center;
+    for (const p of this.legs) {
+      if (Math.hypot(p.x - C.x, p.z - C.z) < this.funnel.radius + 0.5) continue;   // would pierce the spiral bowl
+      // or a mid-course bowl's plate further down (the plate is wider than the rails)
+      if (this.bowls.some(B => !B.final && B.center.y < p.y - 0.5 && Math.abs(p.x - B.center.x) < B.radius + 0.15 && Math.abs(p.z - B.center.z) < B.radius + 0.15)) continue;
+      const h = p.y - this.floorY;
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.18, h, 0.18), this.matDark);
+      leg.position.set(p.x, this.floorY + h / 2, p.z); leg.castShadow = true;
+      this.root.add(leg);
+    }
+    const top = this.funnel.cupY - 0.25;
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 1.1, top - this.floorY, 24), this.matDark);
+    col.position.set(C.x, (top + this.floorY) / 2, C.z); col.castShadow = true;
+    this.root.add(col);
+  }
+
+  modStart() {
+    const seg = this.addSegment('start', ...DIMS.start);
+    this.box(seg, 0, 0.25, 0.1, TRACK_W, 0.5, 0.15, { mat: this.matRail, body: 'board' });
+    // "START" block behind the grid
+    this.box(seg, 0, 0.45, 0.35, 2.2, 0.7, 0.35, { mat: [this.matStick, this.matStick, this.matStick, this.matStick, signMat('START'), this.matStick] });
+    // the chopstick gate the marbles wait behind (physics body kept separate so it can be lifted)
+    const gate = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, TRACK_W + 0.4, 10), this.matStick);
+    gate.rotation.z = Math.PI / 2; gate.position.set(0, 0.2, -0.75); gate.castShadow = true;
+    seg.group.add(gate);
+    const gb = new CANNON.Body({ type: CANNON.Body.STATIC, material: this.mats.board, collisionFilterGroup: GROUP.BOARD, collisionFilterMask: GROUP.MARBLE });
+    gb.addShape(new CANNON.Box(new CANNON.Vec3(TRACK_W / 2, 0.3, 0.06)), new CANNON.Vec3(0, 0.3, -0.75));
+    gb.position.copy(cv(seg.origin)); gb.quaternion.copy(toCQuat(seg.quat));
+    this.world.addBody(gb); this.bodies.push(gb);
+    this.gate = { mesh: gate, body: gb };
+    this.startSeg = seg;
+  }
+
+  startSlots(n) {
+    const seg = this.startSeg, out = [];
+    for (let i = 0; i < n; i++) {
+      const x = (i - (n - 1) / 2) * 0.55 + (Math.random() - 0.5) * 0.06;
+      out.push(new THREE.Vector3(x, MARBLE_R + 0.01, -0.4).applyQuaternion(seg.quat).add(seg.origin));
+    }
+    return out;
+  }
+
+  // Physics and visuals are split: the pre-simulation drops the collider at t=0, playback lifts the stick at GO.
+  removeGateBody() {
+    if (this.gate?.body) { this.world.removeBody(this.gate.body); this.gate.body = null; }
+  }
+
+  openGate() {
+    if (!this.gate) return;
+    this.removeGateBody();
+    this.gateOpen = 0.0001;
+  }
+
+  update(dt) {
+    if (this.gateOpen && this.gateOpen < 1) {
+      this.gateOpen = Math.min(1, this.gateOpen + dt * 2.5);
+      this.gate.mesh.position.y = 0.2 + this.gateOpen * 1.2;
+      this.gate.mesh.rotation.y = this.gateOpen * 0.5;
+    }
+    for (const s of this.spinners || []) s.rotation.y += dt * 1.2;
+  }
+
+  mod_wedges() {
+    const [L, sl] = DIMS.wedges, seg = this.addSegment('wedges', L, sl);
+    for (let row = 0, z = -1.4; z > -L + 1; row++, z -= 1.35) {
+      const xs = row % 2 ? [0] : [-0.68, 0.68];
+      for (const x of xs) {
+        // a tip points uphill (+z), slightly askew so marbles never balance on it
+        const rot = [0, this.rnd(0.12, 0.3) * (this.rand() < 0.5 ? -1 : 1), 0];
+        this.cyl(seg, x + this.rnd(-0.05, 0.05), 0.15, z, 0.3, 0.3, 3, { mat: this.matWhite, rot });
+      }
+      // wall deflector plates: inner end points downhill so nothing gets pinned against the rail
+      if (row % 2) for (const s of [-1, 1]) this.box(seg, s * 1.28, 0.15, z + 0.15, 0.08, 0.3, 0.55, { mat: this.matDark, body: 'obst', rot: [0, Math.atan2(-s * 0.45, -0.3), 0] });
+    }
+    this.dampZones.push({ seg, z0: 0, z1: -L, damp: 0.06 });
+  }
+
+  mod_pegs() {
+    const [L, sl] = DIMS.pegs, seg = this.addSegment('pegs', L, sl);
+    // Alternate rows: 3 free pegs, then 2 pegs + half-pegs set into the walls (no marble-trapping gaps).
+    const dz = 0.72;
+    for (let row = 0, z = -1.2; z > -L + 0.8; row++, z -= dz) {
+      const xs = row % 2 ? [-1.5, -0.39, 0.39, 1.5] : [-0.78, 0, 0.78];
+      for (const x0 of xs) {
+        const x = Math.abs(x0) === 1.5 ? x0 : x0 + this.rnd(-0.05, 0.05);
+        this.cyl(seg, x, 0.15, z, 0.06, 0.3, 10, { mat: this.matWhite });
+        const cap = new THREE.Mesh(new THREE.SphereGeometry(0.075, 12, 8), this.matWhite);
+        cap.position.set(x, 0.31, z); seg.group.add(cap);
+      }
+    }
+  }
+
+  mod_slalom() {
+    const [L, sl] = DIMS.slalom, seg = this.addSegment('slalom', L, sl);
+    // Fewer, shorter baffles at a more glancing angle: marbles weave instead of stopping dead.
+    const len = 1.3;
+    for (let i = 0, z = -1.6; z > -L + 1; i++, z -= 2.6) {
+      const s = i % 2 ? 1 : -1;
+      const x = s * (TRACK_W / 2 - len / 2);
+      this.box(seg, x, 0.2, z, len, 0.4, 0.14, { mat: this.matRail, body: 'obst', rot: [0, -s * 0.55, 0] });
+    }
+  }
+
+  mod_blocks() {
+    const [L, sl] = DIMS.blocks, seg = this.addSegment('blocks', L, sl);
+    const colors = [0xe23b3b, 0x2f6fe0, 0xf2c419, 0x2fae5a, 0x7a3fc4, 0xf07c22];
+    const placed = [];
+    for (let tries = 0; placed.length < 7 && tries < 300; tries++) {
+      const p = [this.rnd(-0.7, 0.7), this.rnd(-1.3, -L + 1.2)];
+      if (placed.some(q => Math.hypot(p[0] - q[0], p[1] - q[1]) < 1.05)) continue;
+      placed.push(p);
+      const s = 0.42;
+      const mat = new THREE.MeshStandardMaterial({ color: colors[placed.length % colors.length], roughness: 0.45 });
+      this.box(seg, p[0], s / 2, p[1], s, s, s, { mat, body: 'obst', rot: [0, this.rnd(0, Math.PI), 0] });
+    }
+  }
+
+  mod_buffer() {
+    const [L, sl] = DIMS.buffer, seg = this.addSegment('buffer', L, sl);
+    const felt = new THREE.Mesh(new THREE.PlaneGeometry(TRACK_W, 3.2), this.matFelt);
+    felt.rotation.x = -Math.PI / 2; felt.position.set(0, 0.006, -3.6); felt.receiveShadow = true;
+    seg.group.add(felt);
+    this.dampZones.push({ seg, z0: -2.0, z1: -5.2, damp: 0.5 });
+    // two angled sticks after the felt
+    // a V of sticks funnelling toward the centre (outer ends uphill, touching the rails)
+    for (const s of [-1, 1]) this.box(seg, s * 0.98, 0.06, -6.4, 1.1, 0.12, 0.12, { mat: this.matStick, body: 'obst', rot: [0, -s * 0.5, 0] });
+  }
+
+  mod_speed() {
+    const [L, sl] = DIMS.speed, seg = this.addSegment('speed', L, sl);
+    // painted chevrons
+    const chev = new THREE.MeshBasicMaterial({ color: 0xffd23a, transparent: true, opacity: 0.85 });
+    for (let z = -1.5; z > -L + 1; z -= 1.6) {
+      for (const s of [-1, 1]) {
+        const m = new THREE.Mesh(new THREE.PlaneGeometry(0.7, 0.12), chev);
+        m.rotation.set(-Math.PI / 2, 0, s * 0.6); m.position.set(s * 0.27, 0.004, z); seg.group.add(m);
+      }
+    }
+  }
+
+  // Carved snake grooves: three fixed serpentine lanes side by side. Each marble picks a lane at the mouth
+  // and has to follow its wiggle to the end. The outer walls double as rails; the wiggle fades in and out
+  // so they meet the neighbouring rails, and the walls are slick so the curves steer without braking.
+  mod_snake() {
+    const [L, sl] = DIMS.snake, seg = this.addSegment('snake', L, sl);
+    const gap = 0.88, A = this.rnd(0.22, 0.27), lambda = this.rnd(2.7, 3.2), ramp = 1.4, ds = 0.2;
+    const ss = u => { u = THREE.MathUtils.clamp(u, 0, 1); return u * u * (3 - 2 * u); };
+    const env = d => ss(d / ramp) * ss((L - d) / ramp);
+    const wig = d => A * env(d) * Math.sin(2 * Math.PI * (d - ramp * 0.5) / lambda);
+    this.box(seg, 0, -BOARD_T / 2, -L / 2, TRACK_W + WALL_T * 2, BOARD_T, L, { mat: this.matGroove, body: 'board' });
+    const chunks = [];
+    const chunk = d => chunks[Math.floor(d / 2.5)] ||= this.chunkBody(seg, -(Math.floor(d / 2.5) + 0.5) * 2.5, this.slickMat);
+    const wallMat = this.matStick.clone(); wallMat.side = THREE.DoubleSide;
+    for (let j = 0; j <= 3; j++) {
+      const outer = j === 0 || j === 3, x0 = (j - 1.5) * gap, xr = Math.sign(x0) * (TRACK_W / 2 + WALL_T / 2);
+      const d0 = outer ? 0 : 0.6, d1 = outer ? L : L - 0.6;
+      const t = outer ? WALL_T : 0.1, y0 = outer ? -BOARD_T : 0, y1 = outer ? WALL_H : 0.3;
+      const pts = [];
+      for (let d = d0; d <= d1 + 1e-6; d += ds) {
+        const x = outer ? THREE.MathUtils.lerp(xr, x0 + wig(d), env(d)) : x0 + wig(d);
+        pts.push([x, -Math.min(d, d1)]);
+      }
+      if (pts[pts.length - 1][1] !== -d1) pts.push([outer ? xr : x0 + wig(d1), -d1]);
+      this.sweepWall(seg, pts, t, y0, y1, wallMat);
+      for (let i = 0; i < pts.length - 1; i++) {
+        const [xa, za] = pts[i], [xb, zb] = pts[i + 1], len = Math.hypot(xb - xa, zb - za);
+        this.box(seg, (xa + xb) / 2, (y0 + y1) / 2, (za + zb) / 2, t, y1 - y0, len * 1.15,
+          { mat: null, body: chunk(-(za + zb) / 2), rot: [0, Math.atan2(xb - xa, zb - za), 0] });
+      }
+      // rounded noses on the dividers, so a marble arriving dead-centre glances off into a lane
+      if (!outer) for (const [x, z] of [pts[0], pts[pts.length - 1]]) this.cyl(seg, x, 0.15, z, 0.06, 0.3, 10, { mat: this.matStick });
+    }
+  }
+
+  // A mid-course spiral bowl, like the finish but smaller: a guide wall sends everyone into the left lane,
+  // the lane drops them tangentially into a wooden cone, they lap it and fall through the hole onto a
+  // catch board below, which carries on to the next module.
+  mod_spiral() {
+    const [L, sl] = DIMS.spiral, { entry, radius: Rb, hole, tilt, fall } = SPIRAL;
+    const depth = (Rb - hole) * Math.tan(tilt);
+    const seg = this.addSegment('spiral', L, sl);
+    // bowl centre: one radius past the end of the entry board, rim a little below the board edge
+    const edge = new THREE.Vector3(0, 0, -entry).applyQuaternion(seg.quat).add(seg.origin);
+    const C = edge.clone().addScaledVector(seg.fwd, Rb); C.y = edge.y - 0.12 - depth;
+    const holeLocal = C.clone().sub(seg.origin).applyQuaternion(seg.inv);
+    const drop = fall - holeLocal.y;   // catch floor, segment-local depth below the board plane
+    const farZ = -entry - 2 * Rb * Math.cos(seg.slope) - 0.15;   // local z just past the bowl's far rim
+
+    // entry board, rails, and the guide wall into the left lane
+    const W = TRACK_W + WALL_T * 2;
+    this.box(seg, 0, -BOARD_T / 2, -entry / 2, W, BOARD_T, entry, { mat: this.matBoard, body: 'board' });
+    for (const s of [-1, 1]) this.box(seg, s * (TRACK_W / 2 + WALL_T / 2), WALL_H / 2 - BOARD_T / 2, -entry / 2, WALL_T, WALL_H + BOARD_T, entry + 0.25, { mat: this.matRail, body: 'board' });
+    const xa = TRACK_W / 2, za = -0.1, xb = -0.15, zb = -entry;
+    const glen = Math.hypot(xa - xb, za - zb), gang = Math.atan2(xb - xa, zb - za);
+    this.box(seg, (xa + xb) / 2, 0.25, (za + zb) / 2, 0.12, 0.5, glen, { mat: this.matRail, body: 'board', rot: [0, gang, 0] });
+    // both rails carry on over the plate to where the cone begins
+    const railEnd = Math.sqrt(Rb * Rb - (TRACK_W / 2 + WALL_T / 2) ** 2);
+    for (const s of [-1, 1]) this.box(seg, s * (TRACK_W / 2 + WALL_T / 2), 0.15, -entry - (Rb - railEnd) / 2, WALL_T, 0.8, Rb - railEnd + 0.1, { mat: this.matRail, body: 'board' });
+
+    // catch board below: full length under the bowl, low side walls under it, full rails after it
+    this.box(seg, 0, -drop - BOARD_T / 2, -(entry + L) / 2, W, BOARD_T, L - entry, { mat: this.matBoard, body: 'board' });
+    for (const s of [-1, 1]) {
+      const x = s * (TRACK_W / 2 + WALL_T / 2);
+      this.box(seg, x, -drop + 0.2, (-entry + farZ) / 2, WALL_T, 0.4 + BOARD_T * 2, -farZ - entry, { mat: this.matRail, body: 'board' });
+      this.box(seg, x, (WALL_H - drop - BOARD_T) / 2, (farZ - L) / 2, WALL_T, WALL_H + drop + BOARD_T, L + farZ + 0.25, { mat: this.matRail, body: 'board' });
+    }
+    seg.nextDrop = drop + 0.05;
+
+    // the bowl: rim open along the whole near side between the rails. Lane marbles come in on the left;
+    // the right is open too, so a stray that hops the guide wall rolls into the bowl instead of sitting there.
+    const rel = a => { const v = new THREE.Vector3(Math.cos(a), 0, Math.sin(a)); return [v.dot(seg.right), -v.dot(seg.fwd)]; };
+    const open = a => { const [x, z] = rel(a); return z > 0 && Math.abs(x * Rb) < TRACK_W / 2 + 0.12; };
+    const body = this.bowlBody(C, { radius: Rb, hole, tilt, N: 28, M: 4, rimY: depth + 0.05, rimHalf: 0.3, skipRim: open });
+    // flat collar at rim height round the opening, so the lane meets the cone with no gap
+    for (let i = 0; i < 28; i++) {
+      const a = (i + 0.5) / 28 * Math.PI * 2;
+      if (!open(a) && !open(a - 0.25) && !open(a + 0.25)) continue;
+      const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -a);
+      body.addShape(new CANNON.Box(new CANNON.Vec3(0.35, 0.05, Math.PI * (Rb + 0.35) / 28 * 1.2)), new CANNON.Vec3((Rb + 0.33) * Math.cos(a), depth - 0.05, (Rb + 0.33) * Math.sin(a)), toCQuat(q));
+    }
+    const [ex, ez] = [-0.85, Rb];   // where the lane meets the bowl, in (right, back) coords from the centre
+    const P = C.clone().addScaledVector(seg.right, ex).addScaledVector(seg.fwd, -ez);
+    const spin = Math.sign((P.z - C.z) * seg.fwd.x - (P.x - C.x) * seg.fwd.z) || 1;
+    const bowl = { center: C, radius: Rb, hole, depth, tilt, spin, seg, along0: entry, inScale: 0.6, lipBrake: 0.04,
+      bottom: C.y - 0.25, top: C.y + depth + 0.8 };
+    this.bowls.push(bowl);
+    seg.bowl = bowl;
+
+    // visuals: a square wooden plate with the cone carved into it, a spiral groove painted on the cone
+    const group = new THREE.Group(); group.position.copy(C); group.rotation.y = this.yaw; this.root.add(group);
+    const wood = woodTexture('#d4a36c', '#a8743f', 21);
+    const plateShape = new THREE.Shape();
+    plateShape.moveTo(-Rb, -Rb); plateShape.lineTo(Rb, -Rb); plateShape.lineTo(Rb, Rb); plateShape.lineTo(-Rb, Rb); plateShape.lineTo(-Rb, -Rb);
+    plateShape.holes.push(new THREE.Path().absarc(0, 0, Rb, 0, Math.PI * 2, true));
+    const plate = new THREE.Mesh(new THREE.ExtrudeGeometry(plateShape, { depth: 0.16, bevelEnabled: false, curveSegments: 48 }),
+      new THREE.MeshStandardMaterial({ map: wood, roughness: 0.55 }));
+    plate.rotation.x = -Math.PI / 2; plate.position.y = depth - 0.16; plate.castShadow = true; plate.receiveShadow = true;
+    plate.material.map = wood.clone(); plate.material.map.repeat.set(0.25, 0.25); plate.material.map.wrapS = plate.material.map.wrapT = THREE.RepeatWrapping; plate.material.map.needsUpdate = true;
+    group.add(plate);
+    const pts = [];
+    for (let i = 0; i <= 16; i++) { const r = hole + (Rb - hole) * (i / 16); pts.push(new THREE.Vector2(r, (r - hole) * Math.tan(tilt))); }
+    pts.push(new THREE.Vector2(Rb, depth - 0.16), new THREE.Vector2(hole, -0.25));
+    const cone = new THREE.Mesh(new THREE.LatheGeometry(pts, 64), new THREE.MeshStandardMaterial({ map: spiralTex(), roughness: 0.55, side: THREE.DoubleSide }));
+    cone.receiveShadow = true; cone.castShadow = true; group.add(cone);
+    // rim wall (an arc, open at the lane) and a golden ring round the hole
+    const openA = [], step = Math.PI * 2 / 180;
+    for (let a = 0; a < Math.PI * 2; a += step) if (open(a)) openA.push(a);
+    const a0 = Math.max(...openA) + step, a1 = Math.min(...openA) + Math.PI * 2 - step;
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(Rb + 0.12, Rb + 0.12, 0.3, 64, 1, true, Math.PI / 2 - a1, a1 - a0), this.matRail.clone());
+    rim.material.side = THREE.DoubleSide; rim.position.y = depth + 0.15;
+    rim.castShadow = true;
+    const rimGroup = new THREE.Group(); rimGroup.position.copy(C); rimGroup.add(rim); this.root.add(rimGroup);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(hole + 0.03, 0.035, 8, 40), new THREE.MeshStandardMaterial({ color: 0xffc94a, metalness: 0.9, roughness: 0.25 }));
+    ring.rotation.x = Math.PI / 2; ring.position.y = 0.01; group.add(ring);
+  }
+
+  // Static collider for a cone-shaped bowl centred on C (world): rings of tilted boards from the hole out
+  // to the rim, plus a rim wall (skipping the angles skipRim(a) returns true for).
+  bowlBody(C, { radius: Rb, hole, tilt, N, M, rimY, rimHalf, skipRim = () => false }) {
+    const body = new CANNON.Body({ type: CANNON.Body.STATIC, material: this.mats.board, collisionFilterGroup: GROUP.BOARD, collisionFilterMask: GROUP.MARBLE });
+    body.position.copy(cv(C));
+    const th = 0.14, nrm = new THREE.Vector3();
+    for (let j = 0; j < M; j++) {
+      const r0 = hole + (Rb - hole) * (j / M), r1 = hole + (Rb - hole) * ((j + 1) / M), rm = (r0 + r1) / 2;
+      const radialLen = (r1 - r0) / Math.cos(tilt) * 1.06;
+      const tang = (2 * Math.PI * r1) / N * 1.12;
+      for (let i = 0; i < N; i++) {
+        const a = (i / N) * Math.PI * 2;
+        const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -a)
+          .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), tilt));
+        nrm.set(0, 1, 0).applyQuaternion(q);
+        const p = new THREE.Vector3(rm * Math.cos(a), (rm - hole) * Math.tan(tilt), rm * Math.sin(a)).addScaledVector(nrm, -th / 2);
+        body.addShape(new CANNON.Box(new CANNON.Vec3(radialLen / 2, th / 2, tang / 2)), cv(p), toCQuat(q));
+      }
+    }
+    for (let i = 0; i < N; i++) {
+      const a = (i / N) * Math.PI * 2;
+      if (skipRim(a)) continue;
+      const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -a);
+      const p = new THREE.Vector3((Rb + 0.1) * Math.cos(a), rimY, (Rb + 0.1) * Math.sin(a));
+      body.addShape(new CANNON.Box(new CANNON.Vec3(0.1, rimHalf, (2 * Math.PI * Rb) / N * 0.6)), cv(p), toCQuat(q));
+    }
+    this.world.addBody(body); this.bodies.push(body);
+    return body;
+  }
+
+  // Glass jars full of marbles standing on the board; the racers have to go round them. Each jar is set
+  // off-centre, leaving a gap of at least 1.5 marbles on its narrow side, so nobody gets pinned.
+  mod_jar() {
+    const [L, sl] = DIMS.jar, seg = this.addSegment('jar', L, sl);
+    const R = 0.5, H = 0.72, side = this.rand() < 0.5 ? -1 : 1;
+    const glass = new THREE.MeshStandardMaterial({ color: 0xe8f4f0, transparent: true, opacity: 0.22, roughness: 0.05, metalness: 0.1, depthWrite: false, side: THREE.DoubleSide });
+    const lip = new THREE.MeshStandardMaterial({ color: 0xf2fbf8, transparent: true, opacity: 0.55, roughness: 0.05 });
+    const palette = [[0xd8252a, 0x2e9a3e], [0x2f6fe0, 0xf2c419], [0xd8252a, 0xf4f2ee]][Math.floor(this.rand() * 3)];
+    [[side * this.rnd(0.25, 0.35), -2.3], [-side * this.rnd(0.25, 0.35), -5.6]].forEach(([x, z]) => {
+      this.cyl(seg, x, H / 2, z, R, H, 20, { mat: glass, body: 'obst' });
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(R - 0.02, 0.03, 8, 32), lip);
+      rim.rotation.x = Math.PI / 2; rim.position.set(x, H, z); seg.group.add(rim);
+      // the marbles inside: a loose pile, drawn as one instanced mesh
+      const n = 34, mini = new THREE.InstancedMesh(new THREE.SphereGeometry(0.085, 12, 8), new THREE.MeshStandardMaterial({ roughness: 0.15, metalness: 0.05 }), n);
+      const m4 = new THREE.Matrix4(), col = new THREE.Color();
+      for (let i = 0; i < n; i++) {
+        const layer = Math.floor(i / 9), a = this.rnd(0, Math.PI * 2), r = Math.sqrt(this.rand()) * (R - 0.13);
+        m4.setPosition(x + r * Math.cos(a), 0.09 + layer * 0.14 + this.rnd(0, 0.04), z + r * Math.sin(a));
+        mini.setMatrixAt(i, m4); mini.setColorAt(i, col.set(palette[this.rand() < 0.55 ? 0 : 1]));
+      }
+      mini.castShadow = true; seg.group.add(mini);
+    });
+  }
+
+  // Steel rods propped on sponge cubes, laid diagonally across the board in a zig-zag. Each rod runs from
+  // one rail to a little past the centre, so marbles ride along it, roll off its open end and get caught
+  // by the next one heading back. The rods sit at marble-centre height (a wall, not a bump to hop) and
+  // are slick, so the ride is fast.
+  mod_rods() {
+    const [L, sl] = DIMS.rods, seg = this.addSegment('rods', L, sl);
+    const first = this.rand() < 0.5 ? -1 : 1, y = 0.2, rr = 0.05, depth = 2.4;
+    for (let i = 0, z = -1.1; z - depth > -L + 0.8; i++, z -= depth + 0.25) {
+      const s = i % 2 ? -first : first;
+      // from just inside the rail (so there is no notch at the wall) to a little past the centre
+      const xa = s * (TRACK_W / 2 + 0.06), xb = -s * 0.45, za = z, zb = z - depth;
+      const len = Math.hypot(xb - xa, zb - za), dir = new THREE.Vector3(xb - xa, 0, zb - za).normalize();
+      const back = new THREE.Vector3(-dir.z, 0, dir.x); if (back.z > 0) back.negate();   // the rod's downhill side
+      const body = this.chunkBody(seg, (za + zb) / 2, this.slickMat);
+      this.box(seg, (xa + xb) / 2, y, (za + zb) / 2, 0.11, 0.12, len, { mat: null, body, rot: [0, Math.atan2(xb - xa, zb - za), 0] });
+      const rod = new THREE.Mesh(new THREE.CylinderGeometry(rr, rr, len, 12), this.matSteel);
+      rod.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+      rod.position.set((xa + xb) / 2, y, (za + zb) / 2); rod.castShadow = true; seg.group.add(rod);
+      // sponge cubes holding it up, tucked in behind the rod (never a ledge on the side marbles ride)
+      for (const t of [0.22, 0.92]) {
+        const px = xa + (xb - xa) * t + back.x * 0.1, pz = za + (zb - za) * t + back.z * 0.1;
+        this.box(seg, px, 0.07, pz, 0.2, 0.14, 0.2, { mat: this.matSponge, body: 'obst', rot: [0, Math.atan2(dir.x, dir.z), 0] });
+      }
+    }
+  }
+
+  mod_bridge() {
+    // Board, then three chopstick lanes over a gap; fallers drop to a felt catch-tray (slow) and rejoin.
+    const [L, sl] = DIMS.bridge, gapZ = -2.4, drop = 0.85;
+    const seg = this.addSegment('bridge', L, sl, 0.35, -drop - 0.1);
+    const fm = this.matBoard;
+    this.box(seg, 0, -BOARD_T / 2, gapZ / 2, TRACK_W + WALL_T * 2, BOARD_T, -gapZ, { mat: fm, body: 'board' });
+    // catch tray under the gap
+    this.box(seg, 0, -drop + 0.02 - BOARD_T / 2, (gapZ - L) / 2, TRACK_W, BOARD_T, L + gapZ + 0.6, { mat: this.matFelt, body: 'board' });
+    this.dampZones.push({ seg, z0: gapZ, z1: -L - 0.3, yBelow: -0.35, damp: 0.9 });
+    // lanes with funnel guides
+    const lanes = [-1.0, 0, 1.0];
+    for (const xc of lanes) {
+      const spreadEnd = xc === 0 ? 0.11 : 0.15; // outer lanes slowly widen — risky!
+      for (const s of [-1, 1]) {
+        const x0 = xc + s * 0.11, x1 = xc + s * spreadEnd, len = L + gapZ + 0.5;
+        const ang = Math.atan2(x1 - x0, len);
+        this.box(seg, (x0 + x1) / 2, -0.04, gapZ - len / 2 + 0.3, 0.07, 0.07, len, { mat: this.matStick, body: 'board', rot: [0, -ang, 0] });
+      }
+    }
+    // V-guides on the board leading into each lane
+    for (const xc of lanes) for (const s of [-1, 1]) {
+      const xa = THREE.MathUtils.clamp(xc + s * 0.5, -1.42, 1.42), xb = xc + s * 0.28, za = -0.5, zb = gapZ + 0.05;
+      const len = Math.hypot(xa - xb, za - zb), ang = Math.atan2(xb - xa, zb - za);
+      this.box(seg, (xa + xb) / 2, 0.15, (za + zb) / 2, 0.08, 0.3, len, { mat: this.matRail, body: 'obst', rot: [0, ang, 0] });
+    }
+    this.bridgeDrop = drop;
+    seg.nextDrop = drop + 0.05;
+  }
+
+  mod_plain(L) {
+    this.addSegment('plain', L, PLAIN_SLOPE);
+  }
+
+  // A banked, descending 180° hairpin to the other column. Always a right turn: from column 0
+  // heading -Z the other column is to the right, and from column 1 heading +Z it is too.
+  // Floor: a smooth trimesh (helicoid); walls: short boxes along both arcs.
+  modTurn() {
+    const prev = this.segments[this.segments.length - 1];
+    const S = prev.end.clone(); S.y -= prev.nextDrop ?? 0.05;
+    const f = prev.fwd.clone(), right = prev.right.clone(), R = TURN_R;
+    const seg = { kind: 'turn', turn: true, S, origin: S.clone(), f, right, R, drop: TURN_DROP, bank: Math.tan(TURN_BANK),
+      center: S.clone().addScaledVector(right, R), L: Math.PI * R, index: this.segments.length, startDist: this.dist, slope: 0 };
+    seg.end = this.turnPoint(seg, Math.PI, R);
+    this.segments.push(seg);
+    this.dist += seg.L;
+    this.yaw += Math.PI;
+
+    const ri = R - TRACK_W / 2 - 0.08, ro = R + TRACK_W / 2 + 0.08, N = 42;
+    // physics floor
+    // Physics is split into SECTORS bodies, each centred on its own arc piece, so a marble is only
+    // tested against the few shapes near it (a body's shapes are all checked once its bounds overlap).
+    const SECTORS = 6, NS = N / SECTORS, MS = 5;   // floor quads and wall boxes per sector
+    for (let k = 0; k < SECTORS; k++) {
+      const O = this.turnPoint(seg, Math.PI * (k + 0.5) / SECTORS, seg.R);
+      const verts = [], idx = [];
+      for (let i = k * NS; i <= (k + 1) * NS; i++) for (const r of [ri, ro]) { const p = this.turnPoint(seg, Math.PI * i / N, r).sub(O); verts.push(p.x, p.y, p.z); }
+      for (let i = 0; i < NS; i++) { const a = i * 2, b = a + 1, c = a + 2, d = a + 3; idx.push(a, c, b, b, c, d); }
+      const v = j => new THREE.Vector3(verts[j * 3], verts[j * 3 + 1], verts[j * 3 + 2]);
+      if (v(idx[1]).sub(v(idx[0])).cross(v(idx[2]).sub(v(idx[0]))).y < 0)   // make the floor face up
+        for (let i = 0; i < idx.length; i += 3) [idx[i + 1], idx[i + 2]] = [idx[i + 2], idx[i + 1]];
+      const body = new CANNON.Body({ type: CANNON.Body.STATIC, material: this.mats.board, collisionFilterGroup: GROUP.BOARD, collisionFilterMask: GROUP.MARBLE });
+      body.position.copy(cv(O));
+      body.addShape(new CANNON.Trimesh(verts, idx));
+      const walls = new CANNON.Body({ type: CANNON.Body.STATIC, material: this.slickMat, collisionFilterGroup: GROUP.BOARD, collisionFilterMask: GROUP.MARBLE });
+      walls.position.copy(cv(O));
+      // walls: short boxes along the outer and inner arcs
+      for (const [rc, edge] of [[ro + WALL_T / 2, ro], [ri - WALL_T / 2, ri]]) {
+        for (let i = 0; i < MS; i++) {
+          const phi = Math.PI * (k * MS + i + 0.5) / (SECTORS * MS);
+          const p = this.turnPoint(seg, phi, rc).sub(O);
+          const t = this.turnTangent(seg, phi);
+          const len = (Math.PI * edge / (SECTORS * MS)) * 1.25;
+          const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(-t.x, -t.z));
+          walls.addShape(new CANNON.Box(new CANNON.Vec3(WALL_T / 2, (WALL_H + 0.3) / 2, len / 2)), new CANNON.Vec3(p.x, p.y + (WALL_H - 0.3) / 2, p.z), toCQuat(q));
+        }
+      }
+      this.world.addBody(body); this.bodies.push(body);
+      this.world.addBody(walls); this.bodies.push(walls);
+    }
+
+    // visuals: swept cross-sections (floor board + two rails)
+    const sweep = (poly, mat, uvScale = 1) => {
+      const pos = [], uv = [], ind = [];
+      for (let e = 0; e < poly.length; e++) {
+        const [r0, h0] = poly[e], [r1, h1] = poly[(e + 1) % poly.length];
+        const base = pos.length / 3;
+        for (let i = 0; i <= N; i++) {
+          const phi = Math.PI * i / N;
+          for (const [r, h] of [[r0, h0], [r1, h1]]) { const p = this.turnPoint(seg, phi, r); pos.push(p.x, p.y + h, p.z); }
+          uv.push(0, phi * R / 3 * uvScale, 1, phi * R / 3 * uvScale);
+          if (i < N) { const a = base + i * 2; ind.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
+        }
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      g.setIndex(ind); g.computeVertexNormals();
+      const m = new THREE.Mesh(g, mat); m.castShadow = true; m.receiveShadow = true;
+      this.root.add(m);
+    };
+    const matFloor = this.matBoard.clone(); matFloor.side = THREE.DoubleSide;
+    const matRail = this.matRail.clone(); matRail.side = THREE.DoubleSide;
+    sweep([[ri, 0], [ro, 0], [ro, -BOARD_T], [ri, -BOARD_T]], matFloor);
+    sweep([[ro, -0.3], [ro, WALL_H], [ro + WALL_T, WALL_H], [ro + WALL_T, -0.3]], matRail);
+    sweep([[ri - WALL_T, -0.3], [ri - WALL_T, WALL_H], [ri, WALL_H], [ri, -0.3]], matRail);
+  }
+
+  // Point on a hairpin at angle phi (0..PI) and radius rho from its centre, on the floor surface.
+  // The floor descends evenly with phi and is banked (outer edge higher) mid-turn, level at both ends.
+  turnPoint(seg, phi, rho) {
+    const p = seg.center.clone().addScaledVector(seg.right, -rho * Math.cos(phi)).addScaledVector(seg.f, rho * Math.sin(phi));
+    p.y = seg.S.y - seg.drop * phi / Math.PI + seg.bank * Math.sin(phi) * (rho - seg.R);
+    return p;
+  }
+
+  turnTangent(seg, phi) {
+    return seg.right.clone().multiplyScalar(Math.sin(phi)).addScaledVector(seg.f, Math.cos(phi));
+  }
+
+  modRunIn() {
+    const [L, sl] = DIMS.runin, seg = this.addSegment('runin', L, sl);
+    // diagonal funnel wall shoving everyone into the left lane
+    const xa = 1.5, za = -0.8, xb = -0.65, zb = -4.6;
+    const len = Math.hypot(xa - xb, za - zb), ang = Math.atan2(xb - xa, zb - za);
+    this.box(seg, (xa + xb) / 2, 0.3, (za + zb) / 2, 0.15, 0.6, len, { mat: this.matRail, body: 'board', rot: [0, ang, 0] });
+    this.box(seg, -0.6, 0.3, (zb - L) / 2, 0.15, 0.6, L + zb + 0.2, { mat: this.matRail, body: 'board' });
+    // full-width floor up to the diagonal, then only the lane continues out over the spiral bowl
+    const W = TRACK_W + WALL_T * 2;
+    this.box(seg, 0, -BOARD_T / 2, zb / 2, W, BOARD_T, -zb, { mat: this.matBoard, body: 'board' });
+    const laneW = TRACK_W / 2 + WALL_T - 0.6 + 0.075;   // outer edge of left rail → right face of lane wall
+    this.box(seg, -W / 2 + laneW / 2, -BOARD_T / 2, (zb - L) / 2, laneW, BOARD_T, L + zb, { mat: this.matBoard, body: 'board' });
+    this.box(seg, TRACK_W / 2 + WALL_T / 2, 0.3 - BOARD_T / 2, zb / 2 + 0.25, WALL_T, 0.6 + BOARD_T, -zb + 0.5, { mat: this.matRail, body: 'board' });
+    this.runIn = seg;
+  }
+
+  modFunnel() {
+    const E = this.runIn.end;
+    const laneX = -1.1;
+    const Rb = 3.0, hole = 0.5, tilt = THREE.MathUtils.degToRad(13);
+    const depth = (Rb - hole) * Math.tan(tilt);
+    const C = new THREE.Vector3(E.x + laneX + 2.3, E.y - 0.9 - depth, E.z - 0.8);
+    // spin: orbit direction, the sign of the angular momentum about +Y of a marble leaving the lane
+    // heading -Z: L_y = rz*vx - rx*vz = rx (lane x relative to the bowl centre)
+    const spin = Math.sign(E.x + laneX - C.x) || 1;
+    this.funnel = { center: C, radius: Rb, hole, depth, tilt, spin, final: true, inScale: 1, bottom: -Infinity, top: E.y - 0.4 };
+    this.bowls.push(this.funnel);
+
+    this.bowlBody(C, { radius: Rb, hole, tilt, N: 36, M: 6, rimY: depth + 0.1, rimHalf: 0.45 });
+    const group = new THREE.Group(); group.position.copy(C); this.root.add(group);
+
+    // Visual: a smooth lathe bowl (wood). Physics: ring of tilted boxes.
+    const pts = [];
+    for (let i = 0; i <= 20; i++) { const r = hole + (Rb - hole) * (i / 20); pts.push(new THREE.Vector2(r, (r - hole) * Math.tan(tilt))); }
+    pts.push(new THREE.Vector2(Rb, depth + 0.5), new THREE.Vector2(Rb + 0.2, depth + 0.5), new THREE.Vector2(Rb + 0.2, -0.3), new THREE.Vector2(hole, -0.3));
+    const bowlTex = woodTexture('#d4a36c', '#a8743f', 21);
+    const bowl = new THREE.Mesh(new THREE.LatheGeometry(pts, 72), new THREE.MeshStandardMaterial({ map: bowlTex, roughness: 0.55, side: THREE.DoubleSide }));
+    bowl.receiveShadow = true; bowl.castShadow = true;
+    group.add(bowl);
+    // golden ring on the rim
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(Rb + 0.1, 0.06, 8, 72), new THREE.MeshStandardMaterial({ color: 0xffc94a, metalness: 0.9, roughness: 0.25 }));
+    ring.rotation.x = Math.PI / 2; ring.position.y = depth + 0.5; group.add(ring);
+
+
+    // Finish cup below the hole
+    const cupY = -1.5;
+    const cup = new CANNON.Body({ type: CANNON.Body.STATIC, material: this.mats.board, collisionFilterGroup: GROUP.BOARD, collisionFilterMask: GROUP.MARBLE });
+    cup.position.copy(cv(C));
+    cup.addShape(new CANNON.Box(new CANNON.Vec3(1.1, 0.1, 1.1)), new CANNON.Vec3(0, cupY - 0.1, 0));
+    for (const [x, z, w, d] of [[1.1, 0, 0.1, 1.2], [-1.1, 0, 0.1, 1.2], [0, 1.1, 1.2, 0.1], [0, -1.1, 1.2, 0.1]]) {
+      cup.addShape(new CANNON.Box(new CANNON.Vec3(w, 0.4, d)), new CANNON.Vec3(x, cupY + 0.3, z));
+    }
+    this.world.addBody(cup); this.bodies.push(cup);
+    const tray = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.0, 0.25, 40), this.matDark);
+    tray.position.set(0, cupY - 0.12, 0); tray.receiveShadow = true; group.add(tray);
+    const trayWall = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.2, 0.8, 40, 1, true), new THREE.MeshStandardMaterial({ color: 0xffc94a, metalness: 0.6, roughness: 0.3, side: THREE.DoubleSide, transparent: true, opacity: 0.35 }));
+    trayWall.position.set(0, cupY + 0.3, 0); group.add(trayWall);
+    // FINISH flag
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 2.2, 8), this.matStick);
+    pole.position.set(Rb + 0.3, depth + 1.4, -0.6); group.add(pole);
+    const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.7), new THREE.MeshStandardMaterial({ map: checkerTex(), side: THREE.DoubleSide }));
+    flag.position.set(Rb + 0.85, depth + 2.15, -0.6); group.add(flag);
+    this.funnel.cupY = C.y + cupY;
+  }
+
+  addRoom() {
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ map: tileTex(), roughness: 0.9 }));
+    floor.rotation.x = -Math.PI / 2; floor.position.y = this.floorY; floor.receiveShadow = true;
+    this.root.add(floor);
+  }
+
+  // Distance along the route, used for rankings, commentary and the camera.
+  // In a bowl it grows as the marble spirals in (and, in the finish bowl, as it drops), not as it laps.
+  progress(pos) {
+    const B = this.bowlAt(pos);
+    if (B?.final) {
+      const C = B.center, r = Math.hypot(pos.x - C.x, pos.z - C.z);
+      return this.funnelProgress + (B.radius - r) * 3 + (C.y - pos.y) * 5;
+    }
+    const loc = this.locate(pos);
+    return loc.seg.startDist + THREE.MathUtils.clamp(loc.along, -0.3, loc.seg.L + 0.3);
+  }
+
+  // The segment a world position is on (best match), with segment-local coords:
+  // x = right of travel, y = height above the floor, z = -distance along; fwd/right are world directions.
+  // Inside a bowl, `bowl` is set and fwd is the bowl segment's heading (not the orbit), so the camera stays calm.
+  locate(pos) {
+    const B = this.bowlAt(pos);
+    if (B?.final) {
+      const C = B.center;
+      return { kind: 'funnel', index: this.segments.length, x: pos.x - C.x, y: pos.y - C.y, z: pos.z - C.z, along: 0, fwd: new THREE.Vector3(0, 0, -1), right: new THREE.Vector3(1, 0, 0), score: 0, bowl: B };
+    }
+    if (B) {
+      const seg = B.seg, v = _v.set(pos.x, pos.y, pos.z).sub(seg.origin).applyQuaternion(seg.inv);
+      const r = Math.hypot(pos.x - B.center.x, pos.z - B.center.z);
+      const along = B.along0 + THREE.MathUtils.clamp(B.radius - r, 0, B.radius - B.hole);
+      return { seg, kind: seg.kind, index: seg.index, x: v.x, y: v.y, z: v.z, along, fwd: seg.fwd, right: seg.right, score: 0, bowl: B };
+    }
+    let best = null, bestScore = Infinity;
+    const v = _v;
+    for (const seg of this.segments) {
+      let x, y, along, fwd, right;
+      if (seg.turn) {
+        v.set(pos.x - seg.center.x, 0, pos.z - seg.center.z);
+        const a = -v.dot(seg.right), b = v.dot(seg.f);
+        const rho = Math.hypot(a, b);
+        const phiC = b < 0 ? (a < 0 ? Math.PI : 0) : Math.atan2(b, a);   // clamped to the turn's 0..PI
+        along = b < 0 ? (a < 0 ? seg.L - b : b) : phiC * seg.R;
+        x = seg.R - rho;
+        y = pos.y - (seg.S.y - seg.drop * phiC / Math.PI + seg.bank * Math.sin(phiC) * (rho - seg.R));
+        fwd = this.turnTangent(seg, phiC);
+        right = seg.right.clone().multiplyScalar(Math.cos(phiC)).addScaledVector(seg.f, -Math.sin(phiC));
+      } else {
+        v.set(pos.x, pos.y, pos.z).sub(seg.origin).applyQuaternion(seg.inv);
+        x = v.x; y = v.y; along = -v.z; fwd = seg.fwd; right = seg.right;
+      }
+      const score = Math.max(0, -along - 0.3, along - seg.L - 0.3) + Math.max(0, Math.abs(x) - 1.8) + Math.max(0, Math.abs(y - 0.2) - 1.2);
+      if (score < bestScore) { bestScore = score; best = { seg, kind: seg.kind, index: seg.index, x, y, z: -along, along, fwd, right, score }; }
+    }
+    return best;
+  }
+
+  // The spiral bowl a position is inside, if any: within the rim (plus a margin) and between the bowl's
+  // height bounds. The lower bound keeps a mid-course bowl from claiming marbles that already dropped
+  // onto the catch board beneath it; the finish bowl has none (falling through is the finish). Part of
+  // each bowl lies past the end of its feeding lane, so this is checked before any segment.
+  bowlAt(pos) {
+    for (const B of this.bowls) {
+      if (pos.y < B.bottom || pos.y > B.top) continue;
+      if (Math.hypot(pos.x - B.center.x, pos.z - B.center.z) < B.radius + 0.4) return B;
+    }
+    return null;
+  }
+
+  inBowl(pos) { return !!this.bowlAt(pos)?.final; }
+
+  // Compact, rounded location for test telemetry.
+  where(pos) {
+    const l = this.locate(pos);
+    return { kind: l.kind, x: +l.x.toFixed(2), y: +l.y.toFixed(2), z: +l.z.toFixed(2) };
+  }
+
+  // Extra damping for marbles inside a felt/buffer zone.
+  dampingAt(pos) {
+    if (this.bowlAt(pos)) return 0.04;   // a bowl's pace is set by the spiral governor
+    const local = _v;
+    for (const z of this.dampZones) {
+      local.copy(pos).sub(z.seg.origin).applyQuaternion(z.seg.inv);
+      if (local.z <= z.z0 && local.z >= z.z1 && Math.abs(local.x) < TRACK_W / 2 + 0.1) {
+        if (z.yBelow !== undefined && local.y > z.yBelow) continue;
+        if (local.y > 1) continue;
+        return z.damp;
+      }
+    }
+    return null;
+  }
+
+  dispose() {
+    for (const b of this.bodies) this.world.removeBody(b);
+    this.scene.remove(this.root);
+    this.root.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+  }
+}
+
+function signMat(text) {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 160;
+  const g = c.getContext('2d');
+  g.drawImage(woodTexture('#e9cf9f', '#c7a56e', 5).image, 0, 0, 512, 160);
+  g.fillStyle = '#2a2420'; g.font = 'bold 110px "Comic Sans MS", "Chalkboard SE", system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(text, 256, 88);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.MeshStandardMaterial({ map: t, roughness: 0.6 });
+}
+
+// Wood with a three-turn spiral groove for a mid-course bowl's cone (lathe UVs: u round, v outward).
+function spiralTex() {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 256;
+  const g = c.getContext('2d');
+  g.drawImage(woodTexture('#d4a36c', '#a8743f', 21).image, 0, 0, 512, 256);
+  for (const [col, w, dy] of [['rgba(80,48,20,0.55)', 7, 0], ['rgba(255,230,190,0.35)', 3, 6]]) {
+    g.strokeStyle = col; g.lineWidth = w;
+    for (let k = -3; k <= 0; k++) { g.beginPath(); g.moveTo(k * 512, dy); g.lineTo((k + 3) * 512, 240 + dy); g.stroke(); }
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = THREE.RepeatWrapping;
+  return t;
+}
+
+function checkerTex() {
+  const c = document.createElement('canvas'); c.width = 128; c.height = 80;
+  const g = c.getContext('2d');
+  for (let y = 0; y < 5; y++) for (let x = 0; x < 8; x++) { g.fillStyle = (x + y) % 2 ? '#111' : '#fff'; g.fillRect(x * 16, y * 16, 16, 16); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.magFilter = THREE.NearestFilter;
+  return t;
+}
+
+function tileTex() {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#d9d6cf'; g.fillRect(0, 0, 256, 256);
+  g.strokeStyle = '#bdb8ae'; g.lineWidth = 3; g.strokeRect(0, 0, 256, 256);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(100, 100);
+  return t;
+}

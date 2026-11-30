@@ -1,0 +1,45 @@
+// Synthesized sound effects (no audio files).
+let ctx, master;
+let muted = localStorage.getItem('marble-gacha-muted') === '1';
+
+function ac() {
+  if (!ctx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    ctx = new AC();
+    master = ctx.createGain();
+    master.gain.value = 0.5;
+    master.connect(ctx.destination);
+  }
+  if (ctx.state === 'suspended') ctx.resume();
+  return ctx;
+}
+
+export const isMuted = () => muted;
+export function toggleMute() {
+  muted = !muted;
+  localStorage.setItem('marble-gacha-muted', muted ? '1' : '0');
+  return muted;
+}
+
+function tone(freq, dur, { type = 'sine', vol = 0.3, slide = 0, delay = 0 } = {}) {
+  if (muted || !ac()) return;
+  const t = ctx.currentTime + delay;
+  const o = ctx.createOscillator(), g = ctx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t);
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, freq + slide), t + dur);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t + 0.01);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(master);
+  o.start(t); o.stop(t + dur + 0.05);
+}
+
+export const sfx = {
+  click: () => tone(660, 0.08, { type: 'triangle', vol: 0.2 }),
+  clack: (v = 1) => tone(1800 + Math.random() * 1200, 0.04, { type: 'square', vol: Math.min(0.12, 0.02 * v) }),
+  go: () => { tone(440, 0.2, { vol: 0.25 }); tone(880, 0.4, { vol: 0.25, delay: 0.2 }); },
+  beep: () => tone(440, 0.15, { vol: 0.2 }),
+  finish: () => [0, 4, 7, 12].forEach((n, i) => tone(523 * Math.pow(2, n / 12), 0.25, { type: 'square', vol: 0.08, delay: i * 0.1 })),
+};

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <title>Marble Derby — Grand Prix</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ccircle cx=%2250%22 cy=%2250%22 r=%2244%22 fill=%22%23e8344e%22/%3E%3Ccircle cx=%2236%22 cy=%2234%22 r=%2212%22 fill=%22%23fff%22 opacity=%22.7%22/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <canvas id="gl"></canvas>
+
+  <header id="topbar">
+    <button id="back-btn" class="icon-btn" hidden>‹</button>
+    <div class="logo-mini">MARBLE DERBY</div>
+    <div class="spacer"></div>
+    <button id="mute-btn" class="icon-btn">🔊</button>
+  </header>
+
+  <section id="screen-home" class="screen">
+    <div class="title">
+      <h1>MARBLE<br/>DERBY</h1>
+      <p>Grand Prix</p>
+    </div>
+    <div class="racer-card" id="home-racer"></div>
+    <div class="menu">
+      <button class="btn big primary" id="go-race">▶ RACE</button>
+      <button class="btn" id="go-collection">◎ MARBLES</button>
+      <div class="stats" id="home-stats"></div>
+    </div>
+  </section>
+
+  <section id="screen-collection" class="screen">
+    <h2 class="screen-title">The Marbles</h2>
+    <div class="grid" id="coll-grid"></div>
+    <div class="detail" id="coll-detail"></div>
+  </section>
+
+  <section id="screen-lineup" class="screen">
+    <h2 class="screen-title">Today's Race</h2>
+    <p class="course" id="lineup-course"></p>
+    <p class="hint">Tap a marble to <b>pick your winner</b>. The camera can follow it.</p>
+    <div class="lineup" id="lineup-list"></div>
+    <div class="lineup-actions">
+      <button class="btn" id="reroll">🔀 New lineup</button>
+      <button class="btn big primary" id="start-race">START RACE</button>
+    </div>
+  </section>
+
+  <div id="race-hud" hidden></div>
+
+  <section id="screen-results" class="screen"></section>
+
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
