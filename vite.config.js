@@ -7,4 +7,9 @@ export default defineConfig({
     // stop the warning while still catching real bloat.
     chunkSizeWarningLimit: 800,
   },
+  // `npm start` serves the built game with vite preview (used when hosted as a Render web service).
+  // Vite only answers requests for hosts it knows, so allow Render's domains.
+  preview: {
+    allowedHosts: ['.onrender.com'],
+  },
 });
