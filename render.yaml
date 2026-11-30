@@ -1,0 +1,18 @@
+# Render Blueprint: deploys the game as a static site (Vite build → dist/).
+# Render dashboard → New → Blueprint → pick this repo.
+services:
+  - type: web
+    name: ball-race
+    runtime: static
+    buildCommand: npm ci && npm run build
+    staticPublishPath: ./dist
+    envVars:
+      - key: NODE_VERSION              # Vite 8 needs Node 20.19+ / 22.12+
+        value: "22"
+      - key: PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD   # Playwright is only for the local test tools
+        value: "1"
+    headers:
+      # hashed build assets never change, so let browsers cache them for good
+      - path: /assets/*
+        name: Cache-Control
+        value: public, max-age=31536000, immutable
