@@ -1,0 +1,465 @@
+// Game data (rules, rooms, rounds, bets, guest players, ledger) and the money operations on it.
+//
+// Balances are integer cents and only change through moveMoney(), which is one conditional
+// UPDATE (it can't take a balance below zero, even with concurrent bets) plus a ledger row.
+// Every query inside a transaction runs on that transaction's handle (`tx`), never on `sql`.
+
+import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto'
+import { HttpError } from './http.ts'
+import type { Sql, Tx } from './db.ts'
+import { DEFAULT_RULES, storedOverrides, storedRules, type GameRules, type RoomOverrides } from './rules.ts'
+
+export type LedgerReason = 'signup' | 'bet' | 'refund' | 'payout' | 'jackpot' | 'admin'
+export type Phase = 'betting' | 'closed' | 'racing' | 'settled' | 'void'
+
+export interface Player {
+  id: string
+  name: string
+  balance: number
+  created_at: Date
+  last_seen_at: Date
+}
+
+export interface Room {
+  id: number
+  name: string
+  position: number
+  enabled: boolean
+  overrides: RoomOverrides
+  jackpot: number
+  best_time_ms: number | null
+  best_ball: string | null
+  best_round_id: number | null
+  rounds_played: number
+}
+
+export interface RoundRow {
+  id: number
+  room_id: number
+  number: number
+  phase: Phase
+  seed: number
+  course: string[]
+  result: string[]
+  salt: string
+  result_hash: string
+  rules: Record<string, unknown>
+  opens_at: Date
+  closes_at: Date
+  race_starts_at: Date | null
+  ends_at: Date | null
+  duration_ms: number | null
+  times: (number | null)[] | null
+  total_staked: number
+  total_returned: number
+  jackpot_added: number
+  jackpot_paid: number
+  settled_at: Date | null
+}
+
+export interface Bet {
+  id: number
+  round_id: number
+  room_id: number
+  player_id: string
+  ball: string
+  amount: number
+  payout: number
+  place: number | null
+  status: 'open' | 'won' | 'lost' | 'refunded'
+}
+
+export interface StoredRules {
+  rules: GameRules
+  /** Latest revision id; 0 while the defaults have never been saved. */
+  version: number
+  updatedAt: number | null
+}
+
+export interface Actor {
+  id: number
+  email: string
+}
+
+export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
+
+const roomOf = (r: Record<string, unknown>): Room => ({ ...(r as unknown as Room), overrides: storedOverrides(r.overrides) })
+
+export type Store = ReturnType<typeof createStore>
+
+export function createStore(sql: Sql) {
+  // ---------- money ----------
+
+  /** Change a balance by `delta` cents and record it. Must run inside a transaction (`tx`). */
+  async function moveMoney(tx: Tx, playerId: string, delta: number, reason: LedgerReason, refs: { roundId?: number; note?: string; adminId?: number } = {}): Promise<number> {
+    if (!Number.isInteger(delta)) throw new HttpError(400, 'Amounts are whole cents')
+    const [row] = await tx<{ balance: number }[]>`
+      update race_players set balance = balance + ${delta}
+      where id = ${playerId} and balance + ${delta} >= 0
+      returning balance`
+    if (!row) {
+      const [exists] = await tx`select 1 from race_players where id = ${playerId}`
+      throw exists ? new HttpError(400, 'Insufficient balance') : new HttpError(404, 'No such player')
+    }
+    await tx`
+      insert into race_ledger (player_id, amount, balance_after, reason, round_id, admin_id, note)
+      values (${playerId}, ${delta}, ${row.balance}, ${reason}, ${refs.roundId ?? null}, ${refs.adminId ?? null}, ${refs.note ?? null})`
+    return row.balance
+  }
+
+  return {
+    sql,
+    moveMoney,
+
+    // ---------- players ----------
+
+    /** A new guest with the starting demo balance. The token is returned once; only its hash is kept. */
+    async createGuest(name: string | undefined, startBalance: number) {
+      const token = randomBytes(24).toString('base64url')
+      const id = randomUUID()
+      const clean = name?.trim().slice(0, 24) || `Guest ${randomInt(1000, 9999)}`
+      await sql.begin(async (tx) => {
+        await tx`insert into race_players (id, token_hash, name) values (${id}, ${hashToken(token)}, ${clean})`
+        if (startBalance > 0) await moveMoney(tx, id, startBalance, 'signup')
+      })
+      const [player] = await sql<Player[]>`select id, name, balance, created_at, last_seen_at from race_players where id = ${id}`
+      return { token, player }
+    },
+
+    async playerByToken(token: string | undefined): Promise<Player | null> {
+      if (!token || token.length > 100) return null
+      const [p] = await sql<Player[]>`select id, name, balance, created_at, last_seen_at from race_players where token_hash = ${hashToken(token)}`
+      return p ?? null
+    },
+
+    async playerByAccount(authUserId: string): Promise<Player | null> {
+      const [p] = await sql<Player[]>`select id, name, balance, created_at, last_seen_at from race_players where auth_user_id = ${authUserId}`
+      return p ?? null
+    },
+
+    /**
+     * The wallet of a Neon Auth account. On the account's first sign-in it takes over the guest wallet the
+     * browser was using (`guestToken`), coins and history, and that guest token stops working; without a
+     * usable guest it starts a new wallet with the sign-up coins. Balances are never merged.
+     * `allowNew` runs before a new wallet is made (the sign-up rate limit).
+     */
+    async accountPlayer(a: { authUserId: string; name: string; guestToken?: string; startBalance: number; allowNew: () => void }) {
+      const cols = sql`id, name, balance, created_at, last_seen_at`
+      const name = a.name.trim().slice(0, 24)
+      return sql.begin(async (tx) => {
+        // one account, one wallet, even when two tabs sign in at once
+        await tx`select pg_advisory_xact_lock(hashtext(${'race_account:' + a.authUserId}))`
+        const [have] = await tx<Player[]>`select ${cols} from race_players where auth_user_id = ${a.authUserId}`
+        if (have) return { player: have, linked: 'existing' as const }
+        if (a.guestToken && a.guestToken.length <= 100) {
+          // the guest token is replaced by an unusable one: the wallet is reached through the account now
+          const [guest] = await tx<Player[]>`
+            update race_players set auth_user_id = ${a.authUserId}, token_hash = ${hashToken(randomBytes(24).toString('base64url'))},
+              name = coalesce(nullif(${name}, ''), name), last_seen_at = now()
+            where token_hash = ${hashToken(a.guestToken)} and auth_user_id is null
+            returning ${cols}`
+          if (guest) return { player: guest, linked: 'guest' as const }
+        }
+        a.allowNew()
+        const id = randomUUID()
+        await tx`
+          insert into race_players (id, token_hash, name, auth_user_id)
+          values (${id}, ${hashToken(randomBytes(24).toString('base64url'))}, ${name || `Player ${randomInt(1000, 9999)}`}, ${a.authUserId})`
+        if (a.startBalance > 0) await moveMoney(tx, id, a.startBalance, 'signup')
+        const [player] = await tx<Player[]>`select ${cols} from race_players where id = ${id}`
+        return { player, linked: 'new' as const }
+      })
+    },
+
+    async touchPlayer(id: string) {
+      await sql`update race_players set last_seen_at = now() where id = ${id} and last_seen_at < now() - interval '1 minute'`
+    },
+
+    async player(id: string): Promise<Player | null> {
+      const [p] = await sql<Player[]>`select id, name, balance, created_at, last_seen_at from race_players where id = ${id}`
+      return p ?? null
+    },
+
+    /** Credit (positive) or debit (negative) a player's coins as an admin; recorded in the ledger. */
+    async adjust(playerId: string, delta: number, note: string | undefined, adminId: number) {
+      return sql.begin((tx) => moveMoney(tx, playerId, delta, 'admin', { note, adminId }))
+    },
+
+    async listPlayers(q: string | undefined, limit: number, offset: number) {
+      const like = q ? `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null
+      const isId = q && /^[0-9a-f-]{36}$/i.test(q)
+      const where = like ? sql`where name ilike ${like} ${isId ? sql`or id = ${q}` : sql``}` : sql``
+      const players = await sql<(Player & { account: boolean })[]>`
+        select id, name, balance, created_at, last_seen_at, auth_user_id is not null as account from race_players ${where}
+        order by created_at desc limit ${limit} offset ${offset}`
+      const [{ count }] = await sql<{ count: number }[]>`select count(*) as count from race_players ${where}`
+      return { players, count }
+    },
+
+    async ledger(playerId: string, limit: number) {
+      return sql<{ id: number; amount: number; balance_after: number; reason: LedgerReason; round_id: number | null; admin_id: number | null; admin_email: string | null; note: string | null; created_at: Date }[]>`
+        select l.id, l.amount, l.balance_after, l.reason, l.round_id, l.admin_id, a.email as admin_email, l.note, l.created_at
+        from race_ledger l left join race_admins a on a.id = l.admin_id
+        where l.player_id = ${playerId} order by l.id desc limit ${limit}`
+    },
+
+    async playerBets(playerId: string, limit: number) {
+      return sql<(Bet & { room_name: string; round_number: number; created_at: Date })[]>`
+        select b.*, r.name as room_name, rd.number as round_number
+        from race_bets b join race_rooms r on r.id = b.room_id join race_rounds rd on rd.id = b.round_id
+        where b.player_id = ${playerId} order by b.id desc limit ${limit}`
+    },
+
+    async playerTotals() {
+      const [r] = await sql<{ players: number; balances: number }[]>`
+        select count(*) as players, coalesce(sum(balance), 0)::bigint as balances from race_players`
+      return r
+    },
+
+    // ---------- bets ----------
+
+    /**
+     * Stake `amount` cents on `ball` in an open round. The debit locks the player's row first,
+     * so one player's bets are serialized; the per-round limit is checked after it, and a refused
+     * bet rolls the whole transaction back.
+     */
+    async placeBet(input: { playerId: string; roundId: number; roomId: number; ball: string; amount: number; maxPerRound: number }) {
+      return sql.begin(async (tx) => {
+        const balance = await moveMoney(tx, input.playerId, -input.amount, 'bet', { roundId: input.roundId })
+        const [{ staked }] = await tx<{ staked: number }[]>`
+          select coalesce(sum(amount), 0)::bigint as staked from race_bets
+          where round_id = ${input.roundId} and player_id = ${input.playerId} and status = 'open'`
+        if (staked + input.amount > input.maxPerRound) {
+          throw new HttpError(400, `Bet limit is ${(input.maxPerRound / 100).toLocaleString('en')} coins per round`)
+        }
+        await tx`
+          insert into race_bets (round_id, room_id, player_id, ball, amount)
+          values (${input.roundId}, ${input.roomId}, ${input.playerId}, ${input.ball}, ${input.amount})
+          on conflict (round_id, player_id, ball) do update set amount = race_bets.amount + excluded.amount`
+        const bets = await tx<Bet[]>`select * from race_bets where round_id = ${input.roundId} and player_id = ${input.playerId} and status = 'open' order by id`
+        return { balance, bets }
+      })
+    },
+
+    /** Return a player's open stakes in a round (the Clear button). The ledger keeps the refund. */
+    async clearBets(playerId: string, roundId: number) {
+      return sql.begin(async (tx) => {
+        const bets = await tx<Bet[]>`
+          delete from race_bets where round_id = ${roundId} and player_id = ${playerId} and status = 'open' returning *`
+        let balance: number | null = null
+        for (const b of bets) balance = await moveMoney(tx, playerId, b.amount, 'refund', { roundId })
+        if (balance === null) [{ balance }] = await tx<{ balance: number }[]>`select balance from race_players where id = ${playerId}`
+        return { balance }
+      })
+    },
+
+    async betsOf(roundId: number, playerId: string) {
+      return sql<Bet[]>`select * from race_bets where round_id = ${roundId} and player_id = ${playerId} order by id`
+    },
+
+    async openBets(roundId: number) {
+      return sql<Bet[]>`select * from race_bets where round_id = ${roundId} and status = 'open'`
+    },
+
+    // ---------- rounds ----------
+
+    async createRound(r: Omit<RoundRow, 'id' | 'phase' | 'race_starts_at' | 'ends_at' | 'duration_ms' | 'times' | 'total_staked' | 'total_returned' | 'jackpot_added' | 'jackpot_paid' | 'settled_at'>) {
+      const [row] = await sql<{ id: number }[]>`
+        insert into race_rounds (room_id, number, seed, course, result, salt, result_hash, rules, opens_at, closes_at)
+        values (${r.room_id}, ${r.number}, ${r.seed}, ${sql.json(r.course)}, ${sql.json(r.result)}, ${r.salt}, ${r.result_hash},
+                ${sql.json(r.rules as never)}, ${r.opens_at}, ${r.closes_at})
+        returning id`
+      return row.id
+    },
+
+    /** Move a round to phase `to` only if it is still in one of `from`, so each change happens once. */
+    async markPhase(roundId: number, from: Phase[], to: Phase, extra: { race_starts_at?: Date; ends_at?: Date; duration_ms?: number; times?: (number | null)[] } = {}) {
+      const rows = await sql`
+        update race_rounds set phase = ${to},
+          race_starts_at = coalesce(${extra.race_starts_at ?? null}, race_starts_at),
+          ends_at = coalesce(${extra.ends_at ?? null}, ends_at),
+          duration_ms = coalesce(${extra.duration_ms ?? null}, duration_ms),
+          times = coalesce(${extra.times ? sql.json(extra.times) : null}, times)
+        where id = ${roundId} and phase in ${sql(from)}
+        returning id`
+      return rows.length > 0
+    },
+
+    /**
+     * Settle a round exactly once, in one transaction: pay every open bet by its marble's place,
+     * pay the jackpot share (one per player who backed the winner), and update the room's
+     * jackpot and Best Run record. Returns null when it was already settled or voided.
+     */
+    async settleRound(input: {
+      roundId: number
+      order: string[]
+      payoutsPct: number[]
+      jackpotShare: number
+      jackpotWinner: string | null
+      staked: number
+      jackpotAdded: number
+      room: { id: number; jackpot: number; rounds_played: number; best_time_ms: number | null; best_ball: string | null; best_round_id: number | null }
+    }) {
+      return sql.begin(async (tx) => {
+        const claimed = await tx`
+          update race_rounds set phase = 'settled', settled_at = now()
+          where id = ${input.roundId} and phase = 'racing' returning id`
+        if (!claimed.length) return null
+        const place = Object.fromEntries(input.order.map((id, i) => [id, i + 1]))
+        const bets = await tx<Bet[]>`select * from race_bets where round_id = ${input.roundId} and status = 'open' order by id for update`
+        let returned = 0
+        let jackpotPaid = 0
+        const paidPlayers = new Set<string>()
+        for (const b of bets) {
+          const p = place[b.ball]
+          const payout = Math.floor((b.amount * (input.payoutsPct[p - 1] ?? 0)) / 100)
+          if (input.jackpotShare && b.ball === input.jackpotWinner && !paidPlayers.has(b.player_id)) {
+            paidPlayers.add(b.player_id)
+            await moveMoney(tx, b.player_id, input.jackpotShare, 'jackpot', { roundId: input.roundId })
+            jackpotPaid += input.jackpotShare
+          }
+          await tx`update race_bets set place = ${p ?? null}, payout = ${payout}, status = ${payout > 0 ? 'won' : 'lost'} where id = ${b.id}`
+          if (payout > 0) await moveMoney(tx, b.player_id, payout, 'payout', { roundId: input.roundId })
+          returned += payout
+        }
+        await tx`
+          update race_rounds set total_returned = ${returned}, jackpot_paid = ${jackpotPaid},
+            total_staked = ${input.staked}, jackpot_added = ${input.jackpotAdded}
+          where id = ${input.roundId}`
+        const r = input.room
+        await tx`
+          update race_rooms set jackpot = ${r.jackpot}, rounds_played = ${r.rounds_played}, best_time_ms = ${r.best_time_ms},
+            best_ball = ${r.best_ball}, best_round_id = ${r.best_round_id}, updated_at = now()
+          where id = ${r.id}`
+        return { returned, jackpotPaid, bets: bets.length }
+      })
+    },
+
+    /** Void a round that can't finish (the server restarted mid-round, or it failed): refund every open bet. */
+    async voidRound(roundId: number) {
+      return sql.begin(async (tx) => {
+        const claimed = await tx`
+          update race_rounds set phase = 'void' where id = ${roundId} and phase in ('betting', 'closed', 'racing') returning id`
+        if (!claimed.length) return 0
+        const bets = await tx<Bet[]>`
+          update race_bets set status = 'refunded' where round_id = ${roundId} and status = 'open' returning *`
+        for (const b of bets) await moveMoney(tx, b.player_id, b.amount, 'refund', { roundId, note: 'round voided' })
+        return bets.length
+      })
+    },
+
+    async unfinishedRounds() {
+      return sql<{ id: number; room_id: number }[]>`select id, room_id from race_rounds where phase in ('betting', 'closed', 'racing')`
+    },
+
+    async rounds(roomId: number, opts: { limit: number; settledOnly?: boolean }) {
+      return sql<RoundRow[]>`
+        select * from race_rounds where room_id = ${roomId} ${opts.settledOnly ? sql`and phase = 'settled'` : sql``}
+        order by number desc limit ${opts.limit}`
+    },
+
+    async round(id: number): Promise<RoundRow | null> {
+      const [r] = await sql<RoundRow[]>`select * from race_rounds where id = ${id}`
+      return r ?? null
+    },
+
+    /** Money totals per room over all settled rounds. */
+    async roomTotals() {
+      const rows = await sql<{ room_id: number; rounds: number; staked: number; returned: number; jackpot_paid: number; jackpot_added: number }[]>`
+        select room_id, count(*) as rounds, coalesce(sum(total_staked), 0)::bigint as staked,
+               coalesce(sum(total_returned), 0)::bigint as returned, coalesce(sum(jackpot_paid), 0)::bigint as jackpot_paid,
+               coalesce(sum(jackpot_added), 0)::bigint as jackpot_added
+        from race_rounds where phase = 'settled' group by room_id`
+      return new Map(rows.map((r) => [r.room_id, r]))
+    },
+
+    // ---------- rooms ----------
+
+    async rooms(): Promise<Room[]> {
+      return (await sql`select * from race_rooms order by position, id`).map(roomOf)
+    },
+
+    async room(id: number): Promise<Room | null> {
+      const [r] = await sql`select * from race_rooms where id = ${id}`
+      return r ? roomOf(r) : null
+    },
+
+    /** Add rooms; "Room N" names continue the numbering unless a name is given for a single room. */
+    async addRooms(count: number, opts: { name?: string; enabled?: boolean; jackpot: number }) {
+      return sql.begin(async (tx) => {
+        await tx`select pg_advisory_xact_lock(hashtext('race_rooms'))`
+        const [{ last }] = await tx<{ last: number }[]>`select coalesce(max(position), 0) as last from race_rooms`
+        const rows = Array.from({ length: count }, (_, i) => ({
+          name: count === 1 && opts.name ? opts.name : `Room ${last + i + 1}`,
+          position: last + i + 1,
+          enabled: opts.enabled ?? true,
+          jackpot: opts.jackpot,
+        }))
+        return (await tx`insert into race_rooms ${tx(rows)} returning *`).map(roomOf)
+      })
+    },
+
+    async updateRoom(id: number, patch: { name?: string; enabled?: boolean; position?: number; overrides?: RoomOverrides }) {
+      const [r] = await sql`
+        update race_rooms set
+          name = coalesce(${patch.name ?? null}, name),
+          enabled = coalesce(${patch.enabled ?? null}, enabled),
+          position = coalesce(${patch.position ?? null}, position),
+          overrides = coalesce(${patch.overrides ? sql.json(patch.overrides as never) : null}, overrides),
+          updated_at = now()
+        where id = ${id} returning *`
+      return r ? roomOf(r) : null
+    },
+
+    async resetBestRun(id: number, jackpot: number) {
+      const [r] = await sql`
+        update race_rooms set jackpot = ${jackpot}, best_time_ms = null, best_ball = null, best_round_id = null, updated_at = now()
+        where id = ${id} returning *`
+      return r ? roomOf(r) : null
+    },
+
+    // ---------- rules (numbered revisions) ----------
+
+    async rules(): Promise<StoredRules> {
+      const [r] = await sql<{ id: number; rules: unknown; created_at: Date }[]>`
+        select id, rules, created_at from race_config_revisions order by id desc limit 1`
+      return r ? { rules: storedRules(r.rules), version: r.id, updatedAt: r.created_at.getTime() } : { rules: { ...DEFAULT_RULES }, version: 0, updatedAt: null }
+    },
+
+    /** Save new rules; `baseVersion` must be the latest, so two admins can't overwrite each other. */
+    async saveRules(rules: GameRules, baseVersion: number, note: string, by: Actor): Promise<StoredRules> {
+      return sql.begin(async (tx) => {
+        await tx`select pg_advisory_xact_lock(hashtext('race_config'))`
+        const [latest] = await tx<{ id: number }[]>`select id from race_config_revisions order by id desc limit 1`
+        if ((latest?.id ?? 0) !== baseVersion) throw new HttpError(409, 'The rules were changed by someone else. Reload and try again.')
+        const [row] = await tx<{ id: number; created_at: Date }[]>`
+          insert into race_config_revisions (rules, note, admin_id, admin_email)
+          values (${tx.json(rules as never)}, ${note.slice(0, 200)}, ${by.id}, ${by.email}) returning id, created_at`
+        return { rules, version: row.id, updatedAt: row.created_at.getTime() }
+      })
+    },
+
+    async rulesHistory(limit: number) {
+      return sql<{ id: number; note: string; admin_email: string | null; created_at: Date; rules: GameRules }[]>`
+        select id, note, admin_email, created_at, rules from race_config_revisions order by id desc limit ${limit}`
+    },
+
+    async revision(id: number) {
+      const [r] = await sql<{ id: number; rules: unknown }[]>`select id, rules from race_config_revisions where id = ${id}`
+      return r ? { id: r.id, rules: storedRules(r.rules) } : null
+    },
+
+    // ---------- admin activity ----------
+
+    async log(by: Actor | null, action: string, target: string | null, detail: unknown = null) {
+      await sql`
+        insert into race_admin_log (admin_id, admin_email, action, target, detail)
+        values (${by?.id ?? null}, ${by?.email ?? null}, ${action}, ${target}, ${detail === null ? null : sql.json(detail as never)})`
+    },
+
+    async activity(before: number | null, limit: number) {
+      return sql<{ id: number; admin_id: number | null; admin_email: string | null; action: string; target: string | null; detail: unknown; created_at: Date }[]>`
+        select * from race_admin_log ${before ? sql`where id < ${before}` : sql``} order by id desc limit ${limit}`
+    },
+  }
+}

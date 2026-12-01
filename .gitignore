@@ -1,3 +1,9 @@
 node_modules
 dist
 .orca/drops/*.mp4
+.env
+.env.*
+!.env.example
+*.local
+.pg-data
+.neon

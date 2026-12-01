@@ -1,4 +1,4 @@
-// Game data: marble roster. All marbles are original characters.
+// Game data: marble roster and the fixed racing field. All marbles are original characters.
 // Rarity is only a cosmetic tier now (tag colours, glow); every marble rolls the same in a race.
 
 export const RARITY = {
@@ -32,3 +32,7 @@ export const ROSTER = [
 ];
 
 export const byId = Object.fromEntries(ROSTER.map(m => [m.id, m]));
+
+// The fixed field: the same 7 marbles race every round, numbered 1–7 for betting.
+export const FIELD = ['ember', 'riptide', 'moss', 'sol', 'jam', 'obsidian', 'aurora'].map((id, i) => ({ ...byId[id], no: i + 1 }));
+export const fieldById = Object.fromEntries(FIELD.map(m => [m.id, m]));

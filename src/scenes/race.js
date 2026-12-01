@@ -1,13 +1,16 @@
 // The race is decided before it is shown.
-//   1. prepare(): build a course and silently simulate five physically identical marbles,
+//   1. prepare(): build the course and simulate seven physically identical marbles (src/sim/core.js),
 //      recording every body's transform (60 Hz) plus an event timeline (finishes, stalls, clacks).
-//   2. The bodies are ranked by how they finished in that simulation, and the body that came
-//      k-th is given the look of the marble the result says finishes k-th.
+//   2. cast(result): the bodies are ranked by how they finished in that simulation, and the body that came
+//      k-th is given the look of the marble the result says finishes k-th. The result can arrive after the
+//      simulation is done (the game server only reveals it when bets close).
 //   3. play(): the recording is played back as the race, with camera, commentary and HUD.
+// Between prepare() and play() the scene previews the starting grid (the betting window). The marbles stand
+// on the grid in number order straight away; once the race is cast they hop to their real slots.
 // Physics is real, so the race looks natural, but the finishing order is always the given result.
 import * as THREE from 'three';
-import * as CANNON from 'cannon-es';
-import { Course, MARBLE_R, GROUP, MODULE_INFO, SHUFFLE_MODULES, randomCourse } from '../track.js';
+import { MARBLE_R, MODULE_INFO } from '../track.js';
+import { RaceSim, REC_DT, F } from '../sim/core.js';
 import { makeMarble, marbleThumb, studioEnv } from '../marbles.js';
 import { RARITY } from '../data.js';
 import { sfx } from '../sfx.js';
@@ -18,34 +21,7 @@ const params = new URLSearchParams(location.search);
 const TIME_SCALE = +(params.get('ts') || 1);   // debug: play the recording back faster
 const DEBUG = params.has('ts') || params.has('debug');
 const log = e => { if (DEBUG) (window.__stalls ||= []).push(e); };   // telemetry for headless tests
-const STEP = 1 / 120;
-const REC_EVERY = 2;                 // record (and run race logic) every 2 physics steps = 60 Hz
-const REC_DT = STEP * REC_EVERY;
-const SIM_SLICE_MS = 10;             // pre-simulation runs in slices so the UI stays responsive
-export const COURSE_MODULES = 18;
-const RACE_TIMEOUT = 60 + 15 * COURSE_MODULES;   // hard cap on simulated time
-const AFTER_FIRST = 90;              // stragglers get this long after the winner
-const PHYS = { mass: 1, grip: 0.3, bounce: 0.3 };
-// Pace governor: on the track (not in the spiral) each marble's speed along the direction of travel
-// is nudged toward a shared cruising pace every tick, so every section runs at about the same speed.
-// Obstacles still deflect marbles; they just can't stall or rocket them. Each marble's target drifts
-// a little over time so the pack doesn't move in lockstep and the lead still changes hands.
-const PACE = +(params.get('pace') ?? 2.2);   // cruising speed along the track, units/s (debug: ?pace=0 turns it off)
-const PACE_GAIN = 0.1;                       // fraction of the speed gap closed per tick (60 Hz)
-const PACE_MAX_DV = 0.12;                    // max speed change per tick (caps the push at about 7 u/s²)
-const PACE_DRIFT = 0.12;                     // ± variation in each marble's target
-// Spiral governor (every spiral bowl): hold each marble near orbital speed for its radius and let it
-// creep inward at its own rate, so it laps the bowl several times and drops through at its own point.
-// The rate is drawn afresh for each marble in each bowl, so nobody is the slowest in every bowl.
-const SPIRAL_IN = [0.3, 0.55];               // inward drift target range (rolling friction eats about 2/3 of it; slower = more laps)
-                                             // scaled by each bowl's inScale (the mid-course bowls are smaller)
-const SPIRAL_GAIN = 0.2, SPIRAL_MAX_DV = 0.15; // every marble rolls the same; looks are assigned afterwards
-const F = 7;                         // floats per body per frame: position xyz + quaternion xyzw
-
-// Yield to the browser without setTimeout's 4 ms clamp.
-const chan = new MessageChannel(), waiting = [];
-chan.port1.onmessage = () => waiting.shift()?.();
-const yieldNow = () => new Promise(r => { waiting.push(r); chan.port2.postMessage(0); });
+const PACE = params.has('pace') ? +params.get('pace') : undefined;   // debug: ?pace=N cruising speed, 0 = governor off
 
 export class RaceScene {
   constructor(renderer) {
@@ -73,199 +49,85 @@ export class RaceScene {
     this.camFwd = new THREE.Vector3(0, 0, -1);
   }
 
-  // ---------- 1. pre-simulation ----------
-  // lineup: marble defs; result: their ids in finishing order. Resolves true once the race is ready to play.
-  prepare({ lineup, result }) {
+  // ---------- 1. the race ----------
+  // stage(): build the course (same seed + order = same course everywhere) and stand the marbles on the grid.
+  // The recording then comes either from simulating here (prepare, local mode) or from the game server
+  // (setRecording). `ready` resolves true once there is a recording.
+  stage({ lineup, seed, order }) {
     this.cleanup();
     const token = (this.token = {});
-    this.result = result;
-    const world = (this.world = new CANNON.World({ gravity: new CANNON.Vec3(0, -9.82, 0) }));
-    world.broadphase = new CANNON.SAPBroadphase(world);
-    world.broadphase.useBoundingBoxes = true;   // AABB pre-check: much tighter than bounding spheres for long boards
-    world.allowSleep = false;
-    world.solver.iterations = 12;
-    const mats = { board: new CANNON.Material({ friction: 1, restitution: 0.4 }), obst: new CANNON.Material({ friction: 0.5, restitution: 0.85 }) };
-
-    // debug: ?course=spiral,x,snake,... fixes the module at each position (anything else stays random)
-    const forced = (params.get('course') || '').split(',');
-    this.order = randomCourse(COURSE_MODULES).map((k, i) => SHUFFLE_MODULES.includes(forced[i]) ? forced[i] : k);
-    this.course = new Course(this.scene, world, mats, (Math.random() * 1e9) | 0);
-    this.course.build(this.order);
-
-    const ballMat = new CANNON.Material({ friction: PHYS.grip, restitution: PHYS.bounce * 1.8 });
-    this.bodies = this.course.startSlots(lineup.length).map(pos => {
-      const body = new CANNON.Body({
-        mass: PHYS.mass, material: ballMat, shape: new CANNON.Sphere(MARBLE_R),
-        linearDamping: 0.03, angularDamping: 0.08,
-        collisionFilterGroup: GROUP.MARBLE, collisionFilterMask: GROUP.BOARD | GROUP.OBST | GROUP.MARBLE,
-      });
-      body.position.set(pos.x, pos.y, pos.z);
-      world.addBody(body);
-      return body;
+    this.lineup = lineup;
+    this.result = null;
+    this.order = order;
+    this.raceSim = new RaceSim({ seed, order, n: lineup.length, scene: this.scene, log, ...(PACE !== undefined && { pace: PACE }) });
+    this.course = this.raceSim.course;
+    this.world = this.raceSim.world;
+    this.state = 'intro';   // preview the grid while the race is simulated and bets are placed
+    this.introT = 0;
+    // stand-ins on the grid in number order until the race is cast
+    this.preview = lineup.map((def, i) => {
+      const mesh = makeMarble(def, MARBLE_R);
+      mesh.position.copy(this.raceSim.slots[i]);
+      this.scene.add(mesh);
+      return { def, mesh };
     });
-    this.ready = this.simulate(token).then(ok => {
-      if (!ok || token !== this.token) return false;
-      this.assign(lineup);
-      return true;
+    this.ready = new Promise(resolve => { this.resolveReady = resolve; });
+    return token;
+  }
+
+  // Local mode: stage, then simulate the race here.
+  prepare({ lineup, seed, order }) {
+    const token = this.stage({ lineup, seed, order });
+    this.raceSim.run({ shouldStop: () => token !== this.token }).then(sim => {
+      if (sim && token === this.token) this.setRecording(sim);
+      else if (token === this.token) this.resolveReady(false);
     });
     return this.ready;
   }
 
-  async simulate(token) {
-    const { world, course, bodies } = this;
-    const n = bodies.length;
-    const frames = [], events = [];
-    const st = bodies.map(b => ({ still: 0, stuckCount: 0, stuckSame: 0, stuckProg: -9, finished: false, time: null,
-      progress: course.progress(b.position), lastSafe: b.position.clone(), lastSafeFwd: new CANNON.Vec3(0, 0, -1), safeT: 0, lastClack: -1,
-      paceF: 0.15 + Math.random() * 0.25, paceP: Math.random() * Math.PI * 2, spiralIn: new Map() }));
-    let t = 0;
-    bodies.forEach((b, i) => b.addEventListener('collide', e => {
-      const v = Math.abs(e.contact.getImpactVelocityAlongNormal());
-      if (v > 0.8 && t - st[i].lastClack > 0.06) { st[i].lastClack = t; events.push({ t, type: 'clack', i, v }); }
-    }));
-    const record = () => {
-      const f = new Float32Array(n * F);
-      bodies.forEach((b, i) => { f.set([b.position.x, b.position.y, b.position.z, b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w], i * F); });
-      frames.push(f);
-    };
-    this.sim = { frames, events, st, duration: 0, firstT: null };
-
-    course.removeGateBody();
-    record();
-    const wall0 = performance.now();
-    let sliceStart = wall0;
-    for (;;) {
-      for (let k = 0; k < REC_EVERY; k++) world.step(STEP);
-      t += REC_DT;
-      this.simLogic(st, events, t);
-      record();
-      const allDone = st.every(s => s.finished);
-      const firstT = this.sim.firstT;
-      if (allDone || t > RACE_TIMEOUT || (firstT !== null && t - firstT > AFTER_FIRST)) break;
-      if (performance.now() - sliceStart > SIM_SLICE_MS) {
-        await yieldNow();
-        if (token !== this.token) return false;
-        sliceStart = performance.now();
-      }
-    }
-    this.sim.duration = t;
-    this.sim.wallMs = Math.round(performance.now() - wall0);   // how long the pre-simulation took
-    return true;
-  }
-
-  // Course rules applied during the silent simulation (one tick = REC_DT).
-  simLogic(st, events, t) {
-    const course = this.course, C = course.funnel.center, dt = REC_DT;
-    const clamp = (v, m) => Math.max(-m, Math.min(m, v));
-    this.bodies.forEach((b, i) => {
-      const s = st[i];
-      if (s.finished) return;
-      s.progress = course.progress(b.position);
-
-      // buffer / felt zones
-      b.linearDamping = course.dampingAt(b.position) ?? 0.03;
-
-      // pace governor (only while rolling on a board or a catch tray, never mid-hop or in a bowl)
-      const here = course.locate(b.position), bowl = here.bowl;
-      if (PACE > 0 && !bowl && here.y > -1.2 && here.y < 0.6) {
-        const target = PACE * (1 + PACE_DRIFT * Math.sin(t * s.paceF + s.paceP));
-        const F = here.fwd, vf = b.velocity.x * F.x + b.velocity.z * F.z;
-        const dv = Math.max(-PACE_MAX_DV, Math.min(PACE_MAX_DV, (target - vf) * PACE_GAIN));
-        b.velocity.x += F.x * dv; b.velocity.z += F.z * dv;
-      }
-
-      if (bowl) {
-        const Bc = bowl.center, rb = Math.hypot(b.position.x - Bc.x, b.position.z - Bc.z);
-        // spiral governor: orbit the bowl, creeping inward
-        if (rb > bowl.hole + 0.35 && rb < bowl.radius + 0.2 && b.position.y > Bc.y - 0.3) {
-          if (!s.spiralIn.has(bowl)) s.spiralIn.set(bowl, bowl.inScale * (SPIRAL_IN[0] + Math.random() * (SPIRAL_IN[1] - SPIRAL_IN[0])));
-          const rx = (b.position.x - Bc.x) / rb, rz = (b.position.z - Bc.z) / rb;   // outward unit
-          const tx = bowl.spin * rz, tz = -bowl.spin * rx;                          // tangent in the orbit direction
-          const vOrbit = Math.sqrt(9.82 * Math.tan(bowl.tilt) * rb);                // circular speed on a cone
-          const vt = b.velocity.x * tx + b.velocity.z * tz, vr = b.velocity.x * rx + b.velocity.z * rz;
-          const dt_ = clamp((vOrbit - vt) * SPIRAL_GAIN, SPIRAL_MAX_DV), dr = clamp((-s.spiralIn.get(bowl) - vr) * SPIRAL_GAIN, SPIRAL_MAX_DV);
-          b.velocity.x += tx * dt_ + rx * dr; b.velocity.z += tz * dt_ + rz * dr;
-        }
-        // the bowl steepens near the hole (like a real spiral funnel), so nobody circles the lip forever
-        if (rb < bowl.hole + 0.35 && b.position.y > Bc.y - 0.3 && b.position.y < Bc.y + 0.6 && rb > 0.01) {
-          const k = 5 * b.mass;
-          b.applyForce(new CANNON.Vec3((Bc.x - b.position.x) / rb * k, 0, (Bc.z - b.position.z) / rb * k));
-          // mid-course bowls have a tighter hole: bleed off orbit speed at the lip so nobody circles it for long
-          if (bowl.lipBrake) {
-            const tx = (b.position.z - Bc.z) / rb, tz = -(b.position.x - Bc.x) / rb, vt = b.velocity.x * tx + b.velocity.z * tz;
-            b.velocity.x -= tx * vt * bowl.lipBrake; b.velocity.z -= tz * vt * bowl.lipBrake;
-          }
-        }
-      }
-      // finish: dropped through the final spiral's hole
-      const r = Math.hypot(b.position.x - C.x, b.position.z - C.z);
-      if (b.position.y < C.y - 0.3 && r < 1.3) {
-        s.finished = true; s.time = t;
-        if (this.sim.firstT === null) this.sim.firstT = t;
-        events.push({ t, type: 'finish', i });
-        return;
-      }
-
-      // stall detection: marbles get wedged against obstacles on real tracks too
-      if (b.velocity.length() < 0.18) s.still += dt; else s.still = Math.max(0, s.still - dt * 2);
-      if (s.still > 1.5) {
-        // Unstick: hop over the obstacle; if it keeps failing at the same spot, bump it forward.
-        s.still = 0; s.stuckCount++;
-        const loc = course.locate(b.position), F = loc.fwd, Rt = loc.right;
-        log({ i, t: +t.toFixed(1), ...course.where(b.position) });
-        s.stuckSame = s.progress - s.stuckProg < 0.6 ? s.stuckSame + 1 : 0;
-        s.stuckProg = s.progress;
-        if (s.stuckSame >= 2) {
-          b.position.set(b.position.x + F.x * 0.9, b.position.y + 0.7, b.position.z + F.z * 0.9);
-          b.velocity.set(F.x * 1.5, 0, F.z * 1.5); s.stuckSame = 0;
-        } else {
-          // hop toward the centre of the board, never over a rail
-          const side = -Math.sign(loc.x) * (0.3 + Math.random() * 0.6);
-          b.velocity.set(Rt.x * side + F.x * 1.8, 3.6, Rt.z * side + F.z * 1.8);
-        }
-        if (s.stuckCount === 1) events.push({ t, type: 'stuck', i });
-      }
-
-      // safety net: fell off the course somehow
-      s.safeT += dt;
-      if (s.safeT > 0.5) {
-        s.safeT = 0;
-        const loc = course.locate(b.position);   // only remember points sitting on a board, inside the rails
-        if (!loc.bowl && loc.y > 0.1 && loc.y < 0.35 && Math.abs(loc.x) < 1.2) { s.lastSafe.copy(b.position); s.lastSafeFwd.set(loc.fwd.x, 0, loc.fwd.z); }
-      }
-      if (b.position.y < course.floorY + 0.6) {
-        log({ i, t: +t.toFixed(1), kind: 'RESPAWN', ...course.where(s.lastSafe) });
-        b.position.copy(s.lastSafe); b.position.y += 0.3; b.velocity.copy(s.lastSafeFwd.scale(0.5)); b.angularVelocity.setZero();
-      }
-    });
+  // A recording (from prepare, or decoded from the server) for the staged course.
+  setRecording(sim) {
+    if (!this.raceSim || this.sim) return;
+    this.sim = sim;
+    this.raceSim.free();
+    if (this.pendingResult) this.cast(this.pendingResult);
+    this.resolveReady(true);
   }
 
   // ---------- 2. cast the result onto the simulated bodies ----------
-  assign(lineup) {
-    const { st } = this.sim;
-    const rank = st.map((s, i) => i).sort((a, b) => {
-      const A = st[a], B = st[b];
-      if (A.finished && B.finished) return A.time - B.time;
-      if (A.finished !== B.finished) return A.finished ? -1 : 1;
-      return B.progress - A.progress;
-    });
-    const byIdL = Object.fromEntries(lineup.map(d => [d.id, d]));
+  // result: marble ids in finishing order. Can be called before the simulation is done; it applies when it is.
+  cast(result) {
+    if (!this.sim) { this.pendingResult = result; return; }
+    this.pendingResult = null;
+    if (this.marbles) return;
+    this.result = result;
+    const { st, rank } = this.sim;
+    const byIdL = Object.fromEntries(this.lineup.map(d => [d.id, d]));
     this.marbles = rank.map((bi, k) => {
-      const def = byIdL[this.result[k]];
+      const def = byIdL[result[k]];
       const mesh = makeMarble(def, MARBLE_R);
       this.scene.add(mesh);
       return { def, bi, mesh, place: k + 1, time: st[bi].time, finished: false, progress: 0, isPick: false };
     });
     this.byBody = [];
     for (const m of this.marbles) this.byBody[m.bi] = m;
-    for (const b of this.bodies) this.world.removeBody(b);   // physics is done; free the world
     this.pose(0);
+    // each marble hops from its stand-in's spot to the slot the simulation used for it
+    for (const m of this.marbles) {
+      const pv = this.preview.find(p => p.def.id === m.def.id);
+      m.home = m.mesh.position.clone();
+      m.hopFrom = pv ? pv.mesh.position.clone() : m.home.clone();
+      m.hopT = pv && pv.mesh.position.distanceTo(m.home) > 0.05 ? 0 : 1;
+      m.hopDelay = Math.random() * 0.3;   // cosmetic only
+      if (pv) { this.scene.remove(pv.mesh); m.mesh.position.copy(m.hopFrom); }
+    }
+    this.preview = [];
   }
 
   // Set every mesh to the recorded transform at time t (interpolated between 60 Hz frames).
   pose(t) {
     const { frames } = this.sim;
-    const f = Math.min(t / REC_DT, frames.length - 1);
+    const f = Math.min(t / (this.sim.frameDt || REC_DT), frames.length - 1);
     const i0 = Math.floor(f), i1 = Math.min(i0 + 1, frames.length - 1), a = f - i0;
     const A = frames[i0], B = frames[i1];
     for (const m of this.marbles) {
@@ -277,14 +139,17 @@ export class RaceScene {
   }
 
   // ---------- 3. playback ----------
-  play({ prediction, onDone }) {
+  // picks: ids of the marbles the player has bet on, biggest stake first (highlighted; the camera can follow the first).
+  // goAt: performance.now() time the gate should open (the server's race start); the countdown is timed to
+  // end then. If it's already past, the countdown is skipped and playback jumps to the right moment.
+  play({ picks = [], onDone, goAt = null }) {
     this.onDone = onDone;
-    this.prediction = prediction;
-    for (const m of this.marbles) m.isPick = m.def.id === prediction;
+    this.picks = picks;
+    for (const m of this.marbles) m.isPick = picks.includes(m.def.id);
 
     this.hud.innerHTML = `
       <div class="standings"></div>
-      <div class="race-top"><span class="race-timer">0.0s</span>${prediction ? '<button class="cam-btn">🎥 Leader</button>' : ''}</div>
+      <div class="race-top"><span class="race-timer">0.0s</span>${picks.length ? '<button class="cam-btn">🎥 Leader</button>' : ''}</div>
       <div class="countdown"></div>
       <div class="caption"></div>
       <div class="tags"></div>`;
@@ -296,11 +161,11 @@ export class RaceScene {
     this.$tags = this.hud.querySelector('.tags');
     this.followPick = false;
     const camBtn = this.hud.querySelector('.cam-btn');
-    if (camBtn) camBtn.onclick = () => { this.followPick = !this.followPick; camBtn.textContent = this.followPick ? '🎥 My pick' : '🎥 Leader'; sfx.click(); };
+    if (camBtn) camBtn.onclick = () => { this.followPick = !this.followPick; camBtn.textContent = this.followPick ? '🎥 My ball' : '🎥 Leader'; sfx.click(); };
     for (const m of this.marbles) {
       const tag = document.createElement('div');
       tag.className = 'tag' + (m.isPick ? ' me' : '');
-      tag.textContent = m.isPick ? `★ ${m.def.name}` : m.def.name;
+      tag.textContent = `${m.isPick ? '★ ' : ''}${m.def.no} ${m.def.name}`;
       tag.style.setProperty('--c', RARITY[m.def.rarity].color);
       this.$tags.appendChild(tag);
       m.tag = tag;
@@ -308,7 +173,7 @@ export class RaceScene {
 
     this.time = 0;
     this.evIdx = 0;
-    this.state = 'intro';
+    this.state = 'countdown';
     this.finishOrder = [];
     this.captionQ = [];
     this.captionT = 0;
@@ -317,28 +182,54 @@ export class RaceScene {
     this.lastLeadCaption = -10;
     this.leaderSeg = -1;
     this.standT = 0;
-    this.introT = 0;
     this.particles = [];
     for (const m of this.marbles) m.progress = this.course.progress(m.mesh.position);
     this.renderStandings(this.ranking());
-    this.runCountdown();
+    this.goAt = null;
+    this.targetGoAt = goAt;
+    const lead = goAt === null ? null : (goAt - performance.now()) / 1000;
+    if (lead !== null && lead < 0.3) this.startAt(-Math.min(lead, 0));
+    else this.runCountdown(lead);
   }
 
-  async runCountdown() {
-    this.caption('Who will roll the fastest?', 3);
-    await wait(1.6);
+  // Join a race already under way at t seconds: everything before t happens silently.
+  startAt(t) {
+    for (const m of this.marbles) { m.hopT = 1; m.mesh.position.copy(m.home); }
+    this.course.openGate();
+    this.state = 'racing';
+    this.goAt = performance.now() - t * 1000 / TIME_SCALE;
+    this.time = t;
+    const ev = this.sim.events;
+    while (this.evIdx < ev.length && ev[this.evIdx].t <= t) {
+      const e = ev[this.evIdx++];
+      if (e.type === 'finish') { const m = this.byBody[e.i]; m.finished = true; this.finishOrder.push(m); }
+    }
+    this.pose(t);
+    this.caption(t > 1 ? 'Joining the race…' : 'And they\'re off!', 1.6, 3);
+  }
+
+  // lead: seconds until the gate should open (null = run at the default pace)
+  async runCountdown(lead = null) {
+    this.caption('Bets are closed!', 1.6, 3);
+    const beats = 0.65;   // one count
+    if (lead !== null && lead > 3 * beats) await wait(lead - 3 * beats);
+    else if (lead === null) await wait(0.5);
     for (const n of ['3', '2', '1']) {
       this.$count.textContent = n; this.$count.className = 'countdown pop';
       sfx.beep();
-      await wait(0.7);
+      await wait(0.6);
       this.$count.className = 'countdown';
       await wait(0.05);
     }
     this.$count.textContent = 'GO!'; this.$count.className = 'countdown pop go';
     sfx.go();
+    for (const m of this.marbles) { m.hopT = 1; m.mesh.position.copy(m.home); }
     this.course.openGate();
     this.state = 'racing';
     this.time = 0;
+    // race time is measured from the server's start instant (not from when this countdown happened to end:
+    // its beats run on frame time, which lags on slow devices)
+    this.goAt = this.targetGoAt ?? performance.now();
     this.caption('And they\'re off!', 2, 5);
     await wait(0.8);
     this.$count.className = 'countdown';
@@ -395,17 +286,27 @@ export class RaceScene {
 
   // ---------- main update ----------
   update(dt) {
-    if (!this.marbles || !this.$timer) return;   // still preparing
+    if (!this.course) return;
     dt = Math.min(dt, 0.05);
     this.course.update(dt * TIME_SCALE);
+    if (this.marbles && (this.state === 'intro' || this.state === 'countdown')) for (const m of this.marbles) {
+      if (m.hopT >= 1) continue;
+      if ((m.hopDelay -= dt) > 0) continue;
+      m.hopT = Math.min(1, m.hopT + dt * 1.8);
+      const e = m.hopT * m.hopT * (3 - 2 * m.hopT);
+      m.mesh.position.lerpVectors(m.hopFrom, m.home, e);
+      m.mesh.position.y += Math.sin(Math.PI * m.hopT) * 0.45;
+    }
     if (this.state === 'racing' || this.state === 'ending') {
-      this.time = Math.min(this.time + dt * TIME_SCALE, this.sim.duration);
+      // race time follows the clock (not frame deltas), so playback stays in step with the server's race
+      this.time = this.goAt === null ? this.time : Math.min((performance.now() - this.goAt) / 1000 * TIME_SCALE, this.sim.duration);
       this.pose(this.time);
       this.playbackLogic(dt * TIME_SCALE);
     }
     this.updateParticles(dt);
-    this.updateCaption(dt);
     this.updateCamera(dt);
+    if (!this.$timer) return;   // grid preview: no race HUD yet
+    this.updateCaption(dt);
     this.updateTags();
     this.$timer.textContent = `${this.time.toFixed(1)}s`;
   }
@@ -470,7 +371,7 @@ export class RaceScene {
     this.state = 'ending';
     const ranked = [...this.marbles].sort((a, b) => a.place - b.place);   // the predetermined result
     this.renderStandings(ranked);
-    await wait(1.8);
+    await wait(1.2);
     this.state = 'done';
     this.onDone?.({
       ranking: ranked.map(m => ({ def: m.def, place: m.place, time: m.time, isPick: m.isPick })),
@@ -482,7 +383,7 @@ export class RaceScene {
   renderStandings(ranked) {
     this.$standings.innerHTML = ranked.map((m, i) => `
       <div class="st ${m.isPick ? 'me' : ''} ${m.finished ? 'fin' : ''}">
-        <span class="pos">${i + 1}</span><img src="${marbleThumb(m.def)}"><span class="nm">${m.def.name}</span>
+        <span class="pos">${i + 1}</span><img src="${marbleThumb(m.def)}"><span class="no">${m.def.no}</span><span class="nm">${m.isPick ? '★ ' : ''}${m.def.name}</span>
         ${m.finished ? `<span class="t">${m.time.toFixed(1)}s</span>` : ''}
       </div>`).join('');
   }
@@ -500,22 +401,26 @@ export class RaceScene {
 
   updateCamera(dt) {
     const C = this.course.funnel.center;
-    const ranked = this.ranking();
     const target = new THREE.Vector3();
     let offset;
     const aspect = this.camera.aspect;
     const back = aspect < 1 ? 1 : 0.8;
-    if (this.state === 'intro') {
-      // look back up at the starting grid from downhill, slowly arcing across
+    if (this.state === 'intro' || this.state === 'countdown') {
+      // look back up at the starting grid from downhill, swaying slowly from side to side
+      // (high enough to see over the first obstacles; in portrait the aim drops so the grid sits above the betting sheet)
       this.introT += dt;
-      const s = this.course.startSeg.origin;
-      target.set(s.x, s.y + 0.1, s.z - 0.5);
-      const a = 0.7 - this.introT * 0.3;
-      offset = new THREE.Vector3(Math.sin(a) * 2.6, 1.3, -Math.cos(a) * 2.6);
+      // (in landscape the aim shifts right so the grid sits left of the betting panel)
+      const seg = this.course.startSeg, s = seg.origin, betting = this.state === 'intro';
+      const drop = betting && aspect < 1 ? 1.3 : 0.2, side = betting && aspect >= 1 ? -1.1 : 0, dist = aspect < 1 ? 3.3 : 2.6;
+      target.set(s.x, s.y + 0.1 - drop, s.z - 0.7).addScaledVector(seg.right, side);
+      const a = Math.sin(this.introT * 0.35) * 0.5;
+      offset = new THREE.Vector3(Math.sin(a) * dist, 2.3 + drop, -Math.cos(a) * dist);
     } else {
+      const ranked = this.ranking();
       const active = ranked.filter(m => !m.finished);
-      const focus = this.followPick ? this.marbles.find(m => m.isPick) : (active[0] || ranked[0]);
+      const focus = (this.followPick && this.marbles.find(m => m.def.id === this.picks[0])) || active[0] || ranked[0];
       const inBowl = focus.finished || focus.progress > this.course.funnelProgress - 0.5;
+      const focusLoc = focus.finished ? null : this.course.locate(focus.mesh.position);
       if (inBowl) {
         target.copy(C); target.y += 0.2;
         offset = new THREE.Vector3(0, 6.5 * back + 1, 3.6 * back);
@@ -525,13 +430,16 @@ export class RaceScene {
         const chase = active[1] && !this.followPick ? active[1].mesh.position : null;
         if (chase && chase.distanceTo(target) < 5) target.lerp(chase, 0.3);
         // chase from behind along the direction of travel; it swings round smoothly through hairpins
-        const fwd = this.course.locate(focus.mesh.position).fwd;
+        const fwd = focusLoc.fwd;
         this.camFwd.lerp(fwd, 1 - Math.exp(-dt * 2.5)).normalize();
-        offset = new THREE.Vector3(0, 3.6 * back + 0.6, 0).addScaledVector(this.camFwd, -(3.2 * back + 0.4));
+        // stay near the track's centreline (follow only a quarter of the marble's sideways position), so the
+        // track fills the frame and the neighbouring column stays outside it
+        target.addScaledVector(focusLoc.right, -0.75 * focusLoc.x);
+        offset = new THREE.Vector3(0, 3.8 * back + 0.7, 0).addScaledVector(this.camFwd, -(3.5 * back + 0.5));
         target.addScaledVector(this.camFwd, 0.8);
       }
     }
-    const k = 1 - Math.exp(-dt * (this.state === 'intro' ? 8 : 3.2));
+    const k = 1 - Math.exp(-dt * (this.state === 'intro' || this.state === 'countdown' ? 8 : 3.2));
     if (!this.camInit) { this.camTarget.copy(target); this.camPos.copy(target).add(offset); this.camInit = true; }
     this.camTarget.lerp(target, k);
     this.camPos.lerp(target.clone().add(offset), k);
@@ -551,12 +459,17 @@ export class RaceScene {
     this.token = null;   // aborts a pre-simulation still in progress
     if (this.course) this.course.dispose();
     if (this.marbles) for (const m of this.marbles) this.scene.remove(m.mesh);
+    for (const p of this.preview || []) this.scene.remove(p.mesh);
+    this.preview = [];
     for (const p of this.particles || []) this.scene.remove(p.pts);
     this.particles = [];
     this.course = null;
     this.world = null;
+    this.raceSim = null;
+    this.goAt = null;
     this.marbles = null;
     this.sim = null;
+    this.pendingResult = null;
     this.state = null;
     this.$timer = null;
     this.camInit = false;

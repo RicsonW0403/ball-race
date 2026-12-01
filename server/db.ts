@@ -1,0 +1,175 @@
+// Postgres connection and tables. Every table starts with race_, so the game can share a
+// database with anything else. Tables are created on start (create ... if not exists).
+
+import postgres from 'postgres'
+
+export type Sql = postgres.Sql
+/** A connection or the handle of the transaction a query must run in. */
+export type Tx = postgres.Sql | postgres.TransactionSql
+
+/**
+ * The connection string to use: the direct one when both are set. `neon env pull` / `neon deploy`
+ * write DATABASE_URL (pooled, "-pooler" host) and DATABASE_URL_UNPOOLED (direct). This is one
+ * long-running server with a small pool, and the room engine holds a session-level lock and
+ * creates tables on start, which a transaction pooler (PgBouncer) would break.
+ */
+export function databaseUrl(env: Record<string, string | undefined> = process.env): string | undefined {
+  return env.DATABASE_URL_UNPOOLED || env.DATABASE_URL || undefined
+}
+
+/**
+ * Use a direct connection string (Neon: the host without "-pooler"): the room engine holds a
+ * session-level lock that a transaction pooler would break.
+ */
+export function connect(url: string, opts: { max?: number } = {}): Sql {
+  const local = /@(localhost|127\.0\.0\.1|db|postgres)(:\d+)?\//.test(url)
+  return postgres(url, {
+    max: opts.max ?? 10,
+    connect_timeout: 15,
+    // TLS for hosted databases (Neon requires it): the URL's sslmode if it has one, else required; off locally.
+    // The key must be left out to use the URL's sslmode: postgres.js takes any `ssl` key, even undefined,
+    // over the URL (and undefined means no TLS, which Neon refuses).
+    ...(/sslmode=/.test(url) && !local ? {} : { ssl: local || /sslmode=disable/.test(url) ? false : ('require' as const) }),
+    onnotice: () => {},
+    // bigint columns, counts and sums come back as numbers (all well below 2^53) instead of strings
+    types: {
+      bigint: { to: 20, from: [20], serialize: (x: number) => String(x), parse: (x: string) => Number(x) },
+    },
+  })
+}
+
+export async function migrate(sql: Sql) {
+  // Two server instances starting together must not create the same table at the same time.
+  await sql.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtext('race_schema'))`
+    await tx`
+      create table if not exists race_players (
+        id uuid primary key,
+        token_hash text not null unique,
+        name text not null,
+        balance bigint not null default 0 check (balance >= 0),
+        created_at timestamptz not null default now(),
+        last_seen_at timestamptz not null default now()
+      )`
+    await tx`create index if not exists race_players_created on race_players (created_at desc)`
+    // A player who signed in with Neon Auth: their wallet follows the account (see auth.ts).
+    await tx`alter table race_players add column if not exists auth_user_id text`
+    await tx`create unique index if not exists race_players_auth on race_players (auth_user_id) where auth_user_id is not null`
+    await tx`
+      create table if not exists race_ledger (
+        id bigserial primary key,
+        player_id uuid not null references race_players(id) on delete cascade,
+        amount bigint not null,
+        balance_after bigint not null,
+        reason text not null,
+        round_id bigint,
+        admin_id integer,
+        note text,
+        created_at timestamptz not null default now()
+      )`
+    await tx`create index if not exists race_ledger_player on race_ledger (player_id, id desc)`
+    await tx`
+      create table if not exists race_rooms (
+        id serial primary key,
+        name text not null,
+        position integer not null default 0,
+        enabled boolean not null default true,
+        overrides jsonb not null default '{}',
+        jackpot bigint not null default 0,
+        best_time_ms integer,
+        best_ball text,
+        best_round_id bigint,
+        rounds_played integer not null default 0,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now()
+      )`
+    await tx`
+      create table if not exists race_rounds (
+        id bigserial primary key,
+        room_id integer not null references race_rooms(id) on delete cascade,
+        number integer not null,
+        phase text not null default 'betting',
+        seed bigint not null,
+        course jsonb not null,
+        result jsonb not null,
+        salt text not null,
+        result_hash text not null,
+        rules jsonb not null,
+        opens_at timestamptz not null,
+        closes_at timestamptz not null,
+        race_starts_at timestamptz,
+        ends_at timestamptz,
+        duration_ms integer,
+        times jsonb,
+        total_staked bigint not null default 0,
+        total_returned bigint not null default 0,
+        jackpot_added bigint not null default 0,
+        jackpot_paid bigint not null default 0,
+        settled_at timestamptz
+      )`
+    await tx`create index if not exists race_rounds_room on race_rounds (room_id, number desc)`
+    await tx`create index if not exists race_rounds_open on race_rounds (phase) where phase in ('betting', 'closed', 'racing')`
+    await tx`
+      create table if not exists race_bets (
+        id bigserial primary key,
+        round_id bigint not null references race_rounds(id) on delete cascade,
+        room_id integer not null,
+        player_id uuid not null references race_players(id) on delete cascade,
+        ball text not null,
+        amount bigint not null,
+        payout bigint not null default 0,
+        place integer,
+        status text not null default 'open',
+        created_at timestamptz not null default now(),
+        unique (round_id, player_id, ball)
+      )`
+    await tx`create index if not exists race_bets_player on race_bets (player_id, id desc)`
+    await tx`
+      create table if not exists race_config_revisions (
+        id bigserial primary key,
+        rules jsonb not null,
+        note text not null default '',
+        admin_id integer,
+        admin_email text,
+        created_at timestamptz not null default now()
+      )`
+    await tx`
+      create table if not exists race_admins (
+        id serial primary key,
+        email text not null,
+        email_key text not null unique,
+        name text not null default '',
+        role text not null,
+        password_hash text,
+        disabled boolean not null default false,
+        setup_token_hash text,
+        setup_expires_at timestamptz,
+        created_at timestamptz not null default now(),
+        last_seen_at timestamptz
+      )`
+    // Admins sign in with Neon Auth; this is the Neon Auth user who last signed in with the email.
+    // (password_hash and setup_* are from the app's own password sign-in, which Neon Auth replaced.)
+    await tx`alter table race_admins add column if not exists auth_user_id text`
+    await tx`
+      create table if not exists race_admin_sessions (
+        token_hash text primary key,
+        admin_id integer not null references race_admins(id) on delete cascade,
+        created_at timestamptz not null default now(),
+        last_seen_at timestamptz not null default now(),
+        expires_at timestamptz not null,
+        ip text,
+        user_agent text
+      )`
+    await tx`create index if not exists race_admin_sessions_admin on race_admin_sessions (admin_id)`
+    await tx`
+      create table if not exists race_admin_log (
+        id bigserial primary key,
+        admin_id integer,
+        admin_email text,
+        action text not null,
+        target text,
+        detail jsonb,
+        created_at timestamptz not null default now()
+      )`
+  })
+}

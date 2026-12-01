@@ -1,16 +1,19 @@
 import * as THREE from 'three';
 
-function canvas(w, h) {
+import { rng } from './rng.js';
+export { rng };
+
+// A 2D canvas to paint a texture on. Without a DOM (the race simulation running on the server) it is a
+// stand-in that ignores drawing, so the course is built by exactly the same code, just unpainted.
+const HEADLESS = typeof document === 'undefined';
+const noopCtx = new Proxy({}, { get: (t, k) => (k in t ? t[k] : () => ({ data: [] })), set: (t, k, v) => { t[k] = v; return true; } });
+export function makeCanvas(w, h) {
+  if (HEADLESS) return [{ width: w, height: h }, noopCtx];
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
   return [c, c.getContext('2d')];
 }
-
-// Cheap deterministic RNG so textures look the same each load.
-export function rng(seed = 1) {
-  let s = seed >>> 0;
-  return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
-}
+const canvas = makeCanvas;
 
 function toTex(c, repeat = [1, 1]) {
   const t = new THREE.CanvasTexture(c);

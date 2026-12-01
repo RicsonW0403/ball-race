@@ -1,0 +1,10 @@
+node_modules
+dist
+server/sim/dist
+.env
+.env.*
+!.env.example
+.git
+.orca
+.pg-data
+*.local

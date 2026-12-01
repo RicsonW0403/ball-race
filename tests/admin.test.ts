@@ -1,0 +1,238 @@
+// The admin API over real HTTP: Neon Auth sign-in (a stand-in), roles on every route, the last
+// owner, rules versions, and results kept secret while a round takes bets.
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { createAdminApi } from '../server/admin-api.ts'
+import { createAdmins } from '../server/admins.ts'
+import { connect, type Sql } from '../server/db.ts'
+import { resultHash } from '../server/engine.ts'
+import { DEFAULT_RULES, roundRules } from '../server/rules.ts'
+import { createStore, type Store } from '../server/store.ts'
+import { client, fakeAuth, freshDatabase, startServer } from './helpers.ts'
+
+const OWNER = { email: 'Owner@Example.com' }
+const neon = fakeAuth()
+let url: string
+let srv: Awaited<ReturnType<typeof startServer>>
+let sql: Sql
+let store: Store
+let owner: ReturnType<typeof client>
+
+/** Sign in to the admin portal with a Neon Auth user's token. */
+const login = (c: ReturnType<typeof client>, headers: Record<string, string>) => c.call('POST', '/api/admin/login', {}, headers)
+
+beforeAll(async () => {
+  url = await freshDatabase()
+  srv = await startServer({ databaseUrl: url, adminEmail: OWNER.email, auth: neon })
+  sql = connect(url, { max: 2 })
+  store = createStore(sql)
+  owner = client(srv.base)
+  expect((await login(owner, neon.signUp('owner@example.com').headers)).status).toBe(200)
+})
+afterAll(async () => {
+  await srv.close()
+  await sql.end()
+})
+
+/** Add an admin through the API; they make a (verified) Neon Auth account and sign in. */
+async function addAdmin(email: string, role: string) {
+  const r = await owner.post('/api/admin/team', { email, name: email.split('@')[0], role })
+  expect(r.status).toBe(200)
+  expect(r.json.admin).toMatchObject({ email, role, active: false })
+  const user = neon.signUp(email)
+  const c = client(srv.base)
+  expect((await login(c, user.headers)).status).toBe(200)
+  return { c, id: r.json.admin.id as number, user }
+}
+
+describe('sign-in', () => {
+  it('the first owner comes from ADMIN_EMAIL and signs in with Neon Auth', async () => {
+    const s = await owner.get('/api/admin/session')
+    expect(s.json).toMatchObject({ configured: true, admin: { email: OWNER.email, role: 'owner', active: true }, auth: neon.auth.url })
+  })
+
+  it('without a session every admin route is 401, and unknown paths are 404', async () => {
+    const anon = client(srv.base)
+    expect((await anon.get('/api/admin/overview')).status).toBe(401)
+    expect((await anon.get('/api/admin/nope')).status).toBe(404)
+    expect((await owner.get('/api/admin/nope')).status).toBe(404)
+    expect((await anon.get('/api/admin/session')).json).toMatchObject({ configured: true, admin: null })
+  })
+
+  it('refuses no token, a bad or expired token, an unverified email, and an email not on the team', async () => {
+    const c = client(srv.base)
+    expect((await c.post('/api/admin/login')).status).toBe(401)
+    expect((await login(c, { authorization: 'Bearer fake.not-a-user' })).status).toBe(401)
+    const old = neon.signUp('expired@example.com')
+    await owner.post('/api/admin/team', { email: 'expired@example.com', role: 'viewer' })
+    neon.expire(old.id)
+    expect((await login(c, old.headers)).status).toBe(401)
+
+    await owner.post('/api/admin/team', { email: 'unverified@example.com', role: 'admin' })
+    const unverified = neon.signUp('unverified@example.com', { verified: false })
+    const r = await login(c, unverified.headers)
+    expect(r.status).toBe(403)
+    expect(r.json.code).toBe('verify_email')
+    expect((await c.get('/api/admin/overview')).status).toBe(401)
+    // verifying the email counts at once (the user is read fresh, not from the token)
+    neon.verify(unverified.id)
+    expect((await login(c, unverified.headers)).status).toBe(200)
+    expect((await c.get('/api/admin/overview')).status).toBe(200)
+
+    const stranger = await login(client(srv.base), neon.signUp('stranger@example.com').headers)
+    expect(stranger.status).toBe(403)
+    expect(stranger.json.code).toBe('not_admin')
+  })
+
+  it('matches the email without regard to case', async () => {
+    await owner.post('/api/admin/team', { email: 'Mixed.Case@Example.com', role: 'viewer' })
+    expect((await login(client(srv.base), neon.signUp('mixed.case@example.com').headers)).status).toBe(200)
+  })
+
+  it('a newly added admin shows as not signed in yet, and a duplicate email is 409', async () => {
+    await owner.post('/api/admin/team', { email: 'later@example.com', role: 'viewer' })
+    const team = (await owner.get('/api/admin/team')).json.admins as { email: string; active: boolean }[]
+    expect(team.find((a) => a.email === 'later@example.com')?.active).toBe(false)
+    expect((await owner.post('/api/admin/team', { email: 'LATER@example.com', role: 'viewer' })).status).toBe(409)
+  })
+
+  it('the old password routes are gone', async () => {
+    expect((await owner.post('/api/admin/password', { current: 'x', password: 'y' })).status).toBe(404)
+    expect((await client(srv.base).post('/api/admin/setup', { token: 'x', password: 'y' })).status).toBe(404)
+  })
+
+  it('takes writes as JSON only', async () => {
+    const r = await owner.call('POST', '/api/admin/rooms', undefined, { 'content-type': 'application/x-www-form-urlencoded' })
+    expect(r.status).toBe(415)
+  })
+
+  it('signs out', async () => {
+    const { c: viewer } = await addAdmin('leaver@example.com', 'viewer')
+    expect((await viewer.post('/api/admin/logout')).status).toBe(200)
+    expect((await viewer.get('/api/admin/overview')).status).toBe(401)
+  })
+})
+
+describe('roles', () => {
+  const sample = (pattern: string, roomId: string, playerId: string, adminId: number) =>
+    pattern.replace('/rooms/:id', `/rooms/${roomId}`).replace('/players/:id', `/players/${playerId}`).replace('/team/:id', `/team/${adminId}`).replace('/history/:id', '/history/1')
+
+  it('a viewer can read but every write is 403; admins can write but not manage the team', async () => {
+    const viewer = (await addAdmin('viewer@example.com', 'viewer')).c
+    const admin = (await addAdmin('admin@example.com', 'admin')).c
+    const [room] = await store.addRooms(1, { jackpot: 20_000 })
+    const { player } = await store.createGuest('Pat', 100_000)
+    const target = (await addAdmin('target@example.com', 'viewer')).id
+    // the full route list, straight from the admin API
+    const routes = createAdminApi({ store, admins: createAdmins(sql), auth: null, engine: () => null, engineEnabled: false, ipOf: () => '' }).routes
+    expect(routes.length).toBeGreaterThan(15)
+    for (const r of routes) {
+      const path = sample(r.pattern, String(room.id), player.id, target)
+      const asViewer = await viewer.call(r.method, path, r.method === 'GET' ? undefined : {})
+      if (r.role === 'viewer') expect(asViewer.status, `${r.method} ${r.pattern}`).not.toBe(403)
+      else expect(asViewer.status, `${r.method} ${r.pattern}`).toBe(403)
+      const asAdmin = await admin.call(r.method, path, r.method === 'GET' ? undefined : {})
+      if (r.role === 'owner') expect(asAdmin.status, `${r.method} ${r.pattern}`).toBe(403)
+      else expect(asAdmin.status, `${r.method} ${r.pattern}`).not.toBe(403)
+    }
+  })
+
+  it('a role change applies to the next request', async () => {
+    const { c, id } = await addAdmin('promoted@example.com', 'viewer')
+    expect((await c.post('/api/admin/rooms', { count: 1 })).status).toBe(403)
+    await owner.post(`/api/admin/team/${id}`, { role: 'admin' })
+    expect((await c.post('/api/admin/rooms', { count: 1 })).status).toBe(200)
+  })
+
+  it('disabling an admin ends their sessions at once and stops new sign-ins', async () => {
+    const { c, id, user } = await addAdmin('gone@example.com', 'admin')
+    expect((await c.get('/api/admin/overview')).status).toBe(200)
+    await owner.post(`/api/admin/team/${id}`, { disabled: true })
+    expect((await c.get('/api/admin/overview')).status).toBe(401)
+    const again = await login(client(srv.base), user.headers)
+    expect(again.status).toBe(403)
+    expect(again.json.code).toBe('disabled')
+  })
+
+  it('the last owner can neither be demoted nor disabled, even by themselves', async () => {
+    const me = (await owner.get('/api/admin/session')).json.admin.id
+    expect((await owner.post(`/api/admin/team/${me}`, { role: 'admin' })).status).toBe(400)
+    expect((await owner.post(`/api/admin/team/${me}`, { disabled: true })).status).toBe(400)
+    // with a second owner it's allowed
+    const { c: second, id: secondId } = await addAdmin('second-owner@example.com', 'owner')
+    expect((await second.post(`/api/admin/team/${me}`, { role: 'admin' })).status).toBe(200)
+    expect((await second.post(`/api/admin/team/${secondId}`, { role: 'admin' })).status).toBe(400)
+    expect((await second.post(`/api/admin/team/${me}`, { role: 'owner' })).status).toBe(200)
+  })
+})
+
+describe('rules', () => {
+  it('saves with the version it was based on; a stale save is 409; any version can be restored', async () => {
+    const r0 = await owner.get('/api/admin/rules')
+    expect(r0.json.rules).toEqual(DEFAULT_RULES)
+    const changed = { ...r0.json.rules, bet_seconds: 20, payouts_pct: [400, 150] }
+    const r1 = await owner.put('/api/admin/rules', { rules: changed, version: r0.json.version })
+    expect(r1.status).toBe(200)
+    expect((await owner.put('/api/admin/rules', { rules: changed, version: r0.json.version })).status).toBe(409)
+    const history = (await owner.get('/api/admin/rules/history')).json.history
+    expect(history[0]).toMatchObject({ id: r1.json.version, admin_email: OWNER.email })
+    const r2 = await owner.put('/api/admin/rules', { rules: { ...changed, bet_seconds: 30 }, version: r1.json.version })
+    const restored = await owner.post(`/api/admin/rules/history/${r1.json.version}/restore`, { version: r2.json.version })
+    expect(restored.json.rules.bet_seconds).toBe(20)
+  })
+
+  it('refuses rules out of range, missing or unknown', async () => {
+    const { json } = await owner.get('/api/admin/rules')
+    for (const bad of [{ bet_seconds: 2 }, { payouts_pct: [] }, { chips: [0] }, { jackpot_rate_bp: 9000 }, { extra: 1 }]) {
+      expect((await owner.put('/api/admin/rules', { rules: { ...json.rules, ...bad }, version: json.version })).status).toBe(400)
+    }
+    const { bet_seconds: _b, ...missing } = json.rules
+    expect((await owner.put('/api/admin/rules', { rules: missing, version: json.version })).status).toBe(400)
+  })
+
+  it('room overrides are checked the same way and can be cleared', async () => {
+    const [room] = await store.addRooms(1, { jackpot: 20_000 })
+    expect((await owner.post(`/api/admin/rooms/${room.id}`, { overrides: { bet_seconds: 500 } })).status).toBe(400)
+    expect((await owner.post(`/api/admin/rooms/${room.id}`, { overrides: { start_balance: 5 } })).status).toBe(400)
+    expect((await owner.post(`/api/admin/rooms/${room.id}`, { overrides: { bet_seconds: 25 } })).json.room.overrides).toEqual({ bet_seconds: 25 })
+    expect((await owner.post(`/api/admin/rooms/${room.id}`, { overrides: null })).json.room.overrides).toEqual({})
+  })
+})
+
+describe('rounds and players', () => {
+  it('a round taking bets never shows its result, to any role', async () => {
+    const [room] = await store.addRooms(1, { jackpot: 20_000 })
+    const order = ['sol', 'moss', 'jam', 'ember', 'riptide', 'obsidian', 'aurora']
+    const id = await store.createRound({
+      room_id: room.id, number: 1, seed: 1, course: ['spiral'], result: order, salt: 's', result_hash: resultHash(order, 's'),
+      rules: roundRules(DEFAULT_RULES, {}) as never, opens_at: new Date(), closes_at: new Date(Date.now() + 15_000),
+    })
+    const betting = await owner.get(`/api/admin/rooms/${room.id}/rounds`)
+    expect(betting.json.rounds[0]).toMatchObject({ id: String(id), phase: 'betting', result: null })
+    expect(JSON.stringify(betting.json)).not.toContain('"s"')
+    await store.markPhase(id, ['betting'], 'closed')
+    expect((await owner.get(`/api/admin/rooms/${room.id}/rounds`)).json.rounds[0].result).toEqual(order)
+  })
+
+  it('credits and debits are recorded with the admin, and can not go below zero', async () => {
+    const { player } = await store.createGuest('Quinn', 100_000)
+    const credit = await owner.post(`/api/admin/players/${player.id}/adjust`, { amount: 250, note: 'support' })
+    expect(credit.json.balance).toBe(125_000)
+    expect((await owner.post(`/api/admin/players/${player.id}/adjust`, { amount: -5000 })).status).toBe(400)
+    const detail = await owner.get(`/api/admin/players/${player.id}`)
+    expect(detail.json.ledger[0]).toMatchObject({ amount: 25_000, reason: 'admin', admin_email: OWNER.email, note: 'support' })
+    const activity = (await owner.get('/api/admin/activity')).json.activity
+    expect(activity.find((a: { action: string }) => a.action === 'player.credit')).toMatchObject({ admin_email: OWNER.email, target: 'Quinn' })
+  })
+})
+
+describe('without a database', () => {
+  it('the API says the game is off and admin routes are 503', async () => {
+    const s = await startServer({})
+    const c = client(s.base)
+    expect((await c.get('/api/status')).json).toMatchObject({ ok: false, game: false })
+    expect((await c.get('/api/admin/session')).status).toBe(503)
+    expect((await c.get('/api/game/rooms')).status).toBe(503)
+    await s.close()
+  })
+})

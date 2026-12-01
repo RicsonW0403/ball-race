@@ -1,0 +1,33 @@
+# Local production check: `docker compose up --build`, then http://localhost:8787 and /admin.
+# Runs its own Postgres; your .env supplies ADMIN_EMAIL (the first owner) and NEON_AUTH_* (sign-in).
+services:
+  game:
+    build: .
+    ports:
+      - "8787:8787"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # both, so a DATABASE_URL_UNPOOLED from .env (neon env pull) can't point this at Neon instead
+      DATABASE_URL: postgres://race:race@db:5432/race
+      DATABASE_URL_UNPOOLED: postgres://race:race@db:5432/race
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: race
+      POSTGRES_PASSWORD: race
+      POSTGRES_DB: race
+    volumes:
+      - pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U race"]
+      interval: 2s
+      retries: 30
+
+volumes:
+  pg:

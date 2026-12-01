@@ -1,0 +1,174 @@
+// The shell shared by both modes: renderer and frame loop, the race scene, and the room UI
+// (top bar, betting sheet, results, history). The UI renders plain view-models, so the local room
+// (src/local.js) and the server room (src/remote.js) can share it.
+import * as THREE from 'three';
+import { FIELD, fieldById } from './data.js';
+import { marbleThumb } from './marbles.js';
+import { updateTweens } from './anim.js';
+import { sfx, toggleMute, isMuted } from './sfx.js';
+import { RaceScene } from './scenes/race.js';
+
+// ---------- renderer & loop ----------
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+
+export const race = new RaceScene(renderer);
+function resize() {
+  renderer.setSize(innerWidth, innerHeight, false);
+  race.resize(innerWidth, innerHeight);
+}
+addEventListener('resize', resize);
+resize();
+
+const tickers = new Set();
+export const onTick = fn => { tickers.add(fn); return () => tickers.delete(fn); };
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  updateTweens(dt);
+  race.update(dt);
+  for (const fn of tickers) fn(dt);
+  renderer.render(race.scene, race.camera);
+});
+
+// ---------- helpers ----------
+export const $ = s => document.querySelector(s);
+export const ordinal = n => ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th'][n - 1] || `${n}th`;
+export const coins = v => (Math.round(v * 100) / 100).toLocaleString(undefined, { maximumFractionDigits: 2 });
+export const sum = o => Object.values(o).reduce((a, b) => a + b, 0);
+export const ballLabel = d => `<span class="no" style="--c:${d.colors[0]}">${d.no}</span>`;
+const median = m => (m == null ? '–' : Number.isInteger(m) ? ordinal(m) : m.toFixed(1));
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+// ---------- top bar ----------
+// v: { balance (coins), label }
+export function renderTop(v) {
+  $('#balance b').textContent = coins(v.balance);
+  $('#room-tag').textContent = v.label;
+}
+
+export function flashBalance() {
+  const el = $('#balance'); el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+}
+
+// ---------- betting sheet ----------
+// v: { jackpot, best: { time (s), id } | null, bets: { id: coins }, stats: { id: { firsts, median, n } },
+//      chips, chip, balance, payouts: [x3, x1.5, ...], canTopUp, onBet(id), onChip(c), onClear(), onTopUp() }
+export function renderBetPanel(v) {
+  const staked = sum(v.bets);
+  $('#odds').innerHTML = `Payout: ${v.payouts.map((m, i) => `<b>${ordinal(i + 1)} ×${m}</b>`).join(' · ')} · ${ordinal(v.payouts.length + 1)}–${ordinal(FIELD.length)} lose`;
+  $('#jackpot').innerHTML = `🏆 Best Run jackpot <b>${coins(v.jackpot)}</b>` +
+    (v.best ? ` · record <b>${v.best.time.toFixed(2)}s</b> (${fieldById[v.best.id]?.name ?? v.best.id})` : ' · first race sets the record');
+  const statsLine = id => {
+    const s = v.stats[id];
+    return s?.n ? `🥇 ${s.firsts} · median ${median(s.median)}` : 'no races yet';
+  };
+  $('#balls').innerHTML = FIELD.map(d => `
+    <button class="ball ${v.bets[d.id] ? 'has' : ''}" data-id="${d.id}">
+      ${ballLabel(d)}<img src="${marbleThumb(d)}" alt="">
+      <span class="info"><b>${d.name}</b><small>${statsLine(d.id)}</small></span>
+      ${v.bets[d.id] ? `<span class="stake">${coins(v.bets[d.id])}</span>` : ''}
+    </button>`).join('');
+  $('#balls').querySelectorAll('.ball').forEach(b => b.onclick = () => v.onBet(b.dataset.id));
+  $('#chips').innerHTML = v.chips.map(c => `<button class="chip ${c === v.chip ? 'sel' : ''} ${c > v.balance ? 'poor' : ''}" data-c="${c}">${c}</button>`).join('') +
+    `<button class="chip clear" ${staked ? '' : 'disabled'}>Clear</button>`;
+  $('#chips').querySelectorAll('.chip[data-c]').forEach(b => b.onclick = () => { sfx.click(); v.onChip(+b.dataset.c); });
+  $('#chips .clear').onclick = () => v.onClear();
+  $('#bet-total').innerHTML = staked ? `Total bet <b>${coins(staked)}</b>` : 'Tap a marble to bet';
+  $('#top-up').hidden = !v.canTopUp || v.balance >= Math.min(...v.chips);
+  $('#top-up').onclick = () => v.onTopUp?.();
+}
+
+// Countdown on the sheet: secondsLeft of total.
+let lastTick = 0;
+export function renderBetClock(secondsLeft, total) {
+  const left = Math.max(0, secondsLeft);
+  $('#bet-timer').textContent = Math.ceil(left);
+  $('#bet-bar i').style.transform = `scaleX(${Math.min(1, left / total)})`;
+  $('#bet-panel').classList.toggle('hurry', left <= 5);
+  if (left <= 5 && left > 0 && Math.ceil(left) !== lastTick) { lastTick = Math.ceil(left); sfx.tick(); }
+}
+
+export const showBetPanel = on => $('#bet-panel').classList.toggle('on', on);
+export const showWait = text => { $('#wait-note').hidden = !text; if (text) $('#wait-note').textContent = text; };
+
+// ---------- results ----------
+// v: { order, timeOf: { id: s }, bets: { id: coins }, payouts, staked, returned, nextIn (s),
+//      jackpot: null | { first, time } | { paid, share, backers, mine, time, prev } | { rolled, time, prev } }
+export function renderResults(v) {
+  const w = fieldById[v.order[0]];
+  const J = v.jackpot;
+  const jackpotHtml = !J ? '' : J.first
+    ? `<div class="jp">⏱️ First Best Run record: <b>${J.time.toFixed(2)}s</b></div>`
+    : J.paid
+      ? `<div class="jp hit">🏆 NEW BEST RUN ${J.time.toFixed(2)}s (was ${J.prev.toFixed(2)}s)!<br>` +
+        (J.mine ? `Jackpot <b>${coins(J.paid)}</b>: your share <b>${coins(J.mine)}</b> for backing ${w.name}`
+                : `Jackpot <b>${coins(J.paid)}</b> shared by ${J.backers} backer${J.backers === 1 ? '' : 's'} of ${w.name}`) + '</div>'
+      : `<div class="jp">⏱️ New Best Run ${J.time.toFixed(2)}s, but nobody backed ${w.name}: jackpot <b>${coins(J.rolled)}</b> rolls over</div>`;
+  const net = v.returned - v.staked;
+  $('#results').innerHTML = `
+    <div class="res-panel">
+      <h2>${ballLabel(w)} ${w.name} wins!</h2>
+      <div class="res-list">${v.order.map((id, i) => {
+        const d = fieldById[id], stake = v.bets[id], mult = v.payouts[i] || 0;
+        return `<div class="res-row ${stake ? 'me' : ''} ${i === 0 ? 'w' : ''}">
+          <span class="pl">${['🥇', '🥈', '🥉'][i] || i + 1}</span>${ballLabel(d)}<img src="${marbleThumb(d)}" alt="">
+          <span class="nm">${d.name}</span>
+          <span class="tm">${v.timeOf[id] != null ? v.timeOf[id].toFixed(2) + 's' : ''}</span>
+          <span class="pay">${stake ? (mult ? `+${coins(stake * mult)}` : `−${coins(stake)}`) : ''}</span>
+        </div>`;
+      }).join('')}</div>
+      ${jackpotHtml}
+      <div class="rewards">${v.staked
+        ? `<div><span>Staked</span><span>${coins(v.staked)}</span></div><div><span>Returned</span><span>${coins(v.returned)}</span></div>
+           <div class="tot"><span>Net</span><span class="${net >= 0 ? 'up' : 'down'}">${net >= 0 ? '+' : '−'}${coins(Math.abs(net))}</span></div>`
+        : '<div><span>No bets this round</span><span></span></div>'}</div>
+      <p class="next">Next round in <b id="next-in">${Math.max(0, Math.ceil(v.nextIn))}</b>s</p>
+    </div>`;
+  $('#results').classList.add('on');
+}
+export const hideResults = () => $('#results').classList.remove('on');
+export const setNextIn = s => { const el = $('#next-in'); if (el) el.textContent = Math.max(0, Math.ceil(s)); };
+
+// ---------- history ----------
+// v: { rows: [{ id, n, firsts, median }], rounds, best: { time, id, round } | null, jackpot,
+//      recent: [{ n, winner, time, net, staked, jackpot }], note, onReset? }
+export function renderHistory(v) {
+  const recent = v.recent.slice(0, 10);
+  $('#history .body').innerHTML = `
+    <table class="hist">
+      <thead><tr><th>#</th><th>Marble</th><th>1st</th><th>Win %</th><th>Median</th></tr></thead>
+      <tbody>${v.rows.map(r => { const d = fieldById[r.id]; return `<tr><td>${ballLabel(d)}</td><td class="mn"><img src="${marbleThumb(d)}" alt="">${d.name}</td>
+        <td>${r.firsts}</td><td>${r.n ? Math.round(100 * r.firsts / r.n) + '%' : '–'}</td><td>${median(r.median)}</td></tr>`; }).join('')}</tbody>
+    </table>
+    <p class="hist-note">${v.rounds} rounds · median = middle finishing place${v.note ? ' · ' + esc(v.note) : ''}</p>
+    <h4>Best Run</h4>
+    <p>${v.best ? `Record <b>${v.best.time.toFixed(2)}s</b> by ${fieldById[v.best.id]?.name ?? v.best.id}${v.best.round ? ` (round ${v.best.round})` : ''}` : 'No record yet'} · jackpot <b>${coins(v.jackpot)}</b></p>
+    <h4>Recent rounds</h4>
+    <div class="recent">${recent.length ? recent.map(r => `<div class="rc"><span>#${r.n}</span>${ballLabel(fieldById[r.winner])}
+      <span class="nm">${fieldById[r.winner].name}</span><span>${r.time != null ? r.time.toFixed(2) + 's' : ''}</span>
+      <span class="${r.net > 0 ? 'up' : r.net < 0 ? 'down' : ''}">${r.staked ? (r.net >= 0 ? '+' : '−') + coins(Math.abs(r.net)) : ''}${r.jackpot ? ' 🏆' : ''}</span></div>`).join('') : '<p>No rounds yet</p>'}</div>
+    ${v.onReset ? '<button class="btn small" id="reset-demo">Reset demo balance &amp; history</button>' : ''}`;
+  if (v.onReset) $('#reset-demo').onclick = v.onReset;
+}
+
+// ---------- chrome ----------
+// history(): returns (or resolves to) the history view-model
+export function wireChrome({ history }) {
+  const muteBtn = $('#mute-btn');
+  muteBtn.textContent = isMuted() ? '🔇' : '🔊';
+  muteBtn.onclick = () => { muteBtn.textContent = toggleMute() ? '🔇' : '🔊'; };
+  $('#hist-btn').onclick = async () => {
+    sfx.click();
+    $('#history .body').innerHTML = '<p>Loading…</p>';
+    $('#history').hidden = false;
+    renderHistory(await history());
+  };
+  $('#history .close').onclick = () => { sfx.click(); $('#history').hidden = true; };
+  $('#history').onclick = e => { if (e.target.id === 'history') $('#history').hidden = true; };
+}

@@ -42,4 +42,8 @@ export const sfx = {
   go: () => { tone(440, 0.2, { vol: 0.25 }); tone(880, 0.4, { vol: 0.25, delay: 0.2 }); },
   beep: () => tone(440, 0.15, { vol: 0.2 }),
   finish: () => [0, 4, 7, 12].forEach((n, i) => tone(523 * Math.pow(2, n / 12), 0.25, { type: 'square', vol: 0.08, delay: i * 0.1 })),
+  chip: () => { tone(1250, 0.05, { type: 'triangle', vol: 0.18 }); tone(1650, 0.06, { type: 'triangle', vol: 0.12, delay: 0.03 }); },
+  tick: () => tone(980, 0.05, { type: 'sine', vol: 0.12 }),
+  win: () => [0, 7, 12, 16, 19].forEach((n, i) => tone(660 * Math.pow(2, n / 12), 0.18, { type: 'triangle', vol: 0.14, delay: i * 0.07 })),
+  jackpot: () => [0, 4, 7, 12, 16, 19, 24].forEach((n, i) => tone(523 * Math.pow(2, n / 12), 0.3, { type: 'square', vol: 0.09, delay: i * 0.09 })),
 };
