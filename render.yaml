@@ -29,6 +29,9 @@ services:
       # First start only: this email becomes the owner when there are no admins yet.
       - key: ADMIN_EMAIL
         sync: false
+      # Shared secret for the Medusa admin dashboard calling /api/admin/* (set the same value there)
+      - key: ADMIN_SERVICE_KEY
+        sync: false
       # The public address, printed by `npm run admin` (e.g. https://ball-race.onrender.com)
       - key: PUBLIC_URL
         sync: false

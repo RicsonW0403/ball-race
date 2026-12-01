@@ -12,7 +12,7 @@
 //  - Adding someone: an owner adds their email and role; they create a Neon Auth account with that
 //    email (or sign in with the one they have), verify it, and they're in.
 
-import { randomBytes } from 'node:crypto'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { AuthUser } from './auth.ts'
 import type { Sql, Tx } from './db.ts'
@@ -51,6 +51,16 @@ export function checkRole(role: unknown): Role {
   return role as Role
 }
 
+/** Does the request carry the server's service key (x-admin-key)? False when no key is configured. */
+export function hasServiceKey(req: IncomingMessage, key: string | undefined): boolean {
+  const sent = req.headers['x-admin-key']
+  if (!key || typeof sent !== 'string') return false
+  const a = Buffer.from(sent)
+  const b = Buffer.from(key)
+  // timingSafeEqual throws on different lengths; a wrong length is simply a wrong key.
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
 const emailKey = (email: string) => email.trim().toLowerCase()
 
 /** Columns of an Admin; the query must call race_admins `a`. */
@@ -60,6 +70,7 @@ const ADMIN_COLUMNS = (sql: Sql) =>
 export type Admins = ReturnType<typeof createAdmins>
 
 export function createAdmins(sql: Sql) {
+  const touched = new Map<number, number>()
   function newToken() {
     const token = randomBytes(32).toString('base64url')
     return { token, hash: hashToken(token) }
@@ -201,7 +212,15 @@ export function createAdmins(sql: Sql) {
       return rows.length
     },
 
-    /** For the command-line tool: an admin by email. */
+    /** Mark an admin as seen, at most once a minute (in-memory throttle: service-key requests have no session to hold it). */
+    async touch(id: number) {
+      const now = Date.now()
+      if (now - (touched.get(id) ?? 0) < TOUCH_MS) return
+      touched.set(id, now)
+      await sql`update race_admins set last_seen_at = now() where id = ${id}`
+    },
+
+    /** An admin by email (any disabled state), for the command-line tool and service-key requests. */
     async byEmail(email: string) {
       const [row] = await sql<Admin[]>`select ${ADMIN_COLUMNS(sql)} from race_admins a where email_key = ${emailKey(email)}`
       return row ?? null

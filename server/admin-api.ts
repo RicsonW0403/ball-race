@@ -6,6 +6,7 @@
 //   POST /api/admin/login                   Authorization: Bearer <Neon Auth JWT> → session cookie
 //                                           (403 code verify_email | not_admin | disabled)
 //   POST /api/admin/logout
+//   GET  /api/admin/me                      the acting team member                         viewer
 //   GET  /api/admin/overview                engine, money totals, every room live          viewer
 //   GET  /api/admin/rooms/:id               one room                                       viewer
 //   GET  /api/admin/rooms/:id/rounds        recent rounds (results hidden while betting)   viewer
@@ -26,7 +27,7 @@
 //   POST /api/admin/team/:id/sign-out       end all their sessions                         owner
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { atLeast, type Admin, type Admins, type Role } from './admins.ts'
+import { atLeast, hasServiceKey, type Admin, type Admins, type Role } from './admins.ts'
 import { bearer, type Auth } from './auth.ts'
 import type { RoomEngine } from './engine.ts'
 import { numId } from './game-api.ts'
@@ -42,6 +43,8 @@ export interface AdminApiOptions {
   engine: () => RoomEngine | null
   engineEnabled: boolean
   ipOf: (req: IncomingMessage) => string
+  /** Shared secret for server-to-server callers (ADMIN_SERVICE_KEY); they name the acting team member in x-admin-email. */
+  serviceKey?: string
 }
 
 type Signed = Admin & { sessionHash: string }
@@ -102,6 +105,12 @@ export function createAdminApi(opts: AdminApiOptions) {
   }
 
   const ROUTES: Route[] = [
+    {
+      method: 'GET', pattern: '/api/admin/me', role: 'viewer',
+      run: async ({ admin }) => ({
+        admin: { id: admin.id, email: admin.email, name: admin.name, role: admin.role, disabled: admin.disabled, last_seen_at: time(admin.last_seen_at) },
+      }),
+    },
     {
       method: 'GET', pattern: '/api/admin/overview', role: 'viewer',
       run: async () => {
@@ -333,6 +342,20 @@ export function createAdminApi(opts: AdminApiOptions) {
   ]
 
   /** Returns true when the request was handled. */
+  /** The team member a service-key request acts as. Same role and disabled checks as a signed-in admin. */
+  async function serviceAdmin(req: IncomingMessage): Promise<Signed> {
+    if (!hasServiceKey(req, opts.serviceKey)) throw new HttpError(401, 'Invalid service key', 'bad_key')
+    const raw = req.headers['x-admin-email']
+    const email = typeof raw === 'string' ? raw.trim() : ''
+    if (!email) throw new HttpError(400, 'x-admin-email is required')
+    const admin = await admins.byEmail(email)
+    if (!admin) throw new HttpError(403, `${email} is not on the admin team`, 'not_admin')
+    if (admin.disabled) throw new HttpError(403, 'This account is disabled', 'disabled')
+    await admins.touch(admin.id)
+    // No session behind a service-key request, so nothing for sign-out to end.
+    return { ...admin, sessionHash: '' }
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
     const path = url.pathname
     if (!path.startsWith('/api/admin/')) return false
@@ -362,7 +385,7 @@ export function createAdminApi(opts: AdminApiOptions) {
       if (route.method !== method) continue
       const params = match(route.pattern, path)
       if (!params) continue
-      const admin = await admins.current(req)
+      const admin = req.headers['x-admin-key'] !== undefined ? await serviceAdmin(req) : await admins.current(req)
       if (!admin) throw new HttpError(401, 'Sign in required')
       if (!atLeast(admin.role, route.role)) throw new HttpError(403, `This needs the ${route.role} role`)
       return send(res, 200, await route.run({ req, res, params, url, admin })), true

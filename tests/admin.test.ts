@@ -264,3 +264,69 @@ describe('without a database', () => {
     await s.close()
   })
 })
+
+describe('service key', () => {
+  const KEY = 'k'.repeat(40)
+  const OWNER_EMAIL = OWNER.email
+  let dbUrl: string
+  let keyed: Awaited<ReturnType<typeof startServer>>
+  let plain: Awaited<ReturnType<typeof startServer>>
+  let limited: Awaited<ReturnType<typeof startServer>>
+
+  /** A call as a team member through the service key (the Medusa admin does this). */
+  const svcAt = (s: { base: string }, email: string, key = KEY) => {
+    const c = client(s.base)
+    const headers = { 'x-admin-key': key, 'x-admin-email': email }
+    return {
+      get: (path: string) => c.call('GET', path, undefined, headers),
+      post: (path: string, body: unknown = {}) => c.call('POST', path, body, headers),
+    }
+  }
+  const svc = (email: string, key = KEY) => svcAt(keyed, email, key)
+
+  beforeAll(async () => {
+    dbUrl = await freshDatabase()
+    keyed = await startServer({ databaseUrl: dbUrl, adminEmail: OWNER_EMAIL, adminServiceKey: KEY })
+    plain = await startServer({ databaseUrl: dbUrl })
+    limited = await startServer({ databaseUrl: dbUrl, adminServiceKey: KEY, rateLimitPerMinute: 5 })
+  })
+  afterAll(async () => {
+    await Promise.all([keyed.close(), plain.close(), limited.close()])
+  })
+
+  it('acts as the team member named by the email, with their role', async () => {
+    expect((await svc(OWNER_EMAIL).get('/api/admin/me')).json.admin).toMatchObject({ email: OWNER_EMAIL, role: 'owner' })
+    await svc(OWNER_EMAIL).post('/api/admin/team', { email: 'v@example.com', role: 'viewer' })
+    expect((await svc('V@Example.com').get('/api/admin/overview')).status).toBe(200)
+    expect((await svc('v@example.com').post('/api/admin/rooms', { count: 1 })).status).toBe(403)
+  })
+
+  it('refuses a wrong key, a missing email, an email not on the team and a disabled admin', async () => {
+    expect(await svc(OWNER_EMAIL, 'x'.repeat(40)).get('/api/admin/me')).toMatchObject({ status: 401, json: { code: 'bad_key' } })
+    expect(await svc(OWNER_EMAIL, 'short').get('/api/admin/me')).toMatchObject({ status: 401, json: { code: 'bad_key' } })
+    expect((await svc('', KEY).get('/api/admin/me')).status).toBe(400)
+    expect(await svc('stranger@example.com').get('/api/admin/me')).toMatchObject({ status: 403, json: { code: 'not_admin' } })
+    const team = (await svc(OWNER_EMAIL).get('/api/admin/team')).json
+    const v = (team.admins as { id: number; email: string }[]).find((a) => a.email === 'v@example.com')!
+    expect((await svc(OWNER_EMAIL).post(`/api/admin/team/${v.id}`, { disabled: true })).status).toBe(200)
+    expect(await svc('v@example.com').get('/api/admin/me')).toMatchObject({ status: 403, json: { code: 'disabled' } })
+  })
+
+  it('a server without ADMIN_SERVICE_KEY refuses every key', async () => {
+    expect(await svcAt(plain, OWNER_EMAIL).get('/api/admin/me')).toMatchObject({ status: 401, json: { code: 'bad_key' } })
+  })
+
+  it('records changes in the activity log under the email', async () => {
+    await svc(OWNER_EMAIL).post('/api/admin/rooms', { count: 1 })
+    expect((await svc(OWNER_EMAIL).get('/api/admin/activity')).json.activity[0]).toMatchObject({ admin_email: OWNER_EMAIL, action: 'room.add' })
+  })
+
+  it('is not rate limited per IP', async () => {
+    for (let i = 0; i < 12; i++) expect((await svcAt(limited, OWNER_EMAIL).get('/api/admin/me')).status).toBe(200)
+    // without the key the same server does limit
+    const anon = client(limited.base)
+    const codes = []
+    for (let i = 0; i < 8; i++) codes.push((await anon.get('/api/admin/session')).status)
+    expect(codes).toContain(429)
+  })
+})

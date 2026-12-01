@@ -24,6 +24,8 @@ export interface ApiOptions {
   simDir: string
   /** First start only: the owner account created when there are no admins yet. */
   adminEmail?: string
+  /** ADMIN_SERVICE_KEY: lets a server (the Medusa admin) call /api/admin/* as a team member. */
+  adminServiceKey?: string
   /** Neon Auth (NEON_AUTH_BASE_URL, NEON_AUTH_JWKS_URL): player accounts and admin sign-in. */
   neonAuth?: { baseUrl: string; jwksUrl?: string }
   /** Tests: a stand-in for Neon Auth. */
@@ -73,7 +75,7 @@ export function createApi(opts: ApiOptions): Api {
         log(`[admin] could not create the owner account from ADMIN_EMAIL: ${err instanceof Error ? err.message : err}`)
       }
       gameApi = createGameApi({ store: s, engine: () => engine, ipOf, auth, startBalance: async () => (await s.rules()).rules.start_balance })
-      adminApi = createAdminApi({ store: s, admins, auth, engine: () => engine, engineEnabled: opts.engine, ipOf })
+      adminApi = createAdminApi({ store: s, admins, auth, engine: () => engine, engineEnabled: opts.engine, ipOf, serviceKey: opts.adminServiceKey })
       if (opts.engine && !closed) {
         engine = await startEngine({ store: s, simDir: opts.simDir, initialRooms: opts.initialRooms, workers: opts.simWorkers, log: (m) => log(`[engine] ${m}`) })
         if (closed) await engine.stop()

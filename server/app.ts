@@ -5,6 +5,7 @@
 import type { IncomingMessage, ServerResponse, Server } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { extname, join, normalize, sep } from 'node:path'
+import { hasServiceKey } from './admins.ts'
 import { clientIp, send } from './http.ts'
 import { createRateLimiter, type RateLimiter } from './ratelimit.ts'
 
@@ -21,6 +22,8 @@ export interface AppOptions {
   ipOf?: (req: IncomingMessage) => string
   /** Neon Auth's URL (NEON_AUTH_BASE_URL): the pages may call it to sign in. */
   authUrl?: string
+  /** ADMIN_SERVICE_KEY: a request carrying it (the Medusa admin, one shared address) isn't rate limited. */
+  adminServiceKey?: string
 }
 
 export type ApiHandler = (req: IncomingMessage, res: ServerResponse) => Promise<boolean>
@@ -82,7 +85,7 @@ export function createApp(api: ApiHandler, dist: string, opts: AppOptions = {}) 
     try {
       for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v)
       // Static files are cheap and cached by browsers; only the API is limited.
-      if (req.url?.startsWith('/api/')) {
+      if (req.url?.startsWith('/api/') && !hasServiceKey(req, opts.adminServiceKey)) {
         const rate = limiter.take(ipOf(req))
         if (!rate.ok) {
           send(res, 429, { error: 'Too many requests. Slow down and try again shortly.' }, { 'Retry-After': String(rate.retryAfterSec) })
