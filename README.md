@@ -2,12 +2,12 @@
 
 A 3D marble-race betting room, inspired by tabletop marble-race videos
 (a wooden track with deflectors, peg fields, snake grooves, spiral drops, glass jars, steel rails and a spiral funnel at the finish, plus live commentary).
-Bets use **demo coins** only; there is no real money. Without a server it plays as a single-player room in the browser; with the game server (`server/`, below) there are 40 shared rooms and an admin portal.
+Bets use **demo coins** only; there is no real money. Without a server it plays as a single-player room in the browser; with the game server (`server/`, below) there are 40 shared rooms, run from the Medusa admin.
 
 ```
 npm install
 npm run dev        # http://localhost:5173 (single-player room until DATABASE_URL is set, see below)
-npm run build      # game, admin portal and race simulation, for `npm start`
+npm run build      # game and race simulation, for `npm start`
 ```
 
 ## The room
@@ -39,7 +39,7 @@ This is the single-player room (`src/local.js`). The shared rooms run on the gam
 | Piece | Design |
 |---|---|
 | **Field** | 7 fixed marbles: 1 Ember, 2 Riptide, 3 Moss, 4 Sol, 5 Jam, 6 Obsidian, 7 Aurora (from a roster of 15 original marbles, each with its own procedural look). |
-| **Tracks** | Every room runs one of three tracks (`TRACKS` in `src/sim/core.js`), set per room in the admin portal. Rooms take turns when created: Room 1 Short, Room 2 Medium, Room 3 Long, Room 4 Short… Each has one **slow zone** (pace ÷2) and one or two **boost pads** (pace ×2) placed between its obstacles; the shorter the race, the fewer obstacles. **The whole race finishes inside its track's window**: the winner no sooner than it opens, the last marble no later than it closes. Before a round opens, the server simulates its route; a route whose race doesn't fit (a marble still running at the end of the window, or a winner too fast) is never shown: it draws another and simulates again. The next round's race is prepared while the current one plays, so this adds no wait. Paces and course lengths are tuned so most routes fit first time: over 24 rounds each, Short (1 obstacle, 1 level, 1 boost pad, pace 2.7) and Medium (2 obstacles over 3 levels, 2 boost pads, pace 3.3) always fit on the first try, and Long (4 obstacles over 3 levels including one Spiral Drop, 2 boost pads, pace 3.0, course length 75–83 units) took 1.3 tries on average, at most 3. Races measured: Short 16–20 s winner / 19–25 s last; Medium 31–38 / 35–44 s; Long 46–51 / 51–60 s. Local mode checks its routes the same way. Changing a room's track clears its Best Run record, because times on another track don't compare (the jackpot stays). |
+| **Tracks** | Every room runs one of three tracks (`TRACKS` in `src/sim/core.js`), set per room in the Medusa admin. Rooms take turns when created: Room 1 Short, Room 2 Medium, Room 3 Long, Room 4 Short… Each has one **slow zone** (pace ÷2) and one or two **boost pads** (pace ×2) placed between its obstacles; the shorter the race, the fewer obstacles. **The whole race finishes inside its track's window**: the winner no sooner than it opens, the last marble no later than it closes. Before a round opens, the server simulates its route; a route whose race doesn't fit (a marble still running at the end of the window, or a winner too fast) is never shown: it draws another and simulates again. The next round's race is prepared while the current one plays, so this adds no wait. Paces and course lengths are tuned so most routes fit first time: over 24 rounds each, Short (1 obstacle, 1 level, 1 boost pad, pace 2.7) and Medium (2 obstacles over 3 levels, 2 boost pads, pace 3.3) always fit on the first try, and Long (4 obstacles over 3 levels including one Spiral Drop, 2 boost pads, pace 3.0, course length 75–83 units) took 1.3 tries on average, at most 3. Races measured: Short 16–20 s winner / 19–25 s last; Medium 31–38 / 35–44 s; Long 46–51 / 51–60 s. Local mode checks its routes the same way. Changing a room's track clears its Best Run record, because times on another track don't compare (the jackpot stays). |
 | **Course** | A zig-zag tower of levels (1 or 3), 4.5 units wide (wide enough to fill the camera's view), joined by banked hairpin turns, ending at the golden spiral funnel. The obstacles are drawn without repeats, never the same module twice in a row. Each level is padded with a plain straight to the same length, so the hairpins line up at both ends of the tower. Rounds from before tracks (7 obstacle modules, no zones) still replay as they were. |
 | **Pace** | A pace governor in the pre-simulation keeps every section at about the same speed. Every tick, each marble's speed along the track is nudged toward a cruising pace of 3.0 units/s, so obstacles deflect marbles but can't stall or rocket them. Each marble's target drifts ±12% over time, so the pack stays close but the lead keeps changing hands. In the spiral bowls a separate governor holds each marble near orbital speed for its radius and lets it creep inward at a rate drawn afresh for each bowl: about one lap (3–6 s) in a Spiral Drop and about two (4–9 s) in the finish bowl. At each hole's lip the orbit is braked so nobody circles it for long. `?pace=N` sets the cruising speed and `?pace=0` turns the governor off. |
 | **No launching** | Obstacles are 0.42 high, taller than a marble. Marble-to-marble knocks are soft (restitution 0.15), and upward speed is capped at 1.1 units/s (a hop of about 0.06), so a collision in the pack can't carry a marble over an obstacle. The stall detector's deliberate hop is exempt for half a second. |
@@ -78,9 +78,9 @@ This is the single-player room (`src/local.js`). The shared rooms run on the gam
 
 Marbles occasionally get wedged, just as they do on a real track. A stall detector hops them toward the centre, and if they're still stuck it bumps them forward. These happen during the pre-simulation, so they are part of the recording. Every race also has hard time limits.
 
-## Game server: 40 rooms + admin portal (`server/`)
+## Game server: 40 rooms + admin API (`server/`)
 
-A small Node server (TypeScript, run directly by Node 24, no framework; laid out like Draw Tycoon's) serves the games hub at `/`, the game at `/ball-race`, runs the shared rooms, and serves the admin portal at `/admin`. Everything lives in Postgres. When the server runs the rooms (`GET /api/status` says `game: true`), the client opens on a lobby of rooms; without a database it falls back to the single local room. `/ball-race?mode=local` forces the local room.
+A small Node server (TypeScript, run directly by Node 24, no framework; laid out like Draw Tycoon's) serves the games hub at `/`, the game at `/ball-race`, runs the shared rooms, and serves the admin API for the Medusa admin (`/admin` redirects there). Everything lives in Postgres. When the server runs the rooms (`GET /api/status` says `game: true`), the client opens on a lobby of rooms; without a database it falls back to the single local room. `/ball-race?mode=local` forces the local room.
 
 **Games hub** (`/`, `index.html`, `src/hub/`): a grid of games. PLAY opens a confirmation popup, then the game. The site name, ticker, popup text and the list of games (a game without a `url` shows as Coming soon) are in `src/hub/games.js`. The hub forwards old `/#room=N` links to `/ball-race#room=N`; visiting `/ball-race` directly skips the popup.
 
@@ -94,7 +94,7 @@ Why ship a recording? Each JavaScript engine is fully repeatable on its own, but
 | **Engine** (`server/engine.ts`) | Starts with the server unless `GAME_ENGINE=off`; run it on exactly one server instance. It creates 40 rooms on first start, staggers their rounds, and simulates in a worker-thread pool. On start it voids rounds a restart interrupted and refunds their bets (a deploy's SIGTERM stops the rooms first). Rule changes apply from each room's next round. |
 | **Rules** (`server/rules.ts`) | Betting/countdown/results times, payouts by place, chips, per-round stake limit, jackpot start and share, new-player coins. Every field is range-checked on save, for the global rules and for room overrides. |
 | **Player API** (`/api/game/*`, `server/game-api.ts`) | `POST /api/game/players` (guest + token), `GET /api/game/me`, `GET /api/game/rooms`, `GET /api/game/rooms/:id`, `GET /api/game/rooms/:id/events` (server-sent events: room state on every phase change, heartbeat every 15 s), `POST`/`DELETE /api/game/rooms/:id/bets`, `GET /api/game/rooms/:id/history`, `GET /api/game/rounds/:id/recording`, `GET /api/game/rounds/:id/mine`, `POST /api/game/account`. Guests send their token in `x-player-token`; signed-in players send their Neon Auth token as `Authorization: Bearer` (see Player accounts). Same address as the game, so no CORS. |
-| **Admin portal** (`/admin`, `src/admin/`, `server/admin-api.ts`) | Vue pages in Draw Tycoon's Medusa-style look. **Rooms**: engine status, rounds, total staked, house net, players and wallet totals, every room live (phase, countdown, round, watchers, jackpot, best run, staked, house net) with on/off switches and **Add room**. **Room** page: rename, on/off, room rules, **Reset Best Run**, recent rounds (result, times, money). **Game rules**: edit with the resulting house edge; every saved version, who saved it, and **Restore**. **Players**: search, each player's ledger and bets, credit or debit coins. **Activity**: every change made in the portal and who made it. **Team** (owners): admin accounts. |
+| **Admin API** (`server/admin-api.ts`) | What the Medusa admin dashboard shows and does. **Rooms**: engine status, rounds, total staked, house net, players and wallet totals, every room live (phase, countdown, round, watchers, jackpot, best run, staked, house net) with on/off switches and **Add room**. **Room** page: rename, on/off, room rules, **Reset Best Run**, recent rounds (result, times, money). **Game rules**: edit with the resulting house edge; every saved version, who saved it, and **Restore**. **Players**: search, each player's ledger and bets, credit or debit coins. **Activity**: every change made by the team and who made it. **Team** (owners): admin accounts. |
 
 ### Neon (database and sign-in)
 
@@ -104,7 +104,7 @@ The app is set up on Neon project `red-shadow-41572363`, branch `production` (`n
 |---|---|
 | `DATABASE_URL_UNPOOLED` | The server's database connection (direct). Preferred over `DATABASE_URL` because the room engine holds a session-level advisory lock and creates tables on start, which Neon's pooler (PgBouncer, transaction mode) would break. The server is one long-running process with a pool of 10, so it doesn't need the pooler. The driver stays `postgres` (postgres.js). |
 | `DATABASE_URL` | The pooled connection string; used only when the direct one isn't set. |
-| `NEON_AUTH_BASE_URL`, `NEON_AUTH_JWKS_URL` | Neon Auth (managed Better Auth): player accounts and admin sign-in. The URL is public: browsers sign in there directly, and `/api/status` hands it to them. |
+| `NEON_AUTH_BASE_URL`, `NEON_AUTH_JWKS_URL` | Neon Auth (managed Better Auth): player accounts. The URL is public: browsers sign in there directly, and `/api/status` hands it to them. |
 
 How sign-in works: the browser signs in with Neon Auth (`@neon/auth`, `src/auth-client.ts`) and gets a JWT (EdDSA, 15 minutes) as its session token. It sends that to this server as `Authorization: Bearer`, and `server/auth.ts` checks it against Neon Auth's published keys (JWKS). The page's Content Security Policy allows `connect-src` to the Neon Auth origin. Neon Auth's own tables live in the `neon_auth` schema of the same database.
 
@@ -116,18 +116,19 @@ Players start as guests, as before. The 👤 button signs in or creates an accou
 
 ### Admin accounts
 
-Admins sign in to `/admin` with Neon Auth: an email and password, and the email must be verified (Neon Auth emails a code the first time). The email must be on the team. Roles:
+The game server has no admin pages. The team runs it from the **Medusa admin** dashboard, a separate project that calls this server's `/api/admin/*` (server to server). Team members sign in at the Medusa admin with a Medusa account that uses the same email as their entry on the team here. Roles:
 
 | Role | Can |
 |---|---|
-| **Owner** | Everything, including the Team page: add admins, change roles, disable accounts, sign someone out everywhere |
+| **Owner** | Everything, including the team: add members, change roles, disable accounts |
 | **Admin** | Game rules, rooms, player balances |
 | **Viewer** | See everything, change nothing |
 
-- **First owner:** on a start with no admin accounts, the server makes `ADMIN_EMAIL` the owner. They open `/admin`, choose **Create an account** with that email, and enter the emailed code. Or run `npm run admin -- add you@example.com`.
-- **Adding someone:** Team → **Add admin** with their email and role. Nothing is sent; tell them to create an account at `/admin` with that email (or sign in with the Neon Auth account they have).
-- **Forgotten password:** **Forgot password** on the sign-in page emails a code (Neon Auth). If nobody can sign in, `npm run admin -- add` or `-- enable` fixes the team from the command line.
-- **Protection:** sign-in, passwords, verification codes and their rate limits are Neon Auth's. The server checks the token's signature, then reads the user from `neon_auth."user"` (so a just-verified email counts at once, and a banned user is refused), and starts its own session: a random token in an HttpOnly, SameSite=Strict cookie (12 hours), with only its SHA-256 stored. The role is read on every request, so a role change or a disabled account takes effect at once, and disabling someone ends their sessions. The last owner can't be demoted or disabled. Writes are JSON only, so other sites can't post forms to the portal.
+- **`ADMIN_SERVICE_KEY`:** the shared secret the Medusa admin sends as `x-admin-key` (set the same long random value there, e.g. `openssl rand -hex 32`), with `x-admin-email` naming the team member it acts for. Unset, every admin request is refused (401 `bad_key`). Requests with the key skip the per-IP rate limit.
+- **`ADMIN_PORTAL_URL`:** where `/admin` redirects to (the Medusa admin's address). Unset, `/admin` is a 404 saying the portal has moved.
+- **First owner:** on a start with no admin accounts, the server makes `ADMIN_EMAIL` the owner.
+- **Adding a team member:** an owner adds them in the Medusa admin, or run `npm run admin -- add you@example.com [owner|admin|viewer] [name]`. They sign in at the Medusa admin with a Medusa account using that email. `npm run admin -- list` shows the team and `-- enable you@example.com` turns a disabled account back on.
+- **Protection:** the server checks the key (constant-time), then reads the team member by email on every request, so a role change or a disabled account takes effect at once. The last owner can't be demoted or disabled. Writes are JSON only. Players still sign in with Neon Auth; that is separate.
 
 ### Running it locally
 
@@ -135,14 +136,14 @@ Admins sign in to `/admin` with Neon Auth: an email and password, and the email 
 npm install
 npm run db          # local Postgres (no install needed); keep it running, copy the URL it prints
 cp .env.example .env   # then set DATABASE_URL and ADMIN_EMAIL (or `neon env pull` for Neon + Neon Auth)
-npm run dev         # hub + game + rooms + admin on http://localhost:5173 (game at /ball-race, admin at /admin)
-npm test            # money, bets, settlement, accounts, admin sign-in and roles, against a throwaway Postgres (Neon Auth is a stand-in)
+npm run dev         # hub + game + rooms + admin API on http://localhost:5173 (game at /ball-race)
+npm test            # money, bets, settlement, accounts, admin service key and roles, against a throwaway Postgres (Neon Auth is a stand-in)
 npm run build && npm start   # production server on http://localhost:8787
 ```
 
 `npm run dev` uses the database in `.env`, which is now Neon's `production` branch, and runs the rooms there. Only one server runs the rooms on a database (see Deploying), so before production uses that branch, point local work at a Neon development branch (`neon checkout dev --create`, then `neon env pull`) or set `GAME_ENGINE=off` locally.
 
-Without `DATABASE_URL`, `npm run dev` still works: the game runs as the single local room and `/admin` says it's off. Every enabled room runs around the clock, even with nobody watching (about 46,000 round rows a day for 40 rooms), and rounds aren't pruned yet, so switch off the rooms you don't need.
+Without `DATABASE_URL`, `npm run dev` still works: the game runs as the single local room and the admin API is off. Every enabled room runs around the clock, even with nobody watching (about 46,000 round rows a day for 40 rooms), and rounds aren't pruned yet, so switch off the rooms you don't need.
 
 ### Deploying
 
@@ -161,7 +162,7 @@ URL parameters: `?ts=N` plays the race back N× faster; `?bettime=N` sets the be
 | `tools/course-test.mjs` | Runs N races (optionally with a fixed `course`). Reports pre-simulation time, finishes, respawns, route shortcuts, laps and seconds in each Spiral Drop, seconds in the finish bowl, and pace by module. |
 | `tools/server-test.mjs` | Against a running game server (`node tools/server-test.mjs http://localhost:8787`): guest wallets, 7 concurrent bets, bad chip / wrong round / no token / insufficient funds / Clear / late bet, hidden-then-revealed result matching its hash, payouts by place and the balance after settlement. |
 | `tools/remote-test.mjs` | Server mode in the browser (dev server with `DATABASE_URL` set): lobby, a bet placed from the UI, playback in step with the server's clock, a second player joining mid-race at the same moment with the same cast, and the results balance matching the server. |
-| `tools/account-e2e.mjs` | Neon Auth in a real browser against a running server and the real Neon Auth branch (`node tools/account-e2e.mjs http://localhost:8787 [admin-email-on-team]`): guest → account (coins move), reload, dead guest token, a bet as the account (when that server runs the rooms), sign out and back in, wrong password, the page CSP, and the admin portal asking an unverified email for its code. It creates `@example.com` users in Neon Auth. |
+| `tools/account-e2e.mjs` | Neon Auth in a real browser against a running server and the real Neon Auth branch (`node tools/account-e2e.mjs http://localhost:8787`): guest → account (coins move), reload, dead guest token, a bet as the account (when that server runs the rooms), sign out and back in, wrong password, the page CSP. It creates `@example.com` users in Neon Auth. |
 | `tools/stack-test.mjs` | Marbles riding on top of each other: seconds stacked per race and where. |
 | `tools/determinism-test.mjs` | The same seed and course give the same race every time in Node and in Chromium (with other races in between and after a reload); reports that Node and Chromium differ from each other. |
 | `tools/shot.mjs` | Opens a URL and saves a screenshot. |

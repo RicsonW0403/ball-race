@@ -2,16 +2,13 @@
 // Players: guest → create an account (the guest's coins move to it) → reload (still signed in, same
 // wallet) → the old guest token is dead → a bet with the account (if the rooms are running here) →
 // sign out (a new guest) → sign in again (same wallet).
-// Admin portal: an email on the team but not verified is asked for the emailed code, and no session
-// starts. (The verified path needs a real inbox; tests/admin.test.ts covers it with a stand-in.)
 //
-// Usage: node tools/account-e2e.mjs <base url> [admin-email-on-team]
+// Usage: node tools/account-e2e.mjs <base url>
 // Accounts it creates use @example.com addresses (reserved, never delivered): list them afterwards
 // with `neon neon-auth user list`.
 import { chromium } from 'playwright';
 
 const base = (process.argv[2] || 'http://localhost:8799').replace(/\/$/, '');
-const adminEmail = process.argv[3];
 const stamp = Date.now().toString(36);
 const playerEmail = `e2e-player-${stamp}@example.com`;
 const password = `e2e-pass-${stamp}-x9`;
@@ -108,53 +105,6 @@ text = await submitAccount({ email: playerEmail, password: 'wrong-password-1' })
 check(!(await page.isHidden('#account .err')) && !(await game()).account, 'a wrong password shows an error and stays signed out', (await page.textContent('#account .err')).trim());
 text = await submitAccount({ email: playerEmail, password });
 check(/Welcome back/.test(text), 'signs in again');
-
-// ---- admin portal ----
-if (adminEmail) {
-  const admin = await ctx.newPage();
-  admin.on('pageerror', e => errs.push(e.message));
-  await admin.goto(base + '/admin');
-  await admin.waitForSelector('form input[type=email]', { timeout: 30_000 });
-  await admin.click('text=Create an account');
-  await admin.fill('input[type=email]', adminEmail);
-  await admin.fill('input[type=password]', password);
-  await admin.click('button[type=submit]');
-  // (the email must not have a Neon Auth account yet: use a new team email on each run)
-  await waitFor(admin, () => /Verify your email/.test(document.body.innerText) || Boolean(document.querySelector('.login .error'))).catch(async () => {
-    throw new Error(`admin sign-up: no code screen or error; page says: ${(await admin.textContent('body')).replace(/\s+/g, ' ').slice(0, 300)}`);
-  });
-  if (await admin.isVisible('.login .error')) throw new Error(`admin sign-up failed: ${await admin.textContent('.login .error')}`);
-  const info = await admin.textContent('.login');
-  check(/We emailed a code to/.test(info), 'an unverified admin email is asked for the emailed code', adminEmail);
-  const s = await (await admin.request.get(base + '/api/admin/session')).json();
-  check(s.admin === null, 'and no admin session starts before the email is verified');
-  const res = await admin.evaluate(async () => (await fetch('/api/admin/overview')).status);
-  check(res === 401, 'admin routes stay closed', `HTTP ${res}`);
-  // the emailed codes can't be read here, but a wrong one must come back from Neon Auth as an error
-  await admin.fill('input[autocomplete=one-time-code]', '000000');
-  await admin.click('button[type=submit]');
-  await admin.waitForSelector('.error', { timeout: 30_000 });
-  check(true, 'a wrong email code is refused by Neon Auth', (await admin.textContent('.error')).trim());
-  // forgot password: Neon Auth emails a code, then a wrong code is refused
-  await admin.click('text=Back to sign in');
-  await admin.click('text=Forgot password');
-  await admin.click('button[type=submit]');
-  await admin.waitForSelector('text=Choose a new password', { timeout: 30_000 });
-  check(/we emailed it a code/.test(await admin.textContent('.login')), 'forgot password asks Neon Auth to email a reset code');
-  await admin.fill('input[autocomplete=one-time-code]', '000000');
-  await admin.fill('input[type=password]', 'another-pass-123');
-  await admin.click('button[type=submit]');
-  await admin.waitForSelector('.error', { timeout: 30_000 });
-  check(true, 'a wrong reset code is refused by Neon Auth', (await admin.textContent('.error')).trim());
-  await admin.close();
-  // a player who is signed in and opens /admin is not emailed a code or shown an error
-  const peek = await ctx.newPage();
-  await peek.goto(base + '/admin');
-  await peek.waitForSelector('form input[type=email]', { timeout: 30_000 });
-  await new Promise(r => setTimeout(r, 2500));
-  check(!(await peek.isVisible('text=Verify your email')) && !(await peek.isVisible('.error')), 'opening /admin while signed in as a player stays quiet');
-  await peek.close();
-}
 
 check(errs.length === 0, 'no page errors', errs.join(' | '));
 console.log(failed ? `${failed} check(s) failed` : 'all checks passed');

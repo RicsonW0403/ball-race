@@ -26,7 +26,7 @@ export interface ApiOptions {
   adminEmail?: string
   /** ADMIN_SERVICE_KEY: lets a server (the Medusa admin) call /api/admin/* as a team member. */
   adminServiceKey?: string
-  /** Neon Auth (NEON_AUTH_BASE_URL, NEON_AUTH_JWKS_URL): player accounts and admin sign-in. */
+  /** Neon Auth (NEON_AUTH_BASE_URL, NEON_AUTH_JWKS_URL): player accounts. */
   neonAuth?: { baseUrl: string; jwksUrl?: string }
   /** Tests: a stand-in for Neon Auth. */
   auth?: (sql: Sql) => Auth
@@ -59,7 +59,7 @@ export function createApi(opts: ApiOptions): Api {
 
   const ready = (async () => {
     if (!opts.databaseUrl) {
-      log('[api] DATABASE_URL is not set: the game runs in the browser only, and the admin portal is off')
+      log('[api] DATABASE_URL is not set: the game runs in the browser only, and the admin API is off')
       return
     }
     try {
@@ -68,14 +68,14 @@ export function createApi(opts: ApiOptions): Api {
       const s = createStoreCached()
       const admins = createAdmins(sql)
       auth = opts.auth ? opts.auth(sql) : opts.neonAuth?.baseUrl ? neonAuth(sql, opts.neonAuth) : null
-      if (!auth) log('[auth] NEON_AUTH_BASE_URL is not set: players stay guests and nobody can sign in to the admin portal')
+      if (!auth) log('[auth] NEON_AUTH_BASE_URL is not set: players stay guests')
       try {
         await admins.bootstrap(opts.adminEmail, (m) => log(`[admin] ${m}`))
       } catch (err) {
         log(`[admin] could not create the owner account from ADMIN_EMAIL: ${err instanceof Error ? err.message : err}`)
       }
       gameApi = createGameApi({ store: s, engine: () => engine, ipOf, auth, startBalance: async () => (await s.rules()).rules.start_balance })
-      adminApi = createAdminApi({ store: s, admins, auth, engine: () => engine, engineEnabled: opts.engine, ipOf, serviceKey: opts.adminServiceKey })
+      adminApi = createAdminApi({ store: s, admins, engine: () => engine, engineEnabled: opts.engine, ipOf, serviceKey: opts.adminServiceKey })
       if (opts.engine && !closed) {
         engine = await startEngine({ store: s, simDir: opts.simDir, initialRooms: opts.initialRooms, workers: opts.simWorkers, log: (m) => log(`[engine] ${m}`) })
         if (closed) await engine.stop()

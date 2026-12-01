@@ -1,5 +1,4 @@
 import { defineConfig, loadEnv, type Plugin } from 'vite'
-import vue from '@vitejs/plugin-vue'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
 import { createApi } from './server/api.ts'
@@ -23,10 +22,21 @@ function gameApi(env: Record<string, string>): Plugin {
       // A dev-server restart creates a new API; stop this one's rooms and database first.
       server.httpServer?.once('close', () => void api.close())
       server.middlewares.use((req, res, next) => {
-        // /admin and /admin/... serve the admin portal page, like the production server.
-        if (req.url && /^\/admin(\/|\?|#|$)/.test(req.url)) req.url = '/admin.html'
+        // /admin and /admin/... moved to the Medusa admin, like the production server.
+        if (req.url && /^\/admin(\/|\?|#|$)/.test(req.url)) {
+          if (env.ADMIN_PORTAL_URL) {
+            res.statusCode = 302
+            res.setHeader('Location', env.ADMIN_PORTAL_URL)
+            res.end()
+          } else {
+            res.statusCode = 404
+            res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+            res.end('The admin portal has moved to the Medusa admin.')
+          }
+          return
+        }
         // /ball-race (and /ball-race/...) is the marble race game; the query (e.g. ?mode=local) is kept.
-        else if (req.url && /^\/ball-race(\/[^?]*)?(\?|$)/.test(req.url)) req.url = '/ball-race.html' + (req.url.match(/\?.*/)?.[0] ?? '')
+        if (req.url && /^\/ball-race(\/[^?]*)?(\?|$)/.test(req.url)) req.url = '/ball-race.html' + (req.url.match(/\?.*/)?.[0] ?? '')
         api(req, res).then((handled) => handled || next(), next)
       })
     },
@@ -38,7 +48,7 @@ export default defineConfig(({ mode }) => {
   // Vite exposes nothing but VITE_* variables to the browser bundle.
   const env = loadEnv(mode, root, '')
   return {
-    plugins: [vue(), ...(process.env.VITEST ? [] : [gameApi(env)])],
+    plugins: [...(process.env.VITEST ? [] : [gameApi(env)])],
     test: {
       environment: 'node',
       globalSetup: ['tests/global-setup.ts'],
@@ -51,7 +61,7 @@ export default defineConfig(({ mode }) => {
       // stop the warning while still catching real bloat.
       chunkSizeWarningLimit: 800,
       rolldownOptions: {
-        input: { hub: resolve(root, 'index.html'), game: resolve(root, 'ball-race.html'), admin: resolve(root, 'admin.html') },
+        input: { hub: resolve(root, 'index.html'), game: resolve(root, 'ball-race.html') },
       },
     },
   }

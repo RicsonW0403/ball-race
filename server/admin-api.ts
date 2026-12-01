@@ -1,11 +1,14 @@
 // The admin API. Every route is listed in ROUTES with the least role it needs; anything not
-// listed is a 404, and every listed route except sign-in needs a signed-in admin. The role
-// is read from the database on each request (see admins.ts).
+// listed is a 404. The only way in is the service key: the Medusa admin (server to server) sends
 //
-//   GET  /api/admin/session                 { configured, admin | null, auth (Neon Auth URL) | null }
-//   POST /api/admin/login                   Authorization: Bearer <Neon Auth JWT> → session cookie
-//                                           (403 code verify_email | not_admin | disabled)
-//   POST /api/admin/logout
+//   x-admin-key:   ADMIN_SERVICE_KEY
+//   x-admin-email: the team member it acts for (role and disabled state are read from the
+//                  database on every request)
+//
+// Errors: 401 bad_key (missing or wrong key, or no key configured), 400 (missing x-admin-email),
+// 403 not_admin (email not on the team), 403 disabled, 403 (the route needs a higher role).
+// A request without x-admin-key is 401 whatever else it carries (cookies are not accepted).
+//
 //   GET  /api/admin/me                      the acting team member                         viewer
 //   GET  /api/admin/overview                engine, money totals, every room live          viewer
 //   GET  /api/admin/rooms/:id               one room                                       viewer
@@ -24,11 +27,9 @@
 //   GET  /api/admin/team                    admin accounts                                 owner
 //   POST /api/admin/team                    { email, name?, role } → { admin }              owner
 //   POST /api/admin/team/:id                { name?, role?, disabled? }                     owner
-//   POST /api/admin/team/:id/sign-out       end all their sessions                         owner
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { atLeast, hasServiceKey, type Admin, type Admins, type Role } from './admins.ts'
-import { bearer, type Auth } from './auth.ts'
 import type { RoomEngine } from './engine.ts'
 import { numId } from './game-api.ts'
 import { HttpError, match, readJson, requireJson, send } from './http.ts'
@@ -38,8 +39,6 @@ import type { RoundRow, Store } from './store.ts'
 export interface AdminApiOptions {
   store: Store
   admins: Admins
-  /** Neon Auth, or null when it isn't set up (then nobody can sign in). */
-  auth: Auth | null
   engine: () => RoomEngine | null
   engineEnabled: boolean
   ipOf: (req: IncomingMessage) => string
@@ -47,8 +46,7 @@ export interface AdminApiOptions {
   serviceKey?: string
 }
 
-type Signed = Admin & { sessionHash: string }
-type Ctx = { req: IncomingMessage; res: ServerResponse; params: Record<string, string>; url: URL; admin: Signed }
+type Ctx = { req: IncomingMessage; res: ServerResponse; params: Record<string, string>; url: URL; admin: Admin }
 type Route = { method: string; pattern: string; role: Role; run: (c: Ctx) => Promise<unknown> }
 
 const PLAYER_ID = /^[0-9a-f-]{36}$/i
@@ -302,7 +300,7 @@ export function createAdminApi(opts: AdminApiOptions) {
     {
       method: 'GET', pattern: '/api/admin/team', role: 'owner',
       run: async () => ({
-        admins: (await admins.list()).map((a) => ({ ...adminView(a), sessions: a.sessions })),
+        admins: (await admins.list()).map((a) => ({ ...adminView(a) })),
       }),
     },
     {
@@ -328,22 +326,10 @@ export function createAdminApi(opts: AdminApiOptions) {
         return { admin: adminView(after) }
       },
     },
-    {
-      method: 'POST', pattern: '/api/admin/team/:id/sign-out', role: 'owner',
-      run: async ({ params, admin }) => {
-        const id = numId(params.id)
-        const target = await admins.get(id)
-        if (!target) throw new HttpError(404, 'No such admin')
-        const ended = await admins.signOutEverywhere(id)
-        await store.log(actor(admin), 'team.sign-out', target.email, { sessions: ended })
-        return { ended }
-      },
-    },
   ]
 
-  /** Returns true when the request was handled. */
   /** The team member a service-key request acts as. Same role and disabled checks as a signed-in admin. */
-  async function serviceAdmin(req: IncomingMessage): Promise<Signed> {
+  async function serviceAdmin(req: IncomingMessage): Promise<Admin> {
     if (!hasServiceKey(req, opts.serviceKey)) throw new HttpError(401, 'Invalid service key', 'bad_key')
     const raw = req.headers['x-admin-email']
     const email = typeof raw === 'string' ? raw.trim() : ''
@@ -352,41 +338,21 @@ export function createAdminApi(opts: AdminApiOptions) {
     if (!admin) throw new HttpError(403, `${email} is not on the admin team`, 'not_admin')
     if (admin.disabled) throw new HttpError(403, 'This account is disabled', 'disabled')
     await admins.touch(admin.id)
-    // No session behind a service-key request, so nothing for sign-out to end.
-    return { ...admin, sessionHash: '' }
+    return admin
   }
 
+  /** Returns true when the request was handled. */
   async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
     const path = url.pathname
     if (!path.startsWith('/api/admin/')) return false
     const method = req.method ?? 'GET'
     requireJson(req)
 
-    if (method === 'GET' && path === '/api/admin/session') {
-      const admin = await admins.current(req)
-      return send(res, 200, { configured: (await admins.count()) > 0, admin: admin && adminView(admin), auth: opts.auth?.url ?? null }), true
-    }
-    if (method === 'POST' && path === '/api/admin/login') {
-      // The browser signed in with Neon Auth and sends its token; the user is then read fresh from Neon
-      // Auth, so a just-verified email counts at once.
-      if (!opts.auth) throw new HttpError(503, 'Sign-in is not set up on this server (NEON_AUTH_BASE_URL).')
-      const token = bearer(req)
-      const claims = token ? await opts.auth.verify(token) : null
-      const user = claims && (await opts.auth.user(claims.sub))
-      if (!user) throw new HttpError(401, 'Your sign-in has expired. Sign in again.')
-      const cookie = await admins.signIn(req, opts.ipOf(req), user)
-      return send(res, 200, { ok: true }, { 'Set-Cookie': cookie }), true
-    }
-    if (method === 'POST' && path === '/api/admin/logout') {
-      return send(res, 200, { ok: true }, { 'Set-Cookie': await admins.logout(req) }), true
-    }
-
     for (const route of ROUTES) {
       if (route.method !== method) continue
       const params = match(route.pattern, path)
       if (!params) continue
-      const admin = req.headers['x-admin-key'] !== undefined ? await serviceAdmin(req) : await admins.current(req)
-      if (!admin) throw new HttpError(401, 'Sign in required')
+      const admin = await serviceAdmin(req)
       if (!atLeast(admin.role, route.role)) throw new HttpError(403, `This needs the ${route.role} role`)
       return send(res, 200, await route.run({ req, res, params, url, admin })), true
     }

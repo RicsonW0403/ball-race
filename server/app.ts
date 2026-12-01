@@ -1,4 +1,4 @@
-// The HTTP request handler: /api routes, then the built game and admin pages from dist/.
+// The HTTP request handler: /api routes, then the built game pages from dist/.
 // Kept apart from index.ts (which only listens) so tests can run it on a random port.
 // Adapted from Draw Tycoon's server.
 
@@ -24,6 +24,8 @@ export interface AppOptions {
   authUrl?: string
   /** ADMIN_SERVICE_KEY: a request carrying it (the Medusa admin, one shared address) isn't rate limited. */
   adminServiceKey?: string
+  /** ADMIN_PORTAL_URL: where /admin redirects to (the Medusa admin). Unset: a 404 saying it moved. */
+  adminPortalUrl?: string
 }
 
 export type ApiHandler = (req: IncomingMessage, res: ServerResponse) => Promise<boolean>
@@ -106,15 +108,23 @@ export function createApp(api: ApiHandler, dist: string, opts: AppOptions = {}) 
         res.end('Bad request')
         return
       }
-      // Pages: the admin portal, the marble race game, and the games hub (everything else falls back to it).
-      const isAdmin = path === '/admin' || path.startsWith('/admin/')
-      const isGame = path === '/ball-race' || path.startsWith('/ball-race/')
-      const page = isAdmin ? 'admin.html' : isGame ? 'ball-race.html' : 'index.html'
-      if (isAdmin) {
-        res.setHeader('X-Frame-Options', 'DENY')
-        res.setHeader('X-Robots-Tag', 'noindex')
+      // The admin portal moved to the Medusa admin.
+      if (path === '/admin' || path.startsWith('/admin/')) {
+        if (opts.adminPortalUrl) {
+          res.statusCode = 302
+          res.setHeader('Location', opts.adminPortalUrl)
+          res.end()
+        } else {
+          res.statusCode = 404
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+          res.end('The admin portal has moved to the Medusa admin.')
+        }
+        return
       }
-      const file = join(dist, path === '/' || isAdmin || isGame ? page : path)
+      // Pages: the marble race game, and the games hub (everything else falls back to it).
+      const isGame = path === '/ball-race' || path.startsWith('/ball-race/')
+      const page = isGame ? 'ball-race.html' : 'index.html'
+      const file = join(dist, path === '/' || isGame ? page : path)
       let body: Buffer
       let type: string
       try {
@@ -132,7 +142,7 @@ export function createApp(api: ApiHandler, dist: string, opts: AppOptions = {}) 
         }
       }
       if (type === TYPES['.html']) {
-        res.setHeader('Content-Security-Policy', `${CSP}; frame-ancestors ${isAdmin ? "'none'" : "'self'"}`)
+        res.setHeader('Content-Security-Policy', `${CSP}; frame-ancestors 'self'`)
         res.setHeader('Cache-Control', 'no-cache')
       } else if (path.startsWith('/assets/')) {
         // hashed build assets never change

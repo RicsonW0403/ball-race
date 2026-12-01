@@ -1,12 +1,12 @@
-# Render Blueprint: one web service built from the Dockerfile. It serves the game, the admin
-# portal (/admin) and the API, and runs the 40 rooms.
+# Render Blueprint: one web service built from the Dockerfile. It serves the game and the API
+# (the admin dashboard is the separate Medusa admin), and runs the 40 rooms.
 # Secrets (sync: false) are entered in the Render dashboard and never stored in git.
 services:
   - type: web
     name: ball-race
     runtime: docker
     # 40 rooms simulate a race every ~75 s each: about one CPU core. Smaller plans can't keep
-    # up unless you switch rooms off in the admin portal.
+    # up unless you switch rooms off in the Medusa admin.
     plan: standard
     # close to the database (Neon ap-southeast-1)
     region: singapore
@@ -20,7 +20,7 @@ services:
         sync: false
       - key: DATABASE_URL_UNPOOLED
         sync: false
-      # Neon Auth: player accounts and admin sign-in (from `neon env pull`). Also add this service's
+      # Neon Auth: player accounts (from `neon env pull`). Also add this service's
       # address as a trusted domain: neon neon-auth domain add https://<service>.onrender.com
       - key: NEON_AUTH_BASE_URL
         sync: false
@@ -32,6 +32,9 @@ services:
       # Shared secret for the Medusa admin dashboard calling /api/admin/* (set the same value there)
       - key: ADMIN_SERVICE_KEY
         sync: false
-      # The public address, printed by `npm run admin` (e.g. https://ball-race.onrender.com)
+      # Where /admin redirects to: the Medusa admin dashboard's address
+      - key: ADMIN_PORTAL_URL
+        sync: false
+      # The public address (e.g. https://ball-race.onrender.com)
       - key: PUBLIC_URL
         sync: false

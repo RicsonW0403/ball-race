@@ -55,7 +55,7 @@ export function fakeAuth() {
 }
 
 /** The real app (API + static files) on a random local port, with the room engine off. */
-export async function startServer(opts: { databaseUrl?: string; adminEmail?: string; auth?: ReturnType<typeof fakeAuth>; adminServiceKey?: string; rateLimitPerMinute?: number } = {}) {
+export async function startServer(opts: { databaseUrl?: string; adminEmail?: string; auth?: ReturnType<typeof fakeAuth>; adminServiceKey?: string; adminPortalUrl?: string; rateLimitPerMinute?: number } = {}) {
   const api = createApi({
     databaseUrl: opts.databaseUrl,
     engine: false,
@@ -68,7 +68,7 @@ export async function startServer(opts: { databaseUrl?: string; adminEmail?: str
     log: () => {},
   })
   await api.ready
-  const server: Server = createServer(createApp(api, join(root, 'dist'), { rateLimitPerMinute: opts.rateLimitPerMinute ?? 0, adminServiceKey: opts.adminServiceKey }))
+  const server: Server = createServer(createApp(api, join(root, 'dist'), { rateLimitPerMinute: opts.rateLimitPerMinute ?? 0, adminServiceKey: opts.adminServiceKey, adminPortalUrl: opts.adminPortalUrl }))
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   return {

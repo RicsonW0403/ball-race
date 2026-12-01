@@ -5,9 +5,9 @@
 // The token is checked against Neon Auth's published keys (JWKS); its `sub` is the Neon Auth user id.
 //
 //  - Players: a signed-in player's wallet is the race_players row with that auth_user_id.
-//  - Admins: sign-in also needs a verified email that is on the admin team. Because a token's claims
-//    can be up to 15 minutes old (an email verified a moment ago still says false), the user is read
-//    fresh from Neon Auth's own table, neon_auth."user", which lives in the same database.
+//    A token's claims can be up to 15 minutes old (an email verified a moment ago still says false), so
+//    the user is read fresh from Neon Auth's own table, neon_auth."user", which lives in the same database.
+//  - Admins don't use this: the Medusa admin calls the admin API with the service key.
 
 import type { IncomingMessage } from 'node:http'
 import { createRemoteJWKSet, jwtVerify } from 'jose'

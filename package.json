@@ -5,12 +5,12 @@
   "type": "module",
   "scripts": {
     "dev": "npm run build:sim && vite",
-    "build": "vue-tsc --noEmit && npm run build:sim && vite build",
+    "build": "tsc --noEmit && npm run build:sim && vite build",
     "build:sim": "vite build -c vite.sim.config.js",
     "start": "node server/index.ts",
     "preview": "npm run build && npm start",
     "test": "npm run build:sim && vitest run",
-    "typecheck": "vue-tsc --noEmit",
+    "typecheck": "tsc --noEmit",
     "db": "node scripts/dev-db.ts",
     "admin": "node scripts/admin.ts"
   },
@@ -21,18 +21,15 @@
     "cannon-es": "^0.20.0",
     "jose": "^6.2.19",
     "postgres": "3.4.9",
-    "three": "^0.187.0",
-    "vue": "3.5.45"
+    "three": "^0.187.0"
   },
   "devDependencies": {
     "@types/node": "24.19.0",
-    "@vitejs/plugin-vue": "6.0.10",
     "embedded-postgres": "17.11.0-beta.19",
     "playwright": "^1.49.1",
     "typescript": "6.0.3",
     "vite": "^8.4.0",
-    "vitest": "5.1.0",
-    "vue-tsc": "3.3.14"
+    "vitest": "5.1.0"
   },
   "allowScripts": {
     "@embedded-postgres/linux-x64@17.11.0-beta.19": true

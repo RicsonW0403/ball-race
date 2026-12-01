@@ -1,4 +1,4 @@
-// Production server: serves the built game and admin portal from dist/, and the /api routes.
+// Production server: serves the built game from dist/, and the /api routes.
 // Run `npm run build` first, then `npm start`.
 
 import { createServer } from 'node:http'
@@ -32,9 +32,9 @@ process.on('unhandledRejection', (err) => console.error('[unhandled]', err))
 
 const rateLimit = process.env.RATE_LIMIT_PER_MIN ? Number(process.env.RATE_LIMIT_PER_MIN) : undefined
 // Check request timeouts every second (Node's default is every 30 s).
-const server = createServer({ connectionsCheckingInterval: 1000 }, createApp(api, join(root, 'dist'), { rateLimitPerMinute: rateLimit, authUrl: process.env.NEON_AUTH_BASE_URL || undefined, adminServiceKey: process.env.ADMIN_SERVICE_KEY || undefined }))
+const server = createServer({ connectionsCheckingInterval: 1000 }, createApp(api, join(root, 'dist'), { rateLimitPerMinute: rateLimit, authUrl: process.env.NEON_AUTH_BASE_URL || undefined, adminServiceKey: process.env.ADMIN_SERVICE_KEY || undefined, adminPortalUrl: process.env.ADMIN_PORTAL_URL || undefined }))
 hardenServer(server)
-server.listen(port, () => console.log(`Marble Derby on http://localhost:${port} (admin at /admin)`))
+server.listen(port, () => console.log(`Marble Derby on http://localhost:${port}`))
 
 // Deploys stop the old instance with SIGTERM: stop the rooms (which voids and refunds the
 // rounds they had open and lets the new server's engine take over), then close the database.
