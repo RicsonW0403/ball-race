@@ -21,6 +21,8 @@ const api = createApi({
   engine: process.env.GAME_ENGINE !== 'off',
   simDir: join(root, 'server', 'sim'),
   adminEmail: process.env.ADMIN_EMAIL || undefined,
+  // race simulation worker threads (default: CPU cores - 1, at most 4); 1 on small instances
+  simWorkers: process.env.SIM_WORKERS ? Math.max(1, Number(process.env.SIM_WORKERS) || 1) : undefined,
   neonAuth: process.env.NEON_AUTH_BASE_URL ? { baseUrl: process.env.NEON_AUTH_BASE_URL, jwksUrl: process.env.NEON_AUTH_JWKS_URL } : undefined,
 })
 
