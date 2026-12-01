@@ -3,7 +3,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createAdminApi } from '../server/admin-api.ts'
-import { createAdmins } from '../server/admins.ts'
+import { createAdmins, serviceKeyWarning } from '../server/admins.ts'
 import { connect, migrate, type Sql } from '../server/db.ts'
 import { resultHash } from '../server/engine.ts'
 import { DEFAULT_RULES, roundRules } from '../server/rules.ts'
@@ -325,5 +325,15 @@ describe('service key', () => {
     const codes = []
     for (let i = 0; i < 8; i++) codes.push((await anon.get('/api/admin/overview')).status)
     expect(codes).toContain(429)
+  })
+})
+
+describe('serviceKeyWarning', () => {
+  it('warns about a short key and stays quiet for a long or missing one', () => {
+    expect(serviceKeyWarning('short-key')).toMatch(/only 9 characters; use at least 32/)
+    expect(serviceKeyWarning('x'.repeat(31))).not.toBeNull()
+    expect(serviceKeyWarning('x'.repeat(32))).toBeNull()
+    expect(serviceKeyWarning(undefined)).toBeNull()
+    expect(serviceKeyWarning('')).toBeNull()
   })
 })

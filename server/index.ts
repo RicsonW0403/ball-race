@@ -5,6 +5,7 @@ import { createServer } from 'node:http'
 import { join, resolve } from 'node:path'
 import { createApi } from './api.ts'
 import { createApp, hardenServer } from './app.ts'
+import { serviceKeyWarning } from './admins.ts'
 import { databaseUrl } from './db.ts'
 
 const root = resolve(import.meta.dirname, '..')
@@ -15,6 +16,9 @@ try {
 } catch {
   // .env is optional when the variables come from the environment
 }
+
+const keyWarning = serviceKeyWarning(process.env.ADMIN_SERVICE_KEY)
+if (keyWarning) console.warn(`[admin] ${keyWarning}`)
 
 const api = createApi({
   databaseUrl: databaseUrl(),

@@ -1,6 +1,7 @@
 import { defineConfig, loadEnv, type Plugin } from 'vite'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
+import { serviceKeyWarning } from './server/admins.ts'
 import { createApi } from './server/api.ts'
 import { databaseUrl } from './server/db.ts'
 
@@ -11,6 +12,8 @@ function gameApi(env: Record<string, string>): Plugin {
   return {
     name: 'game-api',
     configureServer(server) {
+      const keyWarning = serviceKeyWarning(env.ADMIN_SERVICE_KEY)
+      if (keyWarning) console.warn(`[admin] ${keyWarning}`)
       const api = createApi({
         databaseUrl: databaseUrl(env),
         engine: env.GAME_ENGINE !== 'off',

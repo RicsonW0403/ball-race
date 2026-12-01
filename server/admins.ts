@@ -53,6 +53,12 @@ export function hasServiceKey(req: IncomingMessage, key: string | undefined): bo
   return a.length === b.length && timingSafeEqual(a, b)
 }
 
+/** A warning for the startup log when ADMIN_SERVICE_KEY is set but short (null when fine or unset). */
+export function serviceKeyWarning(key: string | undefined): string | null {
+  if (!key || key.length >= 32) return null
+  return `ADMIN_SERVICE_KEY is only ${key.length} characters; use at least 32 random ones (e.g. openssl rand -hex 32)`
+}
+
 const emailKey = (email: string) => email.trim().toLowerCase()
 
 /** Columns of an Admin; the query must call race_admins `a`. */

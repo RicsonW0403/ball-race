@@ -1,4 +1,4 @@
-# Build stage: type-check, bundle the game, the admin portal and the race simulation.
+# Build stage: type-check, bundle the game and the race simulation.
 FROM node:24-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./

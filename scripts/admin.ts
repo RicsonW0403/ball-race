@@ -35,7 +35,7 @@ try {
   const store = createStore(sql)
   if (cmd === 'list') {
     for (const a of await admins.list()) {
-      console.log(`${a.email.padEnd(32)} ${a.role.padEnd(7)} ${a.disabled ? 'disabled' : a.active ? 'active' : 'not signed in yet'}`)
+      console.log(`${a.email.padEnd(32)} ${a.role.padEnd(7)} ${a.disabled ? 'disabled' : a.active ? 'active' : 'not seen yet'}`)
     }
   } else if (cmd === 'add' && email) {
     const role = rest[0] ?? 'owner'

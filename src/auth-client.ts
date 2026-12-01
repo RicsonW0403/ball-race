@@ -1,4 +1,4 @@
-// Neon Auth (managed Better Auth) in the browser, shared by the game and the admin portal.
+// Neon Auth (managed Better Auth) in the browser, for player accounts in the game.
 // The browser signs in with Neon Auth directly, then sends a short-lived token (a JWT valid 15
 // minutes) to this app's server as `Authorization: Bearer <jwt>`. The SDK delivers that JWT as the
 // session's `token` (from Neon Auth's set-auth-jwt header) and caches the session until it expires.
