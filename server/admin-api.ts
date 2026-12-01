@@ -10,7 +10,7 @@
 //   GET  /api/admin/rooms/:id               one room                                       viewer
 //   GET  /api/admin/rooms/:id/rounds        recent rounds (results hidden while betting)   viewer
 //   POST /api/admin/rooms                   { count?, name?, enabled? }                    admin
-//   POST /api/admin/rooms/:id               { name?, enabled?, position?, overrides? }     admin
+//   POST /api/admin/rooms/:id               { name?, enabled?, position?, overrides?, track? }  admin (a new track clears Best Run)
 //   POST /api/admin/rooms/:id/reset         reset Best Run and the jackpot                 admin
 //   GET  /api/admin/rules                   { rules, defaults, version, updatedAt }         viewer
 //   PUT  /api/admin/rules                   { rules, version, note? }                       admin
@@ -31,7 +31,7 @@ import { bearer, type Auth } from './auth.ts'
 import type { RoomEngine } from './engine.ts'
 import { numId } from './game-api.ts'
 import { HttpError, match, readJson, requireJson, send } from './http.ts'
-import { DEFAULT_RULES, expectedReturn, parseOverrides, parseRules } from './rules.ts'
+import { DEFAULT_RULES, expectedReturn, isTrack, parseOverrides, parseRules, TRACKS } from './rules.ts'
 import type { RoundRow, Store } from './store.ts'
 
 export interface AdminApiOptions {
@@ -68,7 +68,7 @@ export function createAdminApi(opts: AdminApiOptions) {
       const t = totals.get(r.id) ?? { rounds: 0, staked: 0, returned: 0, jackpot_paid: 0, jackpot_added: 0 }
       const live = engine?.rooms.get(r.id)
       return {
-        id: String(r.id), name: r.name, position: r.position, enabled: r.enabled, overrides: r.overrides,
+        id: String(r.id), name: r.name, position: r.position, enabled: r.enabled, overrides: r.overrides, track: r.track,
         jackpot: r.jackpot, best_time_ms: r.best_time_ms, best_ball: r.best_ball, rounds_played: r.rounds_played,
         phase: live?.round?.phase ?? null, round: live?.round?.number ?? null, online: live?.online ?? 0,
         closes_at: live?.round?.closesAt ?? null, ends_at: live?.round?.endsAt ?? null,
@@ -172,12 +172,16 @@ export function createAdminApi(opts: AdminApiOptions) {
           patch.position = b.position
         }
         if (b.overrides !== undefined) patch.overrides = parseOverrides(b.overrides)
+        if (b.track !== undefined) {
+          if (!isTrack(b.track)) throw new HttpError(400, `track must be one of ${TRACKS.join(', ')}`)
+          patch.track = b.track
+        }
         const updated = await store.updateRoom(room.id, patch)
         const changes: Record<string, unknown> = {}
         for (const k of Object.keys(patch) as (keyof typeof patch)[]) changes[k] = { from: room[k], to: patch[k] }
         await store.log(actor(admin), 'room.update', room.name, changes)
         refresh()
-        return { room: { id: String(updated!.id), name: updated!.name, enabled: updated!.enabled, overrides: updated!.overrides } }
+        return { room: { id: String(updated!.id), name: updated!.name, enabled: updated!.enabled, overrides: updated!.overrides, track: updated!.track } }
       },
     },
     {

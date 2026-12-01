@@ -24,6 +24,8 @@ function gameApi(env: Record<string, string>): Plugin {
       server.middlewares.use((req, res, next) => {
         // /admin and /admin/... serve the admin portal page, like the production server.
         if (req.url && /^\/admin(\/|\?|#|$)/.test(req.url)) req.url = '/admin.html'
+        // /ball-race (and /ball-race/...) is the marble race game; the query (e.g. ?mode=local) is kept.
+        else if (req.url && /^\/ball-race(\/[^?]*)?(\?|$)/.test(req.url)) req.url = '/ball-race.html' + (req.url.match(/\?.*/)?.[0] ?? '')
         api(req, res).then((handled) => handled || next(), next)
       })
     },
@@ -48,7 +50,7 @@ export default defineConfig(({ mode }) => {
       // stop the warning while still catching real bloat.
       chunkSizeWarningLimit: 800,
       rolldownOptions: {
-        input: { game: resolve(root, 'index.html'), admin: resolve(root, 'admin.html') },
+        input: { hub: resolve(root, 'index.html'), game: resolve(root, 'ball-race.html'), admin: resolve(root, 'admin.html') },
       },
     },
   }

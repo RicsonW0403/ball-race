@@ -4,7 +4,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createAdminApi } from '../server/admin-api.ts'
 import { createAdmins } from '../server/admins.ts'
-import { connect, type Sql } from '../server/db.ts'
+import { connect, migrate, type Sql } from '../server/db.ts'
 import { resultHash } from '../server/engine.ts'
 import { DEFAULT_RULES, roundRules } from '../server/rules.ts'
 import { createStore, type Store } from '../server/store.ts'
@@ -197,6 +197,34 @@ describe('rules', () => {
     expect((await owner.post(`/api/admin/rooms/${room.id}`, { overrides: { bet_seconds: 25 } })).json.room.overrides).toEqual({ bet_seconds: 25 })
     expect((await owner.post(`/api/admin/rooms/${room.id}`, { overrides: null })).json.room.overrides).toEqual({})
   })
+
+  it('new rooms take turns on the three tracks; a new track clears Best Run but keeps the jackpot', async () => {
+    const rooms = await store.addRooms(4, { jackpot: 20_000 })
+    const tracks = rooms.map((r) => r.track)
+    expect(new Set(tracks.slice(0, 3))).toEqual(new Set(['short', 'medium', 'long']))
+    expect(tracks[3]).toBe(tracks[0])
+    const room = rooms[0]
+    await sql`update race_rooms set best_time_ms = 21000, best_ball = 'moss', jackpot = 55000 where id = ${room.id}`
+    expect((await owner.post(`/api/admin/rooms/${room.id}`, { track: 'fast' })).status).toBe(400)
+    // the same track again keeps the record
+    expect((await owner.post(`/api/admin/rooms/${room.id}`, { track: room.track })).json.room.track).toBe(room.track)
+    expect((await store.room(room.id))!.best_time_ms).toBe(21000)
+    const other = room.track === 'long' ? 'short' : 'long'
+    expect((await owner.post(`/api/admin/rooms/${room.id}`, { track: other })).json.room.track).toBe(other)
+    expect(await store.room(room.id)).toMatchObject({ track: other, best_time_ms: null, best_ball: null, jackpot: 55000 })
+    expect((await owner.get(`/api/admin/rooms/${room.id}`)).json.room.track).toBe(other)
+  })
+
+  it('rooms from before tracks get one on start, and lose their old-course record', async () => {
+    const [room] = await store.addRooms(1, { jackpot: 20_000 })
+    await sql`update race_rooms set track = null, best_time_ms = 43000, best_ball = 'sol', jackpot = 31000 where id = ${room.id}`
+    await migrate(sql)
+    expect(await store.room(room.id)).toMatchObject({ track: room.track, best_time_ms: null, best_ball: null, jackpot: 31000 })
+    // a room that already has a track keeps its record
+    await sql`update race_rooms set best_time_ms = 20000 where id = ${room.id}`
+    await migrate(sql)
+    expect((await store.room(room.id))!.best_time_ms).toBe(20000)
+  })
 })
 
 describe('rounds and players', () => {
@@ -205,7 +233,7 @@ describe('rounds and players', () => {
     const order = ['sol', 'moss', 'jam', 'ember', 'riptide', 'obsidian', 'aurora']
     const id = await store.createRound({
       room_id: room.id, number: 1, seed: 1, course: ['spiral'], result: order, salt: 's', result_hash: resultHash(order, 's'),
-      rules: roundRules(DEFAULT_RULES, {}) as never, opens_at: new Date(), closes_at: new Date(Date.now() + 15_000),
+      rules: roundRules(DEFAULT_RULES, {}, 'long') as never, opens_at: new Date(), closes_at: new Date(Date.now() + 15_000),
     })
     const betting = await owner.get(`/api/admin/rooms/${room.id}/rounds`)
     expect(betting.json.rounds[0]).toMatchObject({ id: String(id), phase: 'betting', result: null })

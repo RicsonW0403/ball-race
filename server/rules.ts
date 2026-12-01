@@ -36,7 +36,19 @@ export type RoomOverrides = Partial<Omit<GameRules, 'start_balance'>>
 /** The rules one round is played under: global rules, then the room's overrides, plus the field. */
 export interface RoundRules extends Omit<GameRules, 'start_balance'> {
   field: string[]
+  /** The room's track when the round opened. */
+  track: Track
 }
+
+/**
+ * The tracks a room can run (TRACKS in src/sim/core.js has their layouts): every room runs one, set in
+ * the admin portal. A room's Best Run only compares races on its track.
+ */
+export const TRACKS = ['short', 'medium', 'long'] as const
+export type Track = (typeof TRACKS)[number]
+export const isTrack = (v: unknown): v is Track => typeof v === 'string' && (TRACKS as readonly string[]).includes(v)
+/** The track new rooms get: they take turns, by position (Room 1 short, Room 2 medium, Room 3 long, ...). */
+export const trackForPosition = (position: number): Track => TRACKS[(((position - 1) % 3) + 3) % 3]
 
 /** The 7 marbles every round races (ids from src/data.js), in number order. */
 export const FIELD = ['ember', 'riptide', 'moss', 'sol', 'jam', 'obsidian', 'aurora']
@@ -151,9 +163,9 @@ export function storedOverrides(input: unknown): RoomOverrides {
   return out as RoomOverrides
 }
 
-export function roundRules(rules: GameRules, overrides: RoomOverrides): RoundRules {
+export function roundRules(rules: GameRules, overrides: RoomOverrides, track: Track): RoundRules {
   const { start_balance: _unused, ...base } = rules
-  return { ...base, ...overrides, field: [...FIELD] }
+  return { ...base, ...overrides, field: [...FIELD], track }
 }
 
 /** Average share of a stake paid back, with every marble equally likely (before jackpots). */

@@ -7,6 +7,8 @@ export interface SimJob {
   seed: number
   order: string[]
   n: number
+  /** The track the course was drawn for. */
+  track?: string
 }
 export interface SimResult {
   bytes: Uint8Array
@@ -14,6 +16,10 @@ export interface SimResult {
   rank: number[]
   times: (number | null)[]
   wallMs: number
+  /** The race finished inside its track's window (see raceFits in src/sim/core.js). */
+  fits: boolean
+  /** Seconds it missed the window by (0 when it fits). */
+  miss: number
 }
 
 type Slot = { w: Worker; busy: boolean }
@@ -39,7 +45,7 @@ export class SimPool {
       if (!p) return
       this.pending.delete(m.id)
       slot.busy = false
-      if (m.ok) p.resolve({ bytes: new Uint8Array(m.bytes), duration: m.duration, rank: m.rank, times: m.times, wallMs: m.wallMs })
+      if (m.ok) p.resolve({ bytes: new Uint8Array(m.bytes), duration: m.duration, rank: m.rank, times: m.times, wallMs: m.wallMs, fits: m.fits, miss: m.miss })
       else p.reject(new Error(m.error))
       this.drain()
     })

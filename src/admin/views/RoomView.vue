@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// One room: live status, name and on/off, its own rule overrides, Best Run reset, recent rounds.
+// One room: live status, name, track and on/off, its own rule overrides, Best Run reset, recent rounds.
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import Icon from '../components/Icon.vue'
 import Drawer from '../components/Drawer.vue'
@@ -8,7 +8,7 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { api } from '../api'
 import { call, can, poll, toast } from '../store'
 import { detailTitle } from '../router'
-import { MARBLES, PHASES, coins, dateTime, marbleName, secs } from '../format'
+import { MARBLES, PHASES, TRACK_INFO, coins, dateTime, marbleName, secs } from '../format'
 import { FIELDS, fromText, show, toText, type RuleKey } from '../rules-form'
 import type { AdminRoom, AdminRound, Overrides, RulesResponse } from '../types'
 
@@ -46,18 +46,20 @@ watch(() => props.id, () => {
 
 // ----- name and on/off -----
 const editOpen = ref(false)
-const edit = reactive({ name: '', enabled: true })
+const edit = reactive({ name: '', enabled: true, track: 'long' })
 const saving = ref(false)
 function openEdit() {
-  Object.assign(edit, { name: room.value!.name, enabled: room.value!.enabled })
+  Object.assign(edit, { name: room.value!.name, enabled: room.value!.enabled, track: room.value!.track })
   editOpen.value = true
 }
+const trackChanged = computed(() => room.value && edit.track !== room.value.track)
 async function saveEdit() {
   saving.value = true
-  const ok = await call(() => api.post(`/api/admin/rooms/${props.id}`, { name: edit.name.trim(), enabled: edit.enabled }))
+  const changed = trackChanged.value
+  const ok = await call(() => api.post(`/api/admin/rooms/${props.id}`, { name: edit.name.trim(), enabled: edit.enabled, track: edit.track }))
   saving.value = false
   if (ok) {
-    toast('Room saved')
+    toast(changed ? 'Room saved. The new track starts with its next round.' : 'Room saved')
     editOpen.value = false
     loadRoom()
   }
@@ -127,6 +129,7 @@ const phase = computed(() => (room.value?.phase ? PHASES[room.value.phase] : nul
         <h1>{{ room.name }}</h1>
         <p class="desc">
           <span class="status" :class="room.enabled ? phase?.color : ''">{{ room.enabled ? (phase?.label ?? 'Starting') : 'Off' }}</span>
+          · {{ TRACK_INFO[room.track]?.label ?? room.track }} track
           <template v-if="room.round"> · round {{ room.round }}</template> · {{ room.online }} watching
         </p>
       </div>
@@ -186,6 +189,7 @@ const phase = computed(() => (room.value?.phase ? PHASES[room.value.phase] : nul
 
       <div>
         <div class="container">
+          <dl class="kv"><dt>Track</dt><dd>{{ TRACK_INFO[room.track]?.label ?? room.track }} <span class="muted">{{ TRACK_INFO[room.track]?.seconds }}</span></dd></dl>
           <dl class="kv"><dt>Jackpot</dt><dd>{{ coins(room.jackpot) }}</dd></dl>
           <dl class="kv"><dt>Best run</dt><dd>{{ secs(room.best_time_ms) }} <span class="muted">{{ room.best_time_ms ? marbleName(room.best_ball) : '' }}</span></dd></dl>
           <dl class="kv"><dt>Rounds played</dt><dd>{{ room.rounds_played.toLocaleString() }}</dd></dl>
@@ -215,6 +219,16 @@ const phase = computed(() => (room.value?.phase ? PHASES[room.value.phase] : nul
       <div class="field">
         <label for="room-name">Name</label>
         <input id="room-name" v-model="edit.name" class="input" maxlength="40" />
+      </div>
+      <div class="field">
+        <label for="room-track">Track</label>
+        <select id="room-track" v-model="edit.track" class="input">
+          <option v-for="(t, id) in TRACK_INFO" :key="id" :value="id">{{ t.label }} · {{ t.seconds }}</option>
+        </select>
+        <span class="hint">{{ TRACK_INFO[edit.track]?.detail }}. Applies from the room's next round.</span>
+        <span v-if="trackChanged && room?.best_time_ms" class="hint" style="color: var(--warn, #b45309)">
+          Changing the track clears this room's Best Run record ({{ secs(room.best_time_ms) }}): times on another track don't compare. The jackpot stays.
+        </span>
       </div>
       <Toggle v-model="edit.enabled" label="Room is on" description="A room switched off finishes its current round, then stops. Players no longer see it in the lobby." />
     </div>

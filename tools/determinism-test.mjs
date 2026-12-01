@@ -15,7 +15,7 @@ const runNode = async c => fingerprint(await new RaceSim({ seed: c.seed, order: 
 
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
 const page = await browser.newPage();
-await page.goto('http://localhost:5199/?mode=local&bettime=999');
+await page.goto('http://localhost:5199/ball-race?mode=local&bettime=999');
 const runPage = c => page.evaluate(async c => {
   const { RaceSim, fingerprint } = await import('/src/sim/core.js');
   return fingerprint(await new RaceSim({ seed: c.seed, order: c.order }).run({ sliceMs: Infinity }));

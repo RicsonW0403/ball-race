@@ -5,7 +5,7 @@ import Icon from '../components/Icon.vue'
 import { api } from '../api'
 import { call, can, poll, toast } from '../store'
 import { href, navigate } from '../router'
-import { PHASES, coins, int, marbleName, secs } from '../format'
+import { PHASES, coins, int, marbleName, secs, TRACK_INFO } from '../format'
 import type { Overview } from '../types'
 
 const data = ref<Overview | null>(null)
@@ -143,7 +143,7 @@ function phaseText(r: Overview['rooms'][number]) {
               <div class="cell-main">
                 <div style="min-width: 0">
                   <a :href="href(`/rooms/${r.id}`)" @click.stop><b>{{ r.name }}</b></a>
-                  <small v-if="Object.keys(r.overrides).length">own rules</small>
+                  <small>{{ TRACK_INFO[r.track]?.label ?? r.track }} track<template v-if="Object.keys(r.overrides).length"> · own rules</template></small>
                 </div>
               </div>
             </td>

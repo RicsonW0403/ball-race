@@ -36,7 +36,7 @@ async function waitFor(p, fn, arg, timeout = 30_000) {
 }
 const game = () => page.evaluate(() => ({ account: window.__game?.account ?? null, player: window.__game?.player ?? null, token: localStorage.getItem('marble-derby-player') }));
 async function openGame() {
-  await page.goto(base + '/');
+  await page.goto(base + '/ball-race');
   await waitFor(page, () => window.__game?.player);
 }
 async function submitAccount(fields) {
@@ -52,7 +52,7 @@ async function submitAccount(fields) {
 console.log(`server ${base}\nplayer ${playerEmail}`);
 const status = await (await fetch(base + '/api/status')).json();
 check(Boolean(status.auth), 'the server reports a Neon Auth URL', status.auth);
-const csp = (await fetch(base + '/')).headers.get('content-security-policy');
+const csp = (await fetch(base + '/ball-race')).headers.get('content-security-policy');
 check(!csp || new RegExp(`connect-src [^;]*${new URL(status.auth).origin.replace(/\./g, '\\.')}`).test(csp), "the page's CSP lets it call Neon Auth", csp ? csp.match(/connect-src[^;]*/)[0] : 'no CSP');
 
 // ---- players ----

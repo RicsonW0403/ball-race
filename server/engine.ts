@@ -1,7 +1,9 @@
 // The room engine: every enabled room runs its own round loop.
 //
-//   open      draw a course (seed + modules) and the finishing order (crypto RNG, kept secret;
-//             its sha256 with a salt is published), start simulating the race in a worker thread
+//   open      take the race prepared for this round: a route (seed + modules) for the room's track,
+//             simulated in a worker thread and redrawn until its whole race finishes inside the track's
+//             time window. Draw the finishing order (crypto RNG, kept secret; its sha256 with a salt is
+//             published). The next round's race is prepared in the background while this one plays.
 //   betting   players stake on marbles until closes_at
 //   closed    bets locked; the result and salt are revealed
 //   racing    the race plays from race_starts_at (after a countdown) for the simulated duration;
@@ -20,7 +22,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import { roundRules, type RoundRules } from './rules.ts'
-import { SimPool } from './sim-pool.ts'
+import { SimPool, type SimResult } from './sim-pool.ts'
 import type { Room, Store } from './store.ts'
 import type { ReservedSql } from 'postgres'
 
@@ -53,6 +55,7 @@ export interface LiveRoom {
   jackpot: number
   bestTimeMs: number | null
   bestBall: string | null
+  track: string
   round: LiveRound | null
   online: number
   running: boolean
@@ -69,6 +72,17 @@ export interface EngineOptions {
 }
 
 const SETTLE_MARGIN_MS = 1500 // after the race's end, so every player's playback has finished
+/** Routes tried for a round before settling for the closest; about 9 in 10 fit on the first try. */
+const ROUTE_TRIES = 8
+
+/** A route (seed + course) for a room's next round, already simulated. */
+interface PreparedRace {
+  track: string
+  n: number
+  seed: number
+  order: string[]
+  sim: SimResult
+}
 const BET_GRACE_MS = 300 // bets arriving this close to closes_at are refused
 
 const cryptoRand = () => randomInt(0, 2 ** 31) / 2 ** 31
@@ -116,8 +130,9 @@ export class RoomEngine {
   private store: Store
   private opts: EngineOptions
   private recordings = new Map<number, Buffer>() // round id -> gzipped recording (recent rounds only)
+  private prepared = new Map<number, Promise<PreparedRace | null>>() // room id -> its next round's race
   private pool: SimPool | null = null
-  private sim: { drawCourse: (rand: () => number) => string[] } | null = null
+  private sim: { drawCourse: (rand: () => number, opts: { track: string }) => string[] } | null = null
   private stopped = false
   private stopping: Promise<void> | null = null
   private abort = new AbortController()
@@ -248,7 +263,7 @@ export class RoomEngine {
   /** Load or refresh a room from the database; start its loop if it's enabled and not running. */
   private adopt(row: Room, delayMs = 0) {
     const live = this.rooms.get(row.id) ?? ({ id: row.id, round: null, online: 0, running: false } as unknown as LiveRoom)
-    Object.assign(live, { name: row.name, position: row.position, enabled: row.enabled, jackpot: row.jackpot, bestTimeMs: row.best_time_ms, bestBall: row.best_ball })
+    Object.assign(live, { name: row.name, position: row.position, enabled: row.enabled, track: row.track, jackpot: row.jackpot, bestTimeMs: row.best_time_ms, bestBall: row.best_ball })
     this.rooms.set(row.id, live)
     if (live.enabled && !live.running && !this.stopped) {
       live.running = true
@@ -283,7 +298,7 @@ export class RoomEngine {
   /** The rules a new round in this room is played under: global rules, then the room's overrides. */
   private async rulesFor(roomId: number): Promise<RoundRules> {
     const [{ rules }, room] = await Promise.all([this.store.rules(), this.store.room(roomId)])
-    return roundRules(rules, room?.overrides ?? {})
+    return roundRules(rules, room?.overrides ?? {}, room?.track ?? 'long')
   }
 
   // ---------- the round loop ----------
@@ -305,13 +320,44 @@ export class RoomEngine {
     }
   }
 
+  /**
+   * Draw a route for the track and simulate it, until one races inside the track's time window: every marble
+   * finishes, the winner no sooner than the window opens and the last no later than it closes. A route is only
+   * shown to players once it's known to fit, so a race never has to be cut off.
+   */
+  private async prepareRace(rules: RoundRules): Promise<PreparedRace> {
+    let best: PreparedRace | null = null
+    for (let i = 0; i < ROUTE_TRIES; i++) {
+      if (this.stopped) throw new Stopped()
+      const seed = randomInt(0, 2 ** 32 - 1)
+      const order = this.sim!.drawCourse(cryptoRand, { track: rules.track })
+      const sim = await this.pool!.run({ seed, order, n: rules.field.length, track: rules.track })
+      const race = { track: rules.track, n: rules.field.length, seed, order, sim }
+      if (sim.fits) return race
+      if (!best || sim.miss < best.sim.miss) best = race
+    }
+    this.log(`no ${rules.track} route fit its time window in ${ROUTE_TRIES} tries; using the closest (off by ${best!.sim.miss.toFixed(1)} s)`)
+    return best!
+  }
+
+  /** Start preparing a room's next race in the background (while this round plays). */
+  private prepareNext(roomId: number, rules: RoundRules) {
+    const p = this.prepareRace(rules).catch(() => null)
+    this.prepared.set(roomId, p)
+  }
+
   private async playRound(room: LiveRoom) {
     const rules = await this.rulesFor(room.id)
     const dbRoom = await this.store.room(room.id)
     if (!dbRoom) throw new Error('room was deleted')
     const number = dbRoom.rounds_played + 1
-    const seed = randomInt(0, 2 ** 32 - 1)
-    const order = this.sim!.drawCourse(cryptoRand)
+    // the race prepared during the last round, unless the track (or field) changed since
+    const ready = this.prepared.get(room.id)
+    this.prepared.delete(room.id)
+    let race = ready ? await ready : null
+    if (!race || race.track !== rules.track || race.n !== rules.field.length) race = await this.prepareRace(rules)
+    if (this.stopped) throw new Stopped()
+    const { seed, order, sim } = race
     const result = shuffle(rules.field)
     const salt = randomBytes(16).toString('hex')
     const now = Date.now()
@@ -325,27 +371,22 @@ export class RoomEngine {
       id, number, phase: 'betting', seed, order, rules, opensAt: now, closesAt, raceStartsAt: null, endsAt: null,
       result, salt, resultHash: hash, durationMs: null, timesByPlace: null, recordingReady: false, settlement: null,
     }
+    // the race is already simulated: players can fetch the recording while they bet (it shows anonymous bodies)
+    this.recordings.set(round.id, gzipSync(sim.bytes, { level: 6 }))
+    this.trimRecordings()
+    round.durationMs = Math.round(sim.duration * 1000)
+    // finishing times by place: the body that came k-th plays the marble the result puts k-th
+    round.timesByPlace = sim.rank.map((bi) => (sim.times[bi] === null ? null : Math.round(sim.times[bi]! * 1000)))
+    round.recordingReady = true
     room.round = round
     this.emit(room)
-
-    // simulate during the betting window
-    const simP = this.pool!.run({ seed, order, n: rules.field.length }).then((sim) => {
-      this.recordings.set(round.id, gzipSync(sim.bytes, { level: 6 }))
-      this.trimRecordings()
-      round.durationMs = Math.round(sim.duration * 1000)
-      // finishing times by place: the body that came k-th plays the marble the result puts k-th
-      round.timesByPlace = sim.rank.map((bi) => (sim.times[bi] === null ? null : Math.round(sim.times[bi]! * 1000)))
-      round.recordingReady = true
-      this.emit(room)
-    })
-    simP.catch(() => {}) // handled below; don't let an early failure go unhandled while we sleep
+    // and the next round's race is prepared while this one plays
+    this.prepareNext(room.id, rules)
 
     await this.sleep(closesAt - Date.now())
     round.phase = 'closed' // in memory first: from here on the bet route refuses bets
     await this.store.markPhase(round.id, ['betting'], 'closed')
     this.emit(room) // reveals the result and salt
-
-    await simP
     if (this.stopped) throw new Stopped()
     const raceStartsAt = Math.max(Date.now(), closesAt) + rules.countdown_seconds * 1000
     const endsAt = raceStartsAt + round.durationMs!
@@ -373,10 +414,11 @@ export class RoomEngine {
     const t = round.timesByPlace?.[0] ?? null
 
     // Best Run: a new fastest winning time in this room pays the jackpot, shared by everyone who backed the winner.
+    // (Only on the room's track: a round that started before an admin changed it doesn't count.)
     let jp: Record<string, unknown> | null = null
     let jackpotShare = 0
     const best = { best_time_ms: dbRoom.best_time_ms, best_ball: dbRoom.best_ball, best_round_id: dbRoom.best_round_id }
-    if (t !== null && (dbRoom.best_time_ms === null || t < dbRoom.best_time_ms)) {
+    if (t !== null && rules.track === dbRoom.track && (dbRoom.best_time_ms === null || t < dbRoom.best_time_ms)) {
       const prev = dbRoom.best_time_ms
       Object.assign(best, { best_time_ms: t, best_ball: winner, best_round_id: round.id })
       if (prev === null) jp = { first: true, time_ms: t }
@@ -424,14 +466,14 @@ export class RoomEngine {
     const revealed = r && r.phase !== 'betting'
     return {
       id: String(room.id), name: room.name, position: room.position, enabled: room.enabled, online: room.online,
-      jackpot: room.jackpot, best_time_ms: room.bestTimeMs, best_ball: room.bestBall,
+      track: room.track, jackpot: room.jackpot, best_time_ms: room.bestTimeMs, best_ball: room.bestBall,
       server_time: Date.now(),
       round: r && {
         id: String(r.id), number: r.number, phase: r.phase, seed: r.seed, order: r.order,
         rules: {
           bet_seconds: r.rules.bet_seconds, countdown_seconds: r.rules.countdown_seconds, result_seconds: r.rules.result_seconds,
           payouts_pct: r.rules.payouts_pct, chips: r.rules.chips, max_bet_per_round: r.rules.max_bet_per_round, field: r.rules.field,
-          jackpot_rate_bp: r.rules.jackpot_rate_bp,
+          jackpot_rate_bp: r.rules.jackpot_rate_bp, track: r.rules.track ?? null,
         },
         opens_at: r.opensAt, closes_at: r.closesAt, race_starts_at: r.raceStartsAt, ends_at: r.endsAt,
         result_hash: r.resultHash, recording_ready: r.recordingReady,
@@ -446,7 +488,7 @@ export class RoomEngine {
     return [...this.rooms.values()].sort((a, b) => a.position - b.position || a.id - b.id).map((room) => {
       const v = this.view(room)
       return {
-        id: v.id, name: v.name, position: v.position, enabled: v.enabled, online: v.online, jackpot: v.jackpot,
+        id: v.id, name: v.name, position: v.position, enabled: v.enabled, online: v.online, track: v.track, jackpot: v.jackpot,
         best_time_ms: v.best_time_ms, phase: v.round?.phase ?? null, round: v.round?.number ?? 0,
         closes_at: v.round?.closes_at ?? null, ends_at: v.round?.ends_at ?? null,
       }

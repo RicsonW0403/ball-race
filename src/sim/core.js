@@ -7,7 +7,7 @@
 // then gives the body that came k-th the look of the marble the drawn result puts k-th (see RaceScene.cast).
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
-import { Course, MARBLE_R, GROUP, TRACK_W, randomCourse } from '../track.js';
+import { Course, MARBLE_R, GROUP, TRACK_W, randomCourse, courseRun } from '../track.js';
 import { rng } from '../rng.js';
 
 export const STEP = 1 / 120;
@@ -26,6 +26,7 @@ const PHYS = { mass: 1, grip: 0.3, bounce: 0.3 };
 const PACE_GAIN = 0.1;                       // fraction of the speed gap closed per tick (60 Hz)
 const PACE_MAX_DV = 0.12;                    // max speed change per tick (caps the push at about 7 u/s²)
 const PACE_DRIFT = 0.12;                     // ± variation in each marble's target
+const ZONE_GAIN = 0.35, ZONE_MAX_DV = 0.45;  // on a slow zone or boost pad: reach the new pace within a marble's length or so
 // Spiral governor (every spiral bowl): hold each marble near orbital speed for its radius and let it
 // creep inward at its own rate, so it laps the bowl and drops through at its own point.
 // The rate is drawn afresh for each marble in each bowl, so nobody is the slowest in every bowl.
@@ -42,10 +43,67 @@ const STACK_DY = 0.1;                        // centre this much higher than the
 const STACK_PUSH = 0.35;                     // sideways speed change per tick while stacked
 const AHEAD = 0.55;                          // a marble closer than this in front, in the same lane, blocks
 
-// A random course order (module list) from a random source.
-export function drawCourse(rand = Math.random, { modules = RACE.modules, spirals = RACE.spirals } = {}) {
-  return randomCourse(modules, rand, spirals);
+// The three tracks a room can run. Each has one slow zone and one or two boost pads among its obstacles;
+// the shorter the race, the fewer obstacles. seconds: the window the whole race finishes in: the winner no
+// sooner than the first number, the last marble no later than the second. pace: cruising speed (default
+// RACE.pace); run: the course length to draw within (see courseRun). Tuned so about 9 in 10 drawn routes
+// race inside the window; a route that doesn't (raceFits) is never used: the game draws another one.
+export const TRACKS = {
+  short:  { name: 'Short',  seconds: [15, 30], obstacles: 1, spirals: 0, boosts: 1, levels: 1, pace: 2.7 },
+  medium: { name: 'Medium', seconds: [30, 45], obstacles: 2, spirals: 0, boosts: 2, levels: 3, pace: 3.3 },
+  long:   { name: 'Long',   seconds: [45, 60], obstacles: 4, spirals: 1, boosts: 2, levels: 3, pace: 3.0, run: [75, 83] },
+};
+export const TRACK_IDS = Object.keys(TRACKS);
+
+// Did a simulated race fit its track? Every marble finished, the winner not before the window opens and the
+// last one not after it closes. (Races from before tracks always fit.)
+export function raceFits(times, track) {
+  const T = TRACKS[track];
+  if (!T) return true;
+  if (times.some(t => t === null)) return false;
+  return Math.min(...times) >= T.seconds[0] && Math.max(...times) <= T.seconds[1];
 }
+// How far a race is from fitting, in seconds (an unfinished marble counts as 30): to pick the closest
+// route when none of several fit.
+export function raceMiss(times, track) {
+  const T = TRACKS[track];
+  if (!T) return 0;
+  const done = times.filter(t => t !== null);
+  return (times.length - done.length) * 30 + Math.max(0, T.seconds[0] - Math.min(...done, Infinity)) + Math.max(0, Math.max(...done, -Infinity) - T.seconds[1]);
+}
+
+// A random course order (module list) from a random source. With a track: its obstacles plus the slow zone
+// and boost pads at random places (the course never starts with one, and two zones are only side by side
+// when there are more zones than obstacles to put between them).
+// Without: the course used before there were tracks.
+export function drawCourse(rand = Math.random, { modules = RACE.modules, spirals = RACE.spirals, track = null } = {}) {
+  const T = TRACKS[track];
+  if (!T) return randomCourse(modules, rand, spirals);
+  // Obstacles differ in length, and every level is padded to its longest, so the draw is kept to courses
+  // whose length (T.run) races in the track's time window.
+  let out;
+  for (let tries = 0; tries < 200; tries++) {
+    out = trackCourse(T, rand);
+    if (!T.run || (courseRun(out, T.levels) >= T.run[0] && courseRun(out, T.levels) <= T.run[1])) break;
+  }
+  return out;
+}
+
+function trackCourse(T, rand) {
+  const out = randomCourse(T.obstacles, rand, T.spirals);
+  const zones = ['slow', ...Array(T.boosts).fill('boost')];
+  for (let i = zones.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [zones[i], zones[j]] = [zones[j], zones[i]]; }
+  for (const z of zones) {
+    // a gap after an obstacle, not before the first one and if possible not next to another zone
+    let gaps = [];
+    for (let g = 1; g <= out.length; g++) if (!ZONES.has(out[g - 1]) && !ZONES.has(out[g])) gaps.push(g);
+    if (!gaps.length) gaps = Array.from({ length: out.length }, (_, g) => g + 1);
+    const at = gaps[Math.floor(rand() * gaps.length)];
+    out.splice(at, 0, z);
+  }
+  return out;
+}
+const ZONES = new Set(['slow', 'boost']);
 
 // Yield to the event loop without setTimeout's 4 ms clamp (works in browsers and Node).
 const chan = new MessageChannel(), waiting = [];
@@ -56,8 +114,11 @@ export const yieldNow = () => new Promise(r => { waiting.push(r); chan.port2.pos
 export class RaceSim {
   // seed: integer; order: module list; n: marbles; scene: where the course meshes go.
   // log(e): optional telemetry for stalls, respawns and shortcuts.
-  constructor({ seed, order, n = 7, levels = RACE.levels, pace = RACE.pace, scene = new THREE.Scene(), log = null }) {
+  // track: the TRACKS key the course was drawn for (sets the levels, the pace, and the cut-off at the end of
+  // its window, which only stops a race that won't fit anyway); none = the old course.
+  constructor({ seed, order, n = 7, track = null, levels = TRACKS[track]?.levels ?? RACE.levels, pace = TRACKS[track]?.pace ?? RACE.pace, scene = new THREE.Scene(), log = null }) {
     this.seed = seed >>> 0;
+    this.cutoff = TRACKS[track]?.seconds[1] ?? RACE.timeout;
     this.order = order;
     this.pace = pace;
     this.log = log || (() => {});
@@ -117,7 +178,7 @@ export class RaceSim {
       t += REC_DT;
       this.logic(st, events, t);
       record();
-      if (st.every(s => s.finished) || t > RACE.timeout || (sim.firstT !== null && t - sim.firstT > RACE.afterFirst)) break;
+      if (st.every(s => s.finished) || t > this.cutoff || (sim.firstT !== null && t - sim.firstT > RACE.afterFirst)) break;
       if (performance.now() - sliceStart > sliceMs) {
         await yieldNow();
         if (shouldStop()) return null;
@@ -169,7 +230,9 @@ export class RaceSim {
       // pace governor (only while rolling on a board or a catch tray, never mid-hop or in a bowl)
       const here = course.locate(b.position), bowl = here.bowl;
       if (PACE > 0 && !bowl && here.y > -1.2 && here.y < 0.6) {
-        let target = PACE * (1 + PACE_DRIFT * Math.sin(t * s.paceF + s.paceP));
+        // (a slow zone halves it, a boost pad doubles it)
+        const zone = course.paceAt(b.position);
+        let target = PACE * zone * (1 + PACE_DRIFT * Math.sin(t * s.paceF + s.paceP));
         const F = here.fwd, vf = b.velocity.x * F.x + b.velocity.z * F.z;
         // don't shove into the marble right in front: match its speed instead
         for (let j = 0; j < this.bodies.length; j++) {
@@ -180,7 +243,8 @@ export class RaceSim {
           if (ahead > 0 && ahead < AHEAD && side < 2 * MARBLE_R * 0.9 && Math.abs(o.position.y - b.position.y) < 0.3)
             target = Math.min(target, o.velocity.x * F.x + o.velocity.z * F.z);
         }
-        const dv = Math.max(-PACE_MAX_DV, Math.min(PACE_MAX_DV, (target - vf) * PACE_GAIN));
+        const maxDv = zone === 1 ? PACE_MAX_DV : ZONE_MAX_DV;
+        const dv = Math.max(-maxDv, Math.min(maxDv, (target - vf) * (zone === 1 ? PACE_GAIN : ZONE_GAIN)));
         b.velocity.x += F.x * dv; b.velocity.z += F.z * dv;
       }
 

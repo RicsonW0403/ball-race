@@ -62,7 +62,7 @@ export function flashBalance() {
 export function renderBetPanel(v) {
   const staked = sum(v.bets);
   $('#odds').innerHTML = `Payout: ${v.payouts.map((m, i) => `<b>${ordinal(i + 1)} ×${m}</b>`).join(' · ')} · ${ordinal(v.payouts.length + 1)}–${ordinal(FIELD.length)} lose`;
-  $('#jackpot').innerHTML = `🏆 Best Run jackpot <b>${coins(v.jackpot)}</b>` +
+  $('#jackpot').innerHTML = `💰 Best Run jackpot <b>${coins(v.jackpot)}</b>` +
     (v.best ? ` · record <b>${v.best.time.toFixed(2)}s</b> (${fieldById[v.best.id]?.name ?? v.best.id})` : ' · first race sets the record');
   const statsLine = id => {
     const s = v.stats[id];
@@ -106,7 +106,7 @@ export function renderResults(v) {
   const jackpotHtml = !J ? '' : J.first
     ? `<div class="jp">⏱️ First Best Run record: <b>${J.time.toFixed(2)}s</b></div>`
     : J.paid
-      ? `<div class="jp hit">🏆 NEW BEST RUN ${J.time.toFixed(2)}s (was ${J.prev.toFixed(2)}s)!<br>` +
+      ? `<div class="jp hit">💰 NEW BEST RUN ${J.time.toFixed(2)}s (was ${J.prev.toFixed(2)}s)!<br>` +
         (J.mine ? `Jackpot <b>${coins(J.paid)}</b>: your share <b>${coins(J.mine)}</b> for backing ${w.name}`
                 : `Jackpot <b>${coins(J.paid)}</b> shared by ${J.backers} backer${J.backers === 1 ? '' : 's'} of ${w.name}`) + '</div>'
       : `<div class="jp">⏱️ New Best Run ${J.time.toFixed(2)}s, but nobody backed ${w.name}: jackpot <b>${coins(J.rolled)}</b> rolls over</div>`;
@@ -152,7 +152,7 @@ export function renderHistory(v) {
     <h4>Recent rounds</h4>
     <div class="recent">${recent.length ? recent.map(r => `<div class="rc"><span>#${r.n}</span>${ballLabel(fieldById[r.winner])}
       <span class="nm">${fieldById[r.winner].name}</span><span>${r.time != null ? r.time.toFixed(2) + 's' : ''}</span>
-      <span class="${r.net > 0 ? 'up' : r.net < 0 ? 'down' : ''}">${r.staked ? (r.net >= 0 ? '+' : '−') + coins(Math.abs(r.net)) : ''}${r.jackpot ? ' 🏆' : ''}</span></div>`).join('') : '<p>No rounds yet</p>'}</div>
+      <span class="${r.net > 0 ? 'up' : r.net < 0 ? 'down' : ''}">${r.staked ? (r.net >= 0 ? '+' : '−') + coins(Math.abs(r.net)) : ''}${r.jackpot ? ' 💰' : ''}</span></div>`).join('') : '<p>No rounds yet</p>'}</div>
     ${v.onReset ? '<button class="btn small" id="reset-demo">Reset demo balance &amp; history</button>' : ''}`;
   if (v.onReset) $('#reset-demo').onclick = v.onReset;
 }

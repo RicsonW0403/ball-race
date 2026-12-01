@@ -103,14 +103,15 @@ export function createApp(api: ApiHandler, dist: string, opts: AppOptions = {}) 
         res.end('Bad request')
         return
       }
-      // The admin portal is its own page; everything else falls back to the game.
+      // Pages: the admin portal, the marble race game, and the games hub (everything else falls back to it).
       const isAdmin = path === '/admin' || path.startsWith('/admin/')
-      const page = isAdmin ? 'admin.html' : 'index.html'
+      const isGame = path === '/ball-race' || path.startsWith('/ball-race/')
+      const page = isAdmin ? 'admin.html' : isGame ? 'ball-race.html' : 'index.html'
       if (isAdmin) {
         res.setHeader('X-Frame-Options', 'DENY')
         res.setHeader('X-Robots-Tag', 'noindex')
       }
-      const file = join(dist, path === '/' || isAdmin ? page : path)
+      const file = join(dist, path === '/' || isAdmin || isGame ? page : path)
       let body: Buffer
       let type: string
       try {

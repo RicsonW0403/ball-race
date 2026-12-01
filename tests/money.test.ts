@@ -26,7 +26,7 @@ async function newRound(number: number) {
   const now = Date.now()
   return store.createRound({
     room_id: roomId, number, seed: 1, course: ['spiral'], result: ORDER, salt: 'x', result_hash: resultHash(ORDER, 'x'),
-    rules: roundRules(DEFAULT_RULES, {}) as never, opens_at: new Date(now), closes_at: new Date(now + 15_000),
+    rules: roundRules(DEFAULT_RULES, {}, 'long') as never, opens_at: new Date(now), closes_at: new Date(now + 15_000),
   })
 }
 

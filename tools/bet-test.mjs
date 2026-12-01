@@ -12,9 +12,9 @@ let fails = 0;
 const check = (name, ok, got) => { console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${ok ? '' : ' — got ' + JSON.stringify(got)}`); if (!ok) fails++; };
 const near = (a, b) => Math.abs(a - b) < 1e-6;
 
-await page.goto('http://localhost:5199/?mode=local&ts=40&bettime=999');
+await page.goto('http://localhost:5199/ball-race?mode=local&ts=40&bettime=999');
 await page.evaluate(() => { localStorage.clear(); });
-await page.goto(`http://localhost:5199/?mode=local&ts=40&bettime=999&result=${order}`);
+await page.goto(`http://localhost:5199/ball-race?mode=local&ts=40&bettime=999&result=${order}`);
 await page.waitForTimeout(800);
 
 // round 1: bets on 1st, 2nd, 3rd and 4th; seed a slow record so this race's winning time beats it

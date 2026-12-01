@@ -83,6 +83,13 @@ export async function migrate(sql: Sql) {
         created_at timestamptz not null default now(),
         updated_at timestamptz not null default now()
       )`
+    // The track the room runs (rules.ts TRACKS). Rooms from before tracks take turns by position, and their
+    // Best Run record is cleared: it was set on the old course, so it doesn't compare (the jackpot stays).
+    await tx`alter table race_rooms add column if not exists track text`
+    await tx`
+      update race_rooms set track = (array['short', 'medium', 'long'])[(((position - 1) % 3) + 3) % 3 + 1],
+        best_time_ms = null, best_ball = null, best_round_id = null
+      where track is null`
     await tx`
       create table if not exists race_rounds (
         id bigserial primary key,

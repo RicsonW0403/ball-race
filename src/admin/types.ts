@@ -27,6 +27,8 @@ export interface AdminRoom {
   position: number
   enabled: boolean
   overrides: Overrides
+  /** short | medium | long */
+  track: string
   jackpot: number
   best_time_ms: number | null
   best_ball: string | null

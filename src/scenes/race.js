@@ -53,13 +53,14 @@ export class RaceScene {
   // stage(): build the course (same seed + order = same course everywhere) and stand the marbles on the grid.
   // The recording then comes either from simulating here (prepare, local mode) or from the game server
   // (setRecording). `ready` resolves true once there is a recording.
-  stage({ lineup, seed, order }) {
+  // track: the TRACKS key the course was drawn for (null for rounds from before there were tracks).
+  stage({ lineup, seed, order, track = null }) {
     this.cleanup();
     const token = (this.token = {});
     this.lineup = lineup;
     this.result = null;
     this.order = order;
-    this.raceSim = new RaceSim({ seed, order, n: lineup.length, scene: this.scene, log, ...(PACE !== undefined && { pace: PACE }) });
+    this.raceSim = new RaceSim({ seed, order, track, n: lineup.length, scene: this.scene, log, ...(PACE !== undefined && { pace: PACE }) });
     this.course = this.raceSim.course;
     this.world = this.raceSim.world;
     this.state = 'intro';   // preview the grid while the race is simulated and bets are placed
@@ -76,8 +77,8 @@ export class RaceScene {
   }
 
   // Local mode: stage, then simulate the race here.
-  prepare({ lineup, seed, order }) {
-    const token = this.stage({ lineup, seed, order });
+  prepare({ lineup, seed, order, track = null }) {
+    const token = this.stage({ lineup, seed, order, track });
     this.raceSim.run({ shouldStop: () => token !== this.token }).then(sim => {
       if (sim && token === this.token) this.setRecording(sim);
       else if (token === this.token) this.resolveReady(false);
@@ -149,7 +150,7 @@ export class RaceScene {
 
     this.hud.innerHTML = `
       <div class="standings"></div>
-      <div class="race-top"><span class="race-timer">0.0s</span>${picks.length ? '<button class="cam-btn">🎥 Leader</button>' : ''}</div>
+      <div class="race-top"><span class="race-timer">0.0s</span><button class="cam-btn"></button></div>
       <div class="countdown"></div>
       <div class="caption"></div>
       <div class="tags"></div>`;
@@ -159,9 +160,15 @@ export class RaceScene {
     this.$count = this.hud.querySelector('.countdown');
     this.$caption = this.hud.querySelector('.caption');
     this.$tags = this.hud.querySelector('.tags');
-    this.followPick = false;
-    const camBtn = this.hud.querySelector('.cam-btn');
-    if (camBtn) camBtn.onclick = () => { this.followPick = !this.followPick; camBtn.textContent = this.followPick ? '🎥 My ball' : '🎥 Leader'; sfx.click(); };
+    // The camera follows the leader, or the ball whose row in the standings was tapped (tap it again, or
+    // the camera button, to go back to the leader). With a bet on, the button jumps to your ball.
+    this.followId = null;
+    this.$camBtn = this.hud.querySelector('.cam-btn');
+    this.$camBtn.onclick = () => this.follow(this.followId === null && picks.length ? picks[0] : null);
+    this.$standings.onpointerdown = e => {   // (not click: the rows are rebuilt 4× a second, which can swallow a click)
+      const id = e.target.closest('.st')?.dataset.id;
+      if (id) this.follow(id === this.followId ? null : id);
+    };
     for (const m of this.marbles) {
       const tag = document.createElement('div');
       tag.className = 'tag' + (m.isPick ? ' me' : '');
@@ -184,7 +191,7 @@ export class RaceScene {
     this.standT = 0;
     this.particles = [];
     for (const m of this.marbles) m.progress = this.course.progress(m.mesh.position);
-    this.renderStandings(this.ranking());
+    this.follow(null, true);
     this.goAt = null;
     this.targetGoAt = goAt;
     const lead = goAt === null ? null : (goAt - performance.now()) / 1000;
@@ -369,9 +376,11 @@ export class RaceScene {
 
   async endRace() {
     this.state = 'ending';
+    const token = this.token;
     const ranked = [...this.marbles].sort((a, b) => a.place - b.place);   // the predetermined result
     this.renderStandings(ranked);
     await wait(1.2);
+    if (token !== this.token) return;   // the next round was staged meanwhile: leave its state alone
     this.state = 'done';
     this.onDone?.({
       ranking: ranked.map(m => ({ def: m.def, place: m.place, time: m.time, isPick: m.isPick })),
@@ -380,9 +389,21 @@ export class RaceScene {
     });
   }
 
+  // Point the camera at a ball (id), or back at the leader (null).
+  follow(id, quiet = false) {
+    this.followId = id;
+    const m = id && this.marbles.find(b => b.def.id === id);
+    this.$camBtn.textContent = m ? `🎥 ${m.def.name} ✕` : '🎥 Leader';
+    this.$camBtn.hidden = !m && !this.picks.length;
+    this.$camBtn.title = m ? 'Back to the leader' : 'Follow your ball';
+    for (const b of this.marbles) b.tag?.classList.toggle('cam', b === m);
+    this.renderStandings(this.state === 'ending' || this.state === 'done' ? [...this.marbles].sort((a, b) => a.place - b.place) : this.ranking());
+    if (!quiet) sfx.click();
+  }
+
   renderStandings(ranked) {
     this.$standings.innerHTML = ranked.map((m, i) => `
-      <div class="st ${m.isPick ? 'me' : ''} ${m.finished ? 'fin' : ''}">
+      <div class="st ${m.isPick ? 'me' : ''} ${m.finished ? 'fin' : ''} ${m.def.id === this.followId ? 'cam' : ''}" data-id="${m.def.id}" title="Watch ${m.def.name}">
         <span class="pos">${i + 1}</span><img src="${marbleThumb(m.def)}"><span class="no">${m.def.no}</span><span class="nm">${m.isPick ? '★ ' : ''}${m.def.name}</span>
         ${m.finished ? `<span class="t">${m.time.toFixed(1)}s</span>` : ''}
       </div>`).join('');
@@ -418,7 +439,8 @@ export class RaceScene {
     } else {
       const ranked = this.ranking();
       const active = ranked.filter(m => !m.finished);
-      const focus = (this.followPick && this.marbles.find(m => m.def.id === this.picks[0])) || active[0] || ranked[0];
+      const followed = this.followId && this.marbles.find(m => m.def.id === this.followId);
+      const focus = followed || active[0] || ranked[0];
       const inBowl = focus.finished || focus.progress > this.course.funnelProgress - 0.5;
       const focusLoc = focus.finished ? null : this.course.locate(focus.mesh.position);
       if (inBowl) {
@@ -427,7 +449,7 @@ export class RaceScene {
       } else {
         target.copy(focus.mesh.position);
         // keep a bit of the chasing pack in view
-        const chase = active[1] && !this.followPick ? active[1].mesh.position : null;
+        const chase = active[1] && !followed ? active[1].mesh.position : null;
         if (chase && chase.distanceTo(target) < 5) target.lerp(chase, 0.3);
         // chase from behind along the direction of travel; it swings round smoothly through hairpins
         const fwd = focusLoc.fwd;

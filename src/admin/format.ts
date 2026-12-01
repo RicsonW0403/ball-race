@@ -47,6 +47,13 @@ export const PHASES: Record<string, { label: string; color: string }> = {
   void: { label: 'Void', color: '' },
 }
 
+/** The tracks a room can run (TRACKS in src/sim/core.js): name and how long its races take. */
+export const TRACK_INFO: Record<string, { label: string; seconds: string; detail: string }> = {
+  short: { label: 'Short', seconds: '15–30 s', detail: '1 obstacle, a slow zone and a boost pad' },
+  medium: { label: 'Medium', seconds: '30–45 s', detail: '2 obstacles over 3 levels, a slow zone and 2 boost pads' },
+  long: { label: 'Long', seconds: '45–60 s', detail: '4 obstacles over 3 levels with a spiral bowl, a slow zone and 2 boost pads' },
+}
+
 export const ROLE_LABEL: Record<string, string> = { owner: 'Owner', admin: 'Admin', viewer: 'Viewer' }
 export const ROLE_HINT: Record<string, string> = {
   owner: 'Everything, including admin accounts',

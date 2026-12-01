@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <title>Marble Derby — Race Room</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ccircle cx=%2250%22 cy=%2250%22 r=%2244%22 fill=%22%23e8344e%22/%3E%3Ccircle cx=%2236%22 cy=%2234%22 r=%2212%22 fill=%22%23fff%22 opacity=%22.7%22/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <canvas id="gl"></canvas>
+
+  <header id="topbar">
+    <a id="home-btn" class="icon-btn" href="/" title="All games">⌂</a>
+    <button id="back-btn" class="icon-btn" title="All rooms" hidden>‹</button>
+    <div class="logo-mini">MARBLE DERBY</div>
+    <span id="room-tag" class="room-tag"></span>
+    <div class="spacer"></div>
+    <div id="balance" class="balance" title="Demo coins">🪙 <b>0</b></div>
+    <button id="acct-btn" class="icon-btn" title="Account" hidden>👤</button>
+    <button id="hist-btn" class="icon-btn" title="History">📊</button>
+    <button id="mute-btn" class="icon-btn">🔊</button>
+  </header>
+
+  <!-- lobby (server mode): all rooms -->
+  <section id="lobby" class="screen">
+    <h2 class="screen-title">Race rooms</h2>
+    <div id="lobby-grid" class="lobby-grid"></div>
+  </section>
+
+  <!-- betting window -->
+  <section id="bet-panel" class="sheet">
+    <div class="bet-head">
+      <span class="bet-title">Place your bets</span>
+      <span class="bet-clock"><span id="bet-timer">15</span>s</span>
+    </div>
+    <div id="bet-bar" class="bet-bar"><i></i></div>
+    <div id="odds" class="odds"></div>
+    <div id="jackpot" class="jackpot"></div>
+    <div id="balls" class="balls"></div>
+    <div class="bet-foot">
+      <div id="chips" class="chips"></div>
+      <span id="bet-total" class="bet-total"></span>
+    </div>
+    <button id="top-up" class="btn small" hidden>+1,000 demo coins</button>
+  </section>
+
+  <div id="wait-note" class="wait-note" hidden>Setting up the race…</div>
+  <div id="race-hud" hidden></div>
+  <section id="results" class="screen"></section>
+
+  <!-- history -->
+  <div id="history" class="modal" hidden>
+    <div class="modal-card">
+      <div class="modal-head"><h3>History</h3><button class="icon-btn close">✕</button></div>
+      <div class="body"></div>
+    </div>
+  </div>
+
+  <!-- account (server mode with Neon Auth): sign in so your coins follow you -->
+  <div id="account" class="modal" hidden>
+    <div class="modal-card">
+      <div class="modal-head"><h3>Account</h3><button class="icon-btn close">✕</button></div>
+      <div class="body"></div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

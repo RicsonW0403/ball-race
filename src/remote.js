@@ -6,6 +6,10 @@
 import { FIELD, fieldById } from './data.js';
 import { sfx } from './sfx.js';
 import { MODULE_INFO } from './track.js';
+import { TRACKS } from './sim/core.js';
+
+const trackLabel = id => TRACKS[id]?.name ?? '';
+const trackSeconds = id => TRACKS[id] ? `${TRACKS[id].seconds[0]}–${TRACKS[id].seconds[1]}s` : '';
 import { decodeRecording } from './sim/recording.js';
 import { race, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
   renderResults as drawResults, hideResults, setNextIn, flashBalance, wireChrome } from './app.js';
@@ -177,6 +181,7 @@ async function showLobby() {
   leaveRoom();
   $('#lobby').classList.add('on');
   $('#back-btn').hidden = true;
+  $('#home-btn').hidden = false;
   $('#hist-btn').hidden = true;
   drawTop({ balance: player.balance / 100, label: 'Lobby' });
   const draw = async () => {
@@ -187,9 +192,9 @@ async function showLobby() {
         const left = r.phase === 'betting' ? Math.max(0, Math.ceil((r.closes_at - server_time) / 1000)) : null;
         const label = { betting: `Betting · ${left}s`, closed: 'Starting', racing: 'Racing', settled: 'Results', void: 'Restarting' }[r.phase] || 'Opening';
         return `<button class="room-card" data-id="${r.id}">
-          <span class="rn">${r.name}</span>
+          <span class="rn">${r.name}${r.track ? ` <i class="trk ${r.track}">${trackLabel(r.track)} · ${trackSeconds(r.track)}</i>` : ''}</span>
           <span class="ph"><b class="${r.phase}">${label}</b> · round ${r.round}</span>
-          <small>👀 ${r.online} watching · 🏆 ${(r.jackpot / 100).toLocaleString()}${r.best_time_ms ? ` · best ${(r.best_time_ms / 1000).toFixed(2)}s` : ''}</small>
+          <small>👀 ${r.online} watching · 💰 ${(r.jackpot / 100).toLocaleString()}${r.best_time_ms ? ` · best ${(r.best_time_ms / 1000).toFixed(2)}s` : ''}</small>
         </button>`;
       }).join('');
       $('#lobby-grid').querySelectorAll('.room-card').forEach(b => b.onclick = () => { sfx.click(); enterRoom(b.dataset.id); });
@@ -219,6 +224,7 @@ function enterRoom(id) {
   leaveRoom();
   $('#lobby').classList.remove('on');
   $('#back-btn').hidden = false;
+  $('#home-btn').hidden = true;
   $('#hist-btn').hidden = false;
   history.replaceState(null, '', `#room=${id}`);
   es = new EventSource(`${SERVER}/api/game/rooms/${id}/events`);
@@ -267,7 +273,7 @@ function startRound(v) {
   rs = { id: r.id, bets: {}, betting: false, cast: false, playing: false, raceDone: false, settlement: null, shown: false, recordingP: null };
   hideResults();
   race.hud.hidden = true; race.hud.innerHTML = '';
-  race.stage({ lineup: FIELD.filter(d => r.rules.field.includes(d.id)), seed: r.seed, order: r.order });
+  race.stage({ lineup: FIELD.filter(d => r.rules.field.includes(d.id)), seed: r.seed, order: r.order, track: r.rules.track ?? null });
   if (!chip || !r.rules.chips.includes(chip)) chip = r.rules.chips[0];
   // pick up bets made before a reload
   api(`/api/game/rooms/${v.id}`).then(({ bets }) => {
@@ -349,7 +355,7 @@ function logResult(v) {
     `  Course: ${r.order.map(m => MODULE_INFO[m].name).join(' → ')}`].join('\n'));
 }
 
-const renderTopBar = () => drawTop({ balance: player.balance / 100, label: view ? `${view.name} · #${view.round?.number ?? ''} · 👀 ${view.online}` : 'Lobby' });
+const renderTopBar = () => drawTop({ balance: player.balance / 100, label: view ? `${view.name} · ${trackLabel(view.track)} · #${view.round?.number ?? ''} · 👀 ${view.online}` : 'Lobby' });
 
 function renderBetPanel() {
   const r = view?.round;

@@ -29,8 +29,16 @@ export const MODULE_INFO = {
   jar:    { name: 'Marble Jar',     line: 'Glass jars on the track — go around!' },
   rods:   { name: 'Steel Rails',    line: 'Steel rails! Ride them across!' },
   runin:  { name: 'Final Chute',    line: 'Final chute — here comes the spiral!' },
+  slow:   { name: 'Slow Zone',      line: 'Slow zone! Half speed!' },
+  boost:  { name: 'Boost Pad',      line: 'Boost pad! Double speed!' },
 };
-export const SHUFFLE_MODULES = ['wedges', 'pegs', 'slalom', 'blocks', 'bridge', 'buffer', 'speed', 'snake', 'spiral', 'jar', 'rods'];
+// Obstacles a course is drawn from (see randomCourse). 'buffer' and 'speed' are no longer drawn (the slow
+// zone and boost pads took their place) but still build, so older rounds replay as they were.
+export const OBSTACLES = ['wedges', 'pegs', 'slalom', 'blocks', 'bridge', 'snake', 'spiral', 'jar', 'rods'];
+// Every module a course can be given by hand (?course=... in local mode).
+export const SHUFFLE_MODULES = [...OBSTACLES, 'buffer', 'speed', 'slow', 'boost'];
+// Speed zones: the pace governor's target is multiplied by this inside the zone's strip.
+export const ZONE_PACE = { slow: 0.5, boost: 2 };
 
 export const LEVELS = 5;                 // default level count; odd, so the last level heads -Z like the first
 const TURN_R = TRACK_W / 2 + 0.9;        // hairpin centreline radius (inner wall 0.9 from the centre); the columns sit 2R apart
@@ -43,8 +51,10 @@ const OBST_H = 0.42;                     // obstacle height: taller than a marbl
 const DIMS = {
   start: [4, 12], wedges: [9, 14], pegs: [8, 15], slalom: [10, 16], blocks: [8, 14],
   buffer: [8, 14], speed: [9, 15.5], bridge: [7.5, 13], runin: [6.5, 13], snake: [10, 13], spiral: [8, 12],
-  jar: [8, 14], rods: [13, 14.5],
+  jar: [8, 14], rods: [13, 14.5], slow: [7, 13], boost: [8, 13],
 };
+// [start, end] of each speed zone's strip, in distance along its board
+const ZONE_STRIP = { slow: [1.5, 5.5], boost: [1.5, 6.5] };
 // Mid-course spiral bowl: entry board length, bowl radius, hole radius, cone tilt, hole-to-catch-floor drop
 const FINAL_IN = 1.1;   // finish bowl: inward drift scale for the spiral governor (higher = fewer laps, quicker finish)
 const SPIRAL = { entry: 2.0, radius: TRACK_W / 2 + 0.5, hole: 0.48,   // hole: wide enough that two marbles can't wedge across it
@@ -54,25 +64,42 @@ const run = k => DIMS[k][0] * Math.cos(THREE.MathUtils.degToRad(DIMS[k][1]));   
 // n obstacle modules: every module once and the Spiral Drop twice (shuffled), then random repeats;
 // never the same module twice in a row. spirals: if given, the course has exactly that many Spiral Drops.
 export function randomCourse(n, rand = Math.random, spirals = null) {
+  const pool = spirals === 0 ? OBSTACLES.filter(k => k !== 'spiral') : OBSTACLES;
   for (let tries = 0; tries < 500; tries++) {
-    const c = drawCourse(n, rand);
+    const c = drawCourse(n, rand, pool);
     if (spirals === null || c.filter(k => k === 'spiral').length === spirals) return c;
   }
-  return drawCourse(n, rand);
+  return drawCourse(n, rand, pool);
 }
 
-function drawCourse(n, rand) {
+function drawCourse(n, rand, pool) {
   const out = [];
   let bag = [];
   while (out.length < n) {
-    if (!bag.length) bag = out.length ? [...SHUFFLE_MODULES] : [...SHUFFLE_MODULES, 'spiral'];
+    if (!bag.length) bag = out.length || !pool.includes('spiral') ? [...pool] : [...pool, 'spiral'];
     const ok = bag.filter(k => k !== out[out.length - 1]);
-    if (!ok.length) { bag.push(...SHUFFLE_MODULES); continue; }   // only a repeat of the last one is left
+    if (!ok.length) { bag.push(...pool); continue; }   // only a repeat of the last one is left
     const k = ok[Math.floor(rand() * ok.length)];
     bag.splice(bag.indexOf(k), 1);
     out.push(k);
   }
   return out;
+}
+
+// Split the modules into levels (the inner levels take the remainder); every level is then padded with a
+// plain straight to the same length (full), so all hairpins line up at the two ends of the tower.
+function layout(order, nLevels) {
+  const n = order.length, counts = [];
+  for (let i = 0; i < nLevels; i++) counts.push(Math.floor(n / nLevels) + (i >= 1 && i <= n % nLevels ? 1 : 0));
+  const levels = [];
+  for (let i = 0, k = 0; i < nLevels; k += counts[i++]) levels.push(order.slice(k, k + counts[i]));
+  const extent = levels.map((lv, i) => lv.reduce((s, k) => s + run(k), 0) + (i === 0 ? run('start') : 0) + (i === nLevels - 1 ? run('runin') : 0));
+  return { levels, extent, full: Math.max(...extent) };
+}
+
+// Horizontal length of track a course's levels add up to (padding included): how long its race runs.
+export function courseRun(order, nLevels) {
+  return layout(order, nLevels).full * nLevels;
 }
 
 const _q = new THREE.Quaternion(), _e = new THREE.Euler(), _v = new THREE.Vector3();
@@ -92,6 +119,7 @@ export class Course {
     this.segments = [];
     this.bodies = [];
     this.dampZones = [];   // { seg, z0, z1 } in local coords
+    this.paceZones = [];   // { seg, z0, z1, mult }: slow zones and boost pads (see paceAt)
     this.legs = [];        // trestle-leg tops; legs are built once the floor height is known
     this.bowls = [];       // spiral bowls (mid-course ones and the final funnel), see bowlAt()
     // Visuals are grouped into bands: band 2i = level i, band 2i+1 = the hairpin from level i to i+1.
@@ -253,14 +281,7 @@ export class Course {
   // ---------- modules ----------
   // order: obstacle modules in course order; nLevels: how many levels (odd) the tower has.
   build(order, nLevels = LEVELS) {
-    // Split the modules into levels (the inner levels take the remainder), then pad every level
-    // with a plain straight to the same length, so all hairpins line up at the two ends of the tower.
-    const n = order.length, counts = [];
-    for (let i = 0; i < nLevels; i++) counts.push(Math.floor(n / nLevels) + (i >= 1 && i <= n % nLevels ? 1 : 0));
-    const levels = [];
-    for (let i = 0, k = 0; i < nLevels; k += counts[i++]) levels.push(order.slice(k, k + counts[i]));
-    const extent = levels.map((lv, i) => lv.reduce((s, k) => s + run(k), 0) + (i === 0 ? run('start') : 0) + (i === nLevels - 1 ? run('runin') : 0));
-    const full = Math.max(...extent);
+    const { levels, extent, full } = layout(order, nLevels);
     this.levels = levels;
 
     this.band = 0;
@@ -431,6 +452,22 @@ export class Course {
   // A steeper straight with nothing on it: the fast stretch between obstacle modules.
   mod_speed() {
     this.addSegment('speed', ...DIMS.speed);
+  }
+
+  // Speed zones: a painted strip across a plain board where the cruising pace is halved (slow) or doubled
+  // (boost). Nothing to hit: every marble crosses it, so it changes the race's tempo, not the order.
+  mod_slow() { this.zone('slow'); }
+  mod_boost() { this.zone('boost'); }
+  zone(kind) {
+    const [L, sl] = DIMS[kind], seg = this.addSegment(kind, L, sl), [a, b] = ZONE_STRIP[kind];
+    const strip = new THREE.Mesh(new THREE.PlaneGeometry(TRACK_W, b - a), new THREE.MeshStandardMaterial({ map: zoneTex(kind, TRACK_W, b - a), roughness: 0.7 }));
+    strip.rotation.x = -Math.PI / 2; strip.position.set(0, 0.006, -(a + b) / 2); strip.receiveShadow = true;
+    seg.group.add(strip);
+    this.paceZones.push({ seg, z0: -a, z1: -b, mult: ZONE_PACE[kind] });
+    // a sign arch over the start of the strip
+    const post = (x) => this.box(seg, x, 0.55, -a + 0.1, 0.1, 1.1, 0.1, { mat: this.matDark });
+    post(-TRACK_W / 2 - 0.02); post(TRACK_W / 2 + 0.02);
+    this.box(seg, 0, 1.2, -a + 0.1, 2.4, 0.5, 0.08, { mat: [this.matStick, this.matStick, this.matStick, this.matStick, zoneSign(kind), zoneSign(kind)] });
   }
 
   // Carved snake grooves: fixed serpentine lanes side by side (three on a 3-unit track, five on 4.5). Each marble picks a lane at the mouth
@@ -947,6 +984,17 @@ export class Course {
     return { kind: l.kind, x: +l.x.toFixed(2), y: +l.y.toFixed(2), z: +l.z.toFixed(2) };
   }
 
+  // Pace multiplier at a point: on a slow zone or a boost pad (on its board: not above it, and not on the
+  // level below, which runs under it in the same column), else 1.
+  paceAt(pos) {
+    const local = _v;
+    for (const z of this.paceZones) {
+      local.copy(pos).sub(z.seg.origin).applyQuaternion(z.seg.inv);
+      if (local.z <= z.z0 && local.z >= z.z1 && Math.abs(local.x) < TRACK_W / 2 + 0.1 && local.y < 0.6 && local.y > -0.6) return z.mult;
+    }
+    return 1;
+  }
+
   // Extra damping for marbles inside a felt/buffer zone.
   dampingAt(pos) {
     if (this.bowlAt(pos)) return 0.04;   // a bowl's pace is set by the spiral governor
@@ -974,6 +1022,36 @@ function signMat(text) {
   g.drawImage(woodTexture('#e9cf9f', '#c7a56e', 5).image, 0, 0, 512, 160);
   g.fillStyle = '#2a2420'; g.font = 'bold 110px "Comic Sans MS", "Chalkboard SE", system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
   g.fillText(text, 256, 88);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.MeshStandardMaterial({ map: t, roughness: 0.6 });
+}
+
+// Speed zone strip: red and white bands with SLOW, or yellow chevrons pointing downhill on dark blue.
+function zoneTex(kind, w, l) {
+  const px = 64, [c, g] = makeCanvas(Math.round(w * px), Math.round(l * px));
+  const W = c.width, H = c.height;   // canvas top = uphill end of the strip
+  if (kind === 'slow') {
+    for (let y = 0, i = 0; y < H; y += 40, i++) { g.fillStyle = i % 2 ? '#f4f1ea' : '#d8262f'; g.fillRect(0, y, W, 40); }
+    g.fillStyle = 'rgba(216,38,47,.9)'; g.fillRect(W * 0.2, H * 0.36, W * 0.6, H * 0.28);
+    g.fillStyle = '#fff'; g.font = `900 ${Math.round(H * 0.2)}px system-ui, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('SLOW ÷2', W / 2, H / 2);
+  } else {
+    g.fillStyle = '#1d2f6f'; g.fillRect(0, 0, W, H);
+    g.fillStyle = '#ffd21f';
+    for (let y = 20; y < H - 40; y += 70) for (const cx of [W * 0.22, W * 0.5, W * 0.78]) {
+      g.beginPath(); g.moveTo(cx - 60, y); g.lineTo(cx, y + 45); g.lineTo(cx + 60, y); g.lineTo(cx + 60, y + 22); g.lineTo(cx, y + 67); g.lineTo(cx - 60, y + 22); g.closePath(); g.fill();
+    }
+    g.fillStyle = '#ff7a1a'; g.fillRect(0, 0, 12, H); g.fillRect(W - 12, 0, 12, H);
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}
+
+function zoneSign(kind) {
+  const [c, g] = makeCanvas(512, 108);
+  g.fillStyle = kind === 'slow' ? '#d8262f' : '#1d2f6f'; g.fillRect(0, 0, 512, 108);
+  g.fillStyle = kind === 'slow' ? '#fff' : '#ffd21f'; g.font = '900 72px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(kind === 'slow' ? 'SLOW ÷2' : 'BOOST ×2', 256, 58);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   return new THREE.MeshStandardMaterial({ map: t, roughness: 0.6 });
 }

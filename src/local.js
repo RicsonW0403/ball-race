@@ -5,7 +5,7 @@ import { save, persist, resetSave, medianPlace, START_BALANCE, JACKPOT_BASE } fr
 import { anim, clearTweens } from './anim.js';
 import { sfx } from './sfx.js';
 import { MODULE_INFO, SHUFFLE_MODULES } from './track.js';
-import { drawCourse, RACE } from './sim/core.js';
+import { drawCourse, raceFits, RACE, TRACKS } from './sim/core.js';
 import { race, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
   renderResults as drawResults, hideResults, setNextIn, flashBalance, wireChrome } from './app.js';
 
@@ -33,10 +33,20 @@ function newRound() {
   round.bets = {};
   round.settlement = null;
   round.ready = false;
-  // the course: a random seed and module order (?course=spiral,x,snake,... fixes modules by position, for testing)
+  // the course: a random seed and a module order for the track (?track=short|medium|long, default long; or
+  // ?modules=N for the course from before tracks). ?course=spiral,x,snake,... fixes modules by position, for testing.
+  // Like the server, a route is only used once its race is known to finish inside the track's time window.
   const forced = (params.get('course') || '').split(',');
-  const order = drawCourse(Math.random, { modules: +(params.get('modules') || RACE.modules) }).map((k, i) => SHUFFLE_MODULES.includes(forced[i]) ? forced[i] : k);
-  round.prepared = race.prepare({ lineup: FIELD, seed: (Math.random() * 2 ** 32) >>> 0, order });
+  const track = params.get('modules') ? null : (TRACKS[params.get('track')] ? params.get('track') : 'long');
+  const mine = round.n;
+  round.prepared = (async () => {
+    for (let i = 0; ; i++) {
+      const order = drawCourse(Math.random, { modules: +(params.get('modules') || RACE.modules), track }).map((k, j) => SHUFFLE_MODULES.includes(forced[j]) ? forced[j] : k);
+      const ok = await race.prepare({ lineup: FIELD, seed: (Math.random() * 2 ** 32) >>> 0, order, track });
+      if (!ok || round.n !== mine) return false;
+      if (forced.some(k => SHUFFLE_MODULES.includes(k)) || i >= 7 || raceFits(race.sim.st.map(s => s.time), track)) return true;
+    }
+  })();
   round.prepared.then(ok => { if (ok) round.ready = true; });
   round.phase = 'betting';
   round.endsAt = performance.now() + BET_SECONDS * 1000;

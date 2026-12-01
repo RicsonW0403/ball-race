@@ -32,6 +32,16 @@ it('one engine per database; stopping voids and refunds the open round, then the
   await until(() => a.running && [...a.rooms.values()][0]?.round?.phase === 'betting')
   const room = [...a.rooms.values()][0]
   const open = a.openRound(room.id)!
+  // the round runs the room's track: its course has the slow zone and boost pads, and the players see the track
+  expect(room.track).toBe('short')
+  expect(open.round.rules.track).toBe('short')
+  expect(open.round.order.filter((k) => k === 'slow')).toHaveLength(1)
+  expect(a.view(room).round?.rules.track).toBe('short')
+  // its race was simulated before the round opened, and the whole race finishes inside the Short window
+  expect(open.round.recordingReady).toBe(true)
+  const times = open.round.timesByPlace!
+  expect(times.every((t) => t !== null && t >= 15_000 && t <= 30_000)).toBe(true)
+  expect(open.round.durationMs).toBeLessThanOrEqual(30_000)
   const { player } = await store.createGuest('Rae', 100_000)
   await store.placeBet({ playerId: player.id, roundId: open.round.id, roomId: room.id, ball: 'moss', amount: 5_000, maxPerRound: 500_000 })
   expect((await store.player(player.id))!.balance).toBe(95_000)

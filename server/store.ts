@@ -7,7 +7,7 @@
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto'
 import { HttpError } from './http.ts'
 import type { Sql, Tx } from './db.ts'
-import { DEFAULT_RULES, storedOverrides, storedRules, type GameRules, type RoomOverrides } from './rules.ts'
+import { DEFAULT_RULES, isTrack, storedOverrides, storedRules, trackForPosition, type GameRules, type RoomOverrides, type Track } from './rules.ts'
 
 export type LedgerReason = 'signup' | 'bet' | 'refund' | 'payout' | 'jackpot' | 'admin'
 export type Phase = 'betting' | 'closed' | 'racing' | 'settled' | 'void'
@@ -26,6 +26,7 @@ export interface Room {
   position: number
   enabled: boolean
   overrides: RoomOverrides
+  track: Track
   jackpot: number
   best_time_ms: number | null
   best_ball: string | null
@@ -83,7 +84,11 @@ export interface Actor {
 
 export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
 
-const roomOf = (r: Record<string, unknown>): Room => ({ ...(r as unknown as Room), overrides: storedOverrides(r.overrides) })
+const roomOf = (r: Record<string, unknown>): Room => ({
+  ...(r as unknown as Room),
+  overrides: storedOverrides(r.overrides),
+  track: isTrack(r.track) ? r.track : trackForPosition(Number(r.position)),
+})
 
 export type Store = ReturnType<typeof createStore>
 
@@ -392,6 +397,7 @@ export function createStore(sql: Sql) {
         const rows = Array.from({ length: count }, (_, i) => ({
           name: count === 1 && opts.name ? opts.name : `Room ${last + i + 1}`,
           position: last + i + 1,
+          track: trackForPosition(last + i + 1),
           enabled: opts.enabled ?? true,
           jackpot: opts.jackpot,
         }))
@@ -399,9 +405,15 @@ export function createStore(sql: Sql) {
       })
     },
 
-    async updateRoom(id: number, patch: { name?: string; enabled?: boolean; position?: number; overrides?: RoomOverrides }) {
+    /** A new track also clears the Best Run record (times on another track don't compare); the jackpot stays. */
+    async updateRoom(id: number, patch: { name?: string; enabled?: boolean; position?: number; overrides?: RoomOverrides; track?: Track }) {
+      const track = patch.track ?? null
       const [r] = await sql`
         update race_rooms set
+          best_time_ms = case when ${track}::text is not null and ${track}::text is distinct from track then null else best_time_ms end,
+          best_ball = case when ${track}::text is not null and ${track}::text is distinct from track then null else best_ball end,
+          best_round_id = case when ${track}::text is not null and ${track}::text is distinct from track then null else best_round_id end,
+          track = coalesce(${track}::text, track),
           name = coalesce(${patch.name ?? null}, name),
           enabled = coalesce(${patch.enabled ?? null}, enabled),
           position = coalesce(${patch.position ?? null}, position),
