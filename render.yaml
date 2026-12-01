@@ -10,7 +10,7 @@ services:
     plan: standard
     # close to the database (Neon ap-southeast-1)
     region: singapore
-    branch: main
+    # no `branch`: the service deploys the branch the Blueprint is created from
     autoDeploy: true
     healthCheckPath: /api/status
     envVars:
