@@ -43,6 +43,22 @@ check('it is still there after a reload', (await a.textContent('#slip .placed'))
 await a.click('#bet-actions .x2');
 await until(() => __game.round.bets['sol-jam'] === 20);
 check('×2 doubles it', (await state()).bal === bal0 - 2000, await state());
+// while a tap is on its way, the buttons that act on every bet wait for it
+await a.route('**/bets', async r => { await new Promise(x => setTimeout(x, 1500)); await r.continue(); });
+await a.click('#bet-method [data-m="single"]');
+await a.click('.ball[data-id="aurora"]');
+check('Cancel bet and ×2 wait for a tap still on its way', await a.$$eval('.act.cancel, .act.x2', els => els.every(e => e.disabled)), null);
+await until(() => __game.round.bets.aurora === 10);
+check('and then are back', await a.$$eval('.act.cancel, .act.x2', els => els.every(e => !e.disabled)), null);
+await a.unroute('**/bets');
+await a.click('.act.cancel');
+await until(() => !Object.keys(__game.round.bets).length);
+await a.click('#bet-method [data-m="exact"]');
+await a.click('.ball[data-id="sol"]'); await a.click('.ball[data-id="jam"]');
+await a.click('#slip .place');
+await until(() => __game.round.bets['sol-jam'] === 10);
+await a.click('#bet-actions .x2');
+await until(() => __game.round.bets['sol-jam'] === 20);
 // another tab bets: this panel's total is out of date, so ×2 is refused, and the panel catches up
 await a.evaluate(() => fetch(`/api/game/rooms/${__game.view.id}/bets`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-player-token': localStorage.getItem('marble-derby-player') }, body: JSON.stringify({ picks: ['moss'], amount: 10, round_id: __game.view.round.id }) }));
 await a.click('#bet-actions .x2');

@@ -216,3 +216,9 @@ a.icon-btn { text-decoration: none; }
   .sheet { left: auto; top: 58px; width: min(420px, 40vw); border-radius: 22px 0 0 22px; max-height: none; transform: translateX(105%); }
   .sheet.on { transform: none; }
 }
+/* a landscape phone: the whole sheet scrolls, not just the marbles */
+@media (min-aspect-ratio: 5/4) and (max-height: 640px) {
+  .sheet { overflow-y: auto; }
+  .sheet > * { flex-shrink: 0; }
+  .sheet .balls { overflow: visible; }
+}

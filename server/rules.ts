@@ -142,13 +142,13 @@ export function parseOverrides(input: unknown): RoomOverrides {
   return out as RoomOverrides
 }
 
-/** Rules read back from storage: anything missing or out of range falls back to the default. */
-export function storedRules(input: unknown): GameRules {
+/** Rules read back from storage: anything missing falls back to `missing`'s value, anything out of range to the default. */
+export function storedRules(input: unknown, missing: GameRules = DEFAULT_RULES): GameRules {
   const o = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>
   const out = {} as Record<string, unknown>
   for (const k of KEYS) {
     try {
-      out[k] = k in o ? CHECKS[k](o[k], k) : DEFAULT_RULES[k]
+      out[k] = k in o ? CHECKS[k](o[k], k) : missing[k]
     } catch {
       out[k] = DEFAULT_RULES[k]
     }

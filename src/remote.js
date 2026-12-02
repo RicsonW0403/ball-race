@@ -270,7 +270,7 @@ function onRoom(v) {
 
 function startRound(v) {
   const r = v.round;
-  rs = { id: r.id, bets: {}, lastBets: {}, busy: false, betting: false, cast: false, playing: false, raceDone: false, settlement: null, shown: false, recordingP: null };
+  rs = { id: r.id, bets: {}, lastBets: {}, busy: false, inFlight: 0, betting: false, cast: false, playing: false, raceDone: false, settlement: null, shown: false, recordingP: null };
   slip.reset();
   hideResults();
   race.hud.hidden = true; race.hud.innerHTML = '';
@@ -300,6 +300,7 @@ const stakesOf = bets => Object.fromEntries(bets.map(b => [b.ball, b.amount / 10
 async function changeBets(method, path, body) {
   const r = view?.round, mine = rs;
   if (!r || r.phase !== 'betting' || !mine) return;
+  mine.inFlight++; renderBetPanel();
   try {
     const res = await api(`/api/game/rooms/${view.id}/bets${path}`, { method, ...(body && { body: { ...body, round_id: r.id } }) });
     player.balance = res.balance;
@@ -312,6 +313,7 @@ async function changeBets(method, path, body) {
       if (room.round?.id === r.id) mine.bets = stakesOf(bets);
     }).catch(() => {})]);
   }
+  mine.inFlight--;
   renderBetPanel(); renderTopBar();
 }
 
@@ -321,10 +323,10 @@ async function placeBet(key) {
   await changeBets('POST', '', { picks: picksOf(key), amount: chip });
 }
 
-// The buttons act on every bet at once, so one at a time.
+// The buttons act on every bet at once, so one at a time, and not while a tap is still on its way.
 async function once(fn) {
   const mine = rs;
-  if (!mine || mine.busy) return;
+  if (!mine || mine.busy || mine.inFlight) return;
   mine.busy = true; renderBetPanel();
   try { await fn(); } finally { mine.busy = false; renderBetPanel(); }
 }
@@ -379,7 +381,7 @@ function renderBetPanel() {
   drawBetPanel({
     jackpot: view.jackpot / 100, best: view.best_time_ms ? { time: view.best_time_ms / 1000, id: view.best_ball } : null,
     bets: rs.bets, stats, chips: r.rules.chips, chip, balance: player.balance / 100, payouts: r.rules.payouts_pct.map(p => p / 100), canTopUp: false,
-    exactPayouts: r.rules.exact_payouts_pct.map(p => p / 100), lastBets: rs.lastBets, maxBet: r.rules.max_bet_per_round / 100, busy: rs.busy,
+    exactPayouts: r.rules.exact_payouts_pct.map(p => p / 100), lastBets: rs.lastBets, maxBet: r.rules.max_bet_per_round / 100, busy: rs.busy || rs.inFlight > 0,
     onBet: id => placeBet(id), onExact: placeExact, onChip: c => { chip = c; renderBetPanel(); }, onCancel: clearBets, onRebet: rebet, onDouble: doubleBets,
   });
   // per-marble stats for the cards, refreshed once per round

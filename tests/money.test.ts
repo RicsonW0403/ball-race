@@ -232,6 +232,24 @@ describe('×2', () => {
     }
   })
 
+  it('pressed while the round is voided never deadlocks or loses coins', async () => {
+    const players = await Promise.all(['Tia', 'Uma', 'Vic'].map(async (n) => (await store.createGuest(n, 100_000)).player.id))
+    for (let i = 0; i < 12; i++) {
+      const round = await newRound(200 + i)
+      for (const id of players) for (const ball of ORDER) await bet(id, round, ball, 100)
+      const results = await Promise.allSettled([
+        ...players.map((id) => store.doubleBets({ playerId: id, roundId: round, expected: 700, maxPerRound: LIMIT })),
+        store.voidRound(round),
+        ...players.map((id) => store.clearBets(id, round)),
+      ])
+      for (const r of results) if (r.status === 'rejected') expect([r.reason.status, r.reason.message]).toEqual([409, 'Your bets changed. Try again.'])
+      for (const id of players) {
+        await store.clearBets(id, round) // whatever a press placed after the void
+        expect(await balance(id)).toBe(100_000)
+      }
+    }
+  })
+
   it('beyond the balance or the limit, or with no bets, changes nothing', async () => {
     const { player } = await store.createGuest('Pam', 5_000)
     const round = await newRound(32)

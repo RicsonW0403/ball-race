@@ -103,6 +103,19 @@ await page.click('#bet-method [data-m="single"]');
 await tap('moss');
 same('Single still bets with one tap', await page.evaluate(() => __game.bets), { moss: 10 });
 
+// on a landscape phone too, every control can be reached (the sheet may scroll)
+for (const [width, height] of [[844, 390], [667, 375], [390, 667]]) for (const m of ['exact', 'single']) {
+  await page.setViewportSize({ width, height });
+  await page.click(`#bet-method [data-m="${m}"]`);
+  const lost = await page.evaluate(() => [...document.querySelectorAll('#bet-method button, #slip .place, #balls .ball, .chip, .act')].filter(e => {
+    e.scrollIntoView({ block: 'nearest' });
+    const r = e.getBoundingClientRect(), t = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    return r.top < 0 || r.bottom > innerHeight + 1 || r.right > innerWidth + 1 || !(t === e || e.contains(t));
+  }).map(e => e.textContent.trim().slice(0, 12)));
+  check(`${width}x${height} ${m}: every control is reachable`, !lost.length, lost);
+}
+await page.setViewportSize({ width: 390, height: 800 });
+
 // median place helper
 const med = await page.evaluate(async () => { const m = await import('/src/save.js'); return [m.medianPlace([1, 0, 1]), m.medianPlace([0, 2, 1]), m.medianPlace([3, 0, 0, 0, 0, 0, 2])]; });
 check('median place', JSON.stringify(med) === JSON.stringify([2, 2, 1]), med);

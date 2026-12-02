@@ -188,6 +188,16 @@ describe('rules', () => {
     expect(r2.json.rules.exact_payouts_pct).toEqual([2000, 10100, 36300, 99900, 200000, 300000])
   })
 
+  it('restoring a version from before the correct result payouts keeps the current ones', async () => {
+    const mine = [1500, 10100, 36300, 99900, 200000, 300000]
+    const { exact_payouts_pct: _x, ...older } = { ...DEFAULT_RULES, bet_seconds: 33 }
+    const [{ id }] = await sql`insert into race_config_revisions (rules, note) values (${sql.json(older as never)}, 'old') returning id`
+    const saved = await owner.put('/api/admin/rules', { rules: { ...DEFAULT_RULES, exact_payouts_pct: mine }, version: id })
+    expect(saved.status).toBe(200)
+    const r = await owner.post(`/api/admin/rules/history/${id}/restore`, { version: saved.json.version })
+    expect(r.json.rules).toMatchObject({ bet_seconds: 33, exact_payouts_pct: mine })
+  })
+
   it('refuses bad correct result payouts', async () => {
     const { json } = await owner.get('/api/admin/rules')
     for (const bad of [[1, 2, 3, 4, 5], [1, 2, 3, 4, 5, 6, 7], [-1, 2, 3, 4, 5, 6], [1, 2, 3, 4, 5, 500_001]]) {

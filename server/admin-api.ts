@@ -235,9 +235,9 @@ export function createAdminApi(opts: AdminApiOptions) {
       run: async ({ req, params, admin }) => {
         const b = await readJson(req, 2_000)
         if (typeof b.version !== 'number') throw new HttpError(400, 'version is required')
-        const rev = await store.revision(numId(params.id))
-        if (!rev) throw new HttpError(404, 'No such version')
         const before = (await store.rules()).rules
+        const rev = await store.revision(numId(params.id), before)
+        if (!rev) throw new HttpError(404, 'No such version')
         const saved = await store.saveRules(rev.rules, b.version, `Restored version ${rev.id}`, actor(admin))
         await store.log(actor(admin), 'rules.restore', `version ${rev.id}`, diff(before, rev.rules))
         refresh()

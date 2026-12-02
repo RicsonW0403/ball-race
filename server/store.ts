@@ -118,6 +118,9 @@ export function createStore(sql: Sql) {
   }
   /** Make a player's other money operations wait until this transaction ends. */
   const lockPlayer = (tx: Tx, playerId: string) => tx`select 1 from race_players where id = ${playerId} for update`
+  /** The same for everyone with an open bet in a round. */
+  const lockBettors = (tx: Tx, roundId: number) => tx`
+    select 1 from race_players where id in (select player_id from race_bets where round_id = ${roundId} and status = 'open') order by id for update`
   const openBetsOf = (tx: Tx, roundId: number, playerId: string) =>
     tx<Bet[]>`select * from race_bets where round_id = ${roundId} and player_id = ${playerId} and status = 'open' order by id`
   const lastBetsOf = (tx: Tx, playerId: string, roomId: number, beforeRoundId: number) =>
@@ -298,7 +301,7 @@ export function createStore(sql: Sql) {
     /** Return a player's open stakes in a round (the Cancel bet button). The ledger keeps the refund. */
     async clearBets(playerId: string, roundId: number) {
       return sql.begin(async (tx) => {
-        await lockPlayer(tx, playerId) // before the bets, like every other bet operation, so two of them can't deadlock
+        await lockPlayer(tx, playerId) // players before bets, here and everywhere else, so two operations can't deadlock
         const bets = await tx<Bet[]>`
           delete from race_bets where round_id = ${roundId} and player_id = ${playerId} and status = 'open' returning *`
         let balance: number | null = null
@@ -362,6 +365,7 @@ export function createStore(sql: Sql) {
           update race_rounds set phase = 'settled', settled_at = now()
           where id = ${input.roundId} and phase = 'racing' returning id`
         if (!claimed.length) return null
+        await lockBettors(tx, input.roundId)
         const payouts = { payouts_pct: input.payoutsPct, exact_payouts_pct: input.exactPayoutsPct }
         const bets = await tx<Bet[]>`select * from race_bets where round_id = ${input.roundId} and status = 'open' order by id for update`
         let returned = 0
@@ -397,6 +401,7 @@ export function createStore(sql: Sql) {
         const claimed = await tx`
           update race_rounds set phase = 'void' where id = ${roundId} and phase in ('betting', 'closed', 'racing') returning id`
         if (!claimed.length) return 0
+        await lockBettors(tx, roundId)
         const bets = await tx<Bet[]>`
           update race_bets set status = 'refunded' where round_id = ${roundId} and status = 'open' returning *`
         for (const b of bets) await moveMoney(tx, b.player_id, b.amount, 'refund', { roundId, note: 'round voided' })
@@ -508,9 +513,10 @@ export function createStore(sql: Sql) {
       return rows.map((r) => ({ ...r, rules: storedRules(r.rules) })) // a version from before a rule shows that rule's default
     },
 
-    async revision(id: number) {
+    /** A saved version; a rule it's from before keeps `current`'s value. */
+    async revision(id: number, current: GameRules) {
       const [r] = await sql<{ id: number; rules: unknown }[]>`select id, rules from race_config_revisions where id = ${id}`
-      return r ? { id: r.id, rules: storedRules(r.rules) } : null
+      return r ? { id: r.id, rules: storedRules(r.rules, current) } : null
     },
 
     // ---------- admin activity ----------
