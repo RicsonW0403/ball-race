@@ -7,6 +7,7 @@
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto'
 import { HttpError } from './http.ts'
 import type { Sql, Tx } from './db.ts'
+import { payoutPct, placeOf } from './bets.ts'
 import { DEFAULT_RULES, isTrack, storedOverrides, storedRules, trackForPosition, type GameRules, type RoomOverrides, type Track } from './rules.ts'
 
 export type LedgerReason = 'signup' | 'bet' | 'refund' | 'payout' | 'jackpot' | 'admin'
@@ -111,6 +112,21 @@ export function createStore(sql: Sql) {
       values (${playerId}, ${delta}, ${row.balance}, ${reason}, ${refs.roundId ?? null}, ${refs.adminId ?? null}, ${refs.note ?? null})`
     return row.balance
   }
+
+  const checkLimit = (staked: number, max: number) => {
+    if (staked > max) throw new HttpError(400, `Bet limit is ${(max / 100).toLocaleString('en')} coins per round`)
+  }
+  /** Make a player's other money operations wait until this transaction ends. */
+  const lockPlayer = (tx: Tx, playerId: string) => tx`select 1 from race_players where id = ${playerId} for update`
+  const openBetsOf = (tx: Tx, roundId: number, playerId: string) =>
+    tx<Bet[]>`select * from race_bets where round_id = ${roundId} and player_id = ${playerId} and status = 'open' order by id`
+  const lastBetsOf = (tx: Tx, playerId: string, roomId: number, beforeRoundId: number) =>
+    tx<{ ball: string; amount: number }[]>`
+      select ball, amount from race_bets
+      where player_id = ${playerId} and status in ('won', 'lost') and round_id = (
+        select max(round_id) from race_bets
+        where player_id = ${playerId} and room_id = ${roomId} and round_id < ${beforeRoundId} and status in ('won', 'lost'))
+      order by id`
 
   return {
     sql,
@@ -234,21 +250,55 @@ export function createStore(sql: Sql) {
         const [{ staked }] = await tx<{ staked: number }[]>`
           select coalesce(sum(amount), 0)::bigint as staked from race_bets
           where round_id = ${input.roundId} and player_id = ${input.playerId} and status = 'open'`
-        if (staked + input.amount > input.maxPerRound) {
-          throw new HttpError(400, `Bet limit is ${(input.maxPerRound / 100).toLocaleString('en')} coins per round`)
-        }
+        checkLimit(staked + input.amount, input.maxPerRound)
         await tx`
           insert into race_bets (round_id, room_id, player_id, ball, amount)
           values (${input.roundId}, ${input.roomId}, ${input.playerId}, ${input.ball}, ${input.amount})
           on conflict (round_id, player_id, ball) do update set amount = race_bets.amount + excluded.amount`
-        const bets = await tx<Bet[]>`select * from race_bets where round_id = ${input.roundId} and player_id = ${input.playerId} and status = 'open' order by id`
-        return { balance, bets }
+        return { balance, bets: await openBetsOf(tx, input.roundId, input.playerId) }
       })
     },
 
-    /** Return a player's open stakes in a round (the Clear button). The ledger keeps the refund. */
+    /**
+     * Double every open stake in a round (the ×2 button), all or nothing. `expected` is the total the player
+     * saw, so a second press or a retry that arrives after the first one is refused instead of doubling again.
+     */
+    async doubleBets(input: { playerId: string; roundId: number; expected: number; maxPerRound: number }) {
+      return sql.begin(async (tx) => {
+        await lockPlayer(tx, input.playerId)
+        const open = await openBetsOf(tx, input.roundId, input.playerId)
+        const staked = open.reduce((s, b) => s + b.amount, 0)
+        if (staked !== input.expected) throw new HttpError(409, 'Your bets changed. Try again.')
+        if (!staked) throw new HttpError(400, 'No bets to double')
+        checkLimit(staked * 2, input.maxPerRound)
+        const balance = await moveMoney(tx, input.playerId, -staked, 'bet', { roundId: input.roundId })
+        await tx`update race_bets set amount = amount * 2 where round_id = ${input.roundId} and player_id = ${input.playerId} and status = 'open'`
+        return { balance, bets: await openBetsOf(tx, input.roundId, input.playerId) }
+      })
+    },
+
+    /** Place the bets of the player's last settled round in the room again (the Rebet button), all or nothing. */
+    async repeatBets(input: { playerId: string; roundId: number; roomId: number; maxPerRound: number }) {
+      return sql.begin(async (tx) => {
+        await lockPlayer(tx, input.playerId)
+        if ((await openBetsOf(tx, input.roundId, input.playerId)).length) throw new HttpError(400, 'You already have bets in this round')
+        const last = await lastBetsOf(tx, input.playerId, input.roomId, input.roundId)
+        if (!last.length) throw new HttpError(400, 'No earlier bets in this room')
+        const staked = last.reduce((s, b) => s + b.amount, 0)
+        checkLimit(staked, input.maxPerRound)
+        const balance = await moveMoney(tx, input.playerId, -staked, 'bet', { roundId: input.roundId })
+        await tx`insert into race_bets ${tx(last.map((b) => ({ round_id: input.roundId, room_id: input.roomId, player_id: input.playerId, ball: b.ball, amount: b.amount })))}`
+        return { balance, bets: await openBetsOf(tx, input.roundId, input.playerId) }
+      })
+    },
+
+    /** What Rebet would place: the player's bets in their last settled round of the room, before this one. */
+    lastBets: (playerId: string, roomId: number, beforeRoundId: number) => lastBetsOf(sql, playerId, roomId, beforeRoundId),
+
+    /** Return a player's open stakes in a round (the Cancel bet button). The ledger keeps the refund. */
     async clearBets(playerId: string, roundId: number) {
       return sql.begin(async (tx) => {
+        await lockPlayer(tx, playerId) // before the bets, like every other bet operation, so two of them can't deadlock
         const bets = await tx<Bet[]>`
           delete from race_bets where round_id = ${roundId} and player_id = ${playerId} and status = 'open' returning *`
         let balance: number | null = null
@@ -291,14 +341,16 @@ export function createStore(sql: Sql) {
     },
 
     /**
-     * Settle a round exactly once, in one transaction: pay every open bet by its marble's place,
-     * pay the jackpot share (one per player who backed the winner), and update the room's
+     * Settle a round exactly once, in one transaction: pay every open bet (a Single bet by its marble's place, a
+     * Correct result bet if its sequence came in), pay the jackpot share (one per player with a Single bet on
+     * the winner), and update the room's
      * jackpot and Best Run record. Returns null when it was already settled or voided.
      */
     async settleRound(input: {
       roundId: number
       order: string[]
       payoutsPct: number[]
+      exactPayoutsPct: number[]
       jackpotShare: number
       jackpotWinner: string | null
       staked: number
@@ -310,20 +362,19 @@ export function createStore(sql: Sql) {
           update race_rounds set phase = 'settled', settled_at = now()
           where id = ${input.roundId} and phase = 'racing' returning id`
         if (!claimed.length) return null
-        const place = Object.fromEntries(input.order.map((id, i) => [id, i + 1]))
+        const payouts = { payouts_pct: input.payoutsPct, exact_payouts_pct: input.exactPayoutsPct }
         const bets = await tx<Bet[]>`select * from race_bets where round_id = ${input.roundId} and status = 'open' order by id for update`
         let returned = 0
         let jackpotPaid = 0
         const paidPlayers = new Set<string>()
         for (const b of bets) {
-          const p = place[b.ball]
-          const payout = Math.floor((b.amount * (input.payoutsPct[p - 1] ?? 0)) / 100)
+          const payout = Math.floor((b.amount * payoutPct(b.ball, input.order, payouts)) / 100)
           if (input.jackpotShare && b.ball === input.jackpotWinner && !paidPlayers.has(b.player_id)) {
             paidPlayers.add(b.player_id)
             await moveMoney(tx, b.player_id, input.jackpotShare, 'jackpot', { roundId: input.roundId })
             jackpotPaid += input.jackpotShare
           }
-          await tx`update race_bets set place = ${p ?? null}, payout = ${payout}, status = ${payout > 0 ? 'won' : 'lost'} where id = ${b.id}`
+          await tx`update race_bets set place = ${placeOf(b.ball, input.order)}, payout = ${payout}, status = ${payout > 0 ? 'won' : 'lost'} where id = ${b.id}`
           if (payout > 0) await moveMoney(tx, b.player_id, payout, 'payout', { roundId: input.roundId })
           returned += payout
         }

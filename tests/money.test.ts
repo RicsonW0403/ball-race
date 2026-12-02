@@ -30,6 +30,21 @@ async function newRound(number: number) {
   })
 }
 
+const EXACT = [2000, 10100, 36300, 99900, 200000, 400000]
+const LIMIT = 500_000
+const bet = (playerId: string, roundId: number, ball: string, amount: number, room = roomId) =>
+  store.placeBet({ playerId, roundId, roomId: room, ball, amount, maxPerRound: LIMIT })
+const stakes = async (roundId: number, playerId: string) => Object.fromEntries((await store.betsOf(roundId, playerId)).map((b) => [b.ball, b.amount]))
+/** Play a round to the end with ORDER as the result. */
+async function settle(round: number, number: number, extra: object = {}) {
+  await store.markPhase(round, ['betting'], 'closed')
+  await store.markPhase(round, ['closed'], 'racing')
+  return store.settleRound({
+    roundId: round, order: ORDER, payoutsPct: [300, 150, 110], exactPayoutsPct: EXACT, jackpotShare: 0, jackpotWinner: null, staked: 0, jackpotAdded: 0,
+    room: { id: roomId, jackpot: 20_000, rounds_played: number, best_time_ms: null, best_ball: null, best_round_id: null }, ...extra,
+  })
+}
+
 const balance = async (id: string) => (await store.player(id))!.balance
 const ledgerRows = async (id: string) => (await sql`select count(*) as n from race_ledger where player_id = ${id}`)[0].n as number
 
@@ -107,7 +122,7 @@ describe('settlement', () => {
     await store.markPhase(round, ['betting'], 'closed')
     await store.markPhase(round, ['closed'], 'racing')
     const input = {
-      roundId: round, order: ORDER, payoutsPct: [300, 150, 110], jackpotShare: 500, jackpotWinner: 'ember', staked: 9000, jackpotAdded: 360,
+      roundId: round, order: ORDER, payoutsPct: [300, 150, 110], exactPayoutsPct: EXACT, jackpotShare: 500, jackpotWinner: 'ember', staked: 9000, jackpotAdded: 360,
       room: { id: roomId, jackpot: 20_000, rounds_played: 6, best_time_ms: 40_000, best_ball: 'ember', best_round_id: round },
     }
     const totals = await store.settleRound(input)
@@ -135,5 +150,146 @@ describe('settlement', () => {
     expect((await store.unfinishedRounds()).map((r) => r.id)).toContain(round)
     await store.voidRound(round)
     expect((await store.unfinishedRounds()).map((r) => r.id)).not.toContain(round)
+  })
+})
+
+describe('correct result bets', () => {
+  it('the same sequence adds up; a different order is a different bet', async () => {
+    const { player } = await store.createGuest('Jo', 100_000)
+    const round = await newRound(20)
+    await bet(player.id, round, 'moss-sol', 1000)
+    await bet(player.id, round, 'moss-sol', 1000)
+    await bet(player.id, round, 'sol-moss', 1000)
+    expect(await stakes(round, player.id)).toEqual({ 'moss-sol': 2000, 'sol-moss': 1000 })
+  })
+
+  it('pay for the exact sequence, and only single bets share the jackpot', async () => {
+    const a = (await store.createGuest('Kit', 100_000)).player
+    const b = (await store.createGuest('Lou', 100_000)).player
+    const round = await newRound(21)
+    for (const ball of ['ember', 'ember-riptide', 'riptide-ember', 'ember-riptide-moss-sol-jam-obsidian-aurora']) await bet(a.id, round, ball, 1000)
+    await bet(b.id, round, 'ember-riptide', 1000)
+    const totals = await settle(round, 21, { jackpotShare: 500, jackpotWinner: 'ember' })
+    expect(totals).toMatchObject({ returned: 3000 + 20_000 + 0 + 4_000_000 + 20_000, jackpotPaid: 500, bets: 5 })
+    expect(await balance(a.id)).toBe(100_000 - 4000 + 3000 + 20_000 + 4_000_000 + 500)
+    expect(await balance(b.id)).toBe(100_000 - 1000 + 20_000)
+    const rows = Object.fromEntries((await store.betsOf(round, a.id)).map((r) => [r.ball, r]))
+    expect(rows['ember']).toMatchObject({ place: 1, status: 'won', payout: 3000 })
+    expect(rows['ember-riptide']).toMatchObject({ place: null, status: 'won', payout: 20_000 })
+    expect(rows['riptide-ember']).toMatchObject({ place: null, status: 'lost', payout: 0 })
+  })
+
+  it('Cancel bet and a voided round refund them', async () => {
+    const { player } = await store.createGuest('Mia', 100_000)
+    const one = await newRound(22)
+    await bet(player.id, one, 'moss-sol-jam', 5000)
+    expect((await store.clearBets(player.id, one)).balance).toBe(100_000)
+    const two = await newRound(23)
+    await bet(player.id, two, 'moss-sol-jam', 5000)
+    expect(await store.voidRound(two)).toBe(1)
+    expect(await balance(player.id)).toBe(100_000)
+  })
+})
+
+describe('×2', () => {
+  it('doubles every stake, once per press', async () => {
+    const { player } = await store.createGuest('Nat', 100_000)
+    const round = await newRound(30)
+    await bet(player.id, round, 'moss', 1000)
+    await bet(player.id, round, 'sol-jam', 2000)
+    const r = await store.doubleBets({ playerId: player.id, roundId: round, expected: 3000, maxPerRound: LIMIT })
+    expect(r.balance).toBe(94_000)
+    expect(r.bets.map((b) => [b.ball, b.amount])).toEqual([['moss', 2000], ['sol-jam', 4000]])
+    await expect(store.doubleBets({ playerId: player.id, roundId: round, expected: 3000, maxPerRound: LIMIT })).rejects.toMatchObject({ status: 409 })
+    expect(await stakes(round, player.id)).toEqual({ moss: 2000, 'sol-jam': 4000 })
+    expect(await balance(player.id)).toBe(94_000)
+  })
+
+  it('pressed twice at the same moment doubles once', async () => {
+    const { player } = await store.createGuest('Ola', 100_000)
+    const round = await newRound(31)
+    await bet(player.id, round, 'moss', 1000)
+    const press = () => store.doubleBets({ playerId: player.id, roundId: round, expected: 1000, maxPerRound: LIMIT })
+    const results = await Promise.allSettled([press(), press(), press()])
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
+    expect(await stakes(round, player.id)).toEqual({ moss: 2000 })
+    expect(await balance(player.id)).toBe(98_000)
+  })
+
+  it('pressed together with Cancel bet never deadlocks or loses coins', async () => {
+    const { player } = await store.createGuest('Sue', 100_000)
+    for (let i = 0; i < 15; i++) {
+      const round = await newRound(100 + i)
+      for (const ball of ORDER) await bet(player.id, round, ball, 100)
+      const results = await Promise.allSettled([
+        store.clearBets(player.id, round),
+        store.doubleBets({ playerId: player.id, roundId: round, expected: 700, maxPerRound: LIMIT }),
+        store.clearBets(player.id, round),
+      ])
+      for (const r of results) if (r.status === 'rejected') expect(r.reason.status).toBe(409)
+      await store.clearBets(player.id, round)
+      expect(await balance(player.id)).toBe(100_000)
+    }
+  })
+
+  it('beyond the balance or the limit, or with no bets, changes nothing', async () => {
+    const { player } = await store.createGuest('Pam', 5_000)
+    const round = await newRound(32)
+    await expect(store.doubleBets({ playerId: player.id, roundId: round, expected: 0, maxPerRound: LIMIT })).rejects.toThrow('No bets to double')
+    await bet(player.id, round, 'moss', 1000)
+    await bet(player.id, round, 'sol', 2000)
+    const before = await ledgerRows(player.id)
+    await expect(store.doubleBets({ playerId: player.id, roundId: round, expected: 3000, maxPerRound: LIMIT })).rejects.toThrow('Insufficient balance')
+    await expect(store.doubleBets({ playerId: player.id, roundId: round, expected: 3000, maxPerRound: 5_999 })).rejects.toThrow(/Bet limit/)
+    expect(await stakes(round, player.id)).toEqual({ moss: 1000, sol: 2000 })
+    expect(await balance(player.id)).toBe(2_000)
+    expect(await ledgerRows(player.id)).toBe(before)
+  })
+})
+
+describe('Rebet', () => {
+  const again = (playerId: string, roundId: number, maxPerRound = LIMIT, room = roomId) => store.repeatBets({ playerId, roundId, roomId: room, maxPerRound })
+
+  it("places the last settled round's bets in that room again", async () => {
+    const { player } = await store.createGuest('Quin', 100_000)
+    const [other] = await store.addRooms(1, { jackpot: 0 })
+    const first = await newRound(40)
+    await bet(player.id, first, 'moss', 1000)
+    await settle(first, 40)
+    const last = await newRound(41)
+    await bet(player.id, last, 'aurora', 2000)
+    await bet(player.id, last, 'sol-jam', 3000)
+    await settle(last, 41)
+    const voided = await newRound(42)
+    await bet(player.id, voided, 'ember', 4000)
+    await store.voidRound(voided)
+    const now = await newRound(43)
+    expect((await store.lastBets(player.id, roomId, now)).map((b) => [b.ball, b.amount])).toEqual([['aurora', 2000], ['sol-jam', 3000]])
+    expect(await store.lastBets(player.id, other.id, now)).toEqual([])
+    await expect(again(player.id, now, LIMIT, other.id)).rejects.toThrow('No earlier bets in this room')
+    const before = await balance(player.id)
+    const r = await again(player.id, now)
+    expect(r.balance).toBe(before - 5000)
+    expect(r.bets.map((b) => [b.ball, b.amount])).toEqual([['aurora', 2000], ['sol-jam', 3000]])
+    await expect(again(player.id, now)).rejects.toThrow('You already have bets in this round')
+    expect(await balance(player.id)).toBe(before - 5000)
+  })
+
+  it('pressed twice at the same moment places once; unaffordable or over the limit places nothing', async () => {
+    const { player } = await store.createGuest('Ray', 10_000)
+    const last = await newRound(44)
+    await bet(player.id, last, 'aurora', 4000)
+    await bet(player.id, last, 'obsidian', 2000)
+    await settle(last, 44)
+    const now = await newRound(45)
+    await expect(again(player.id, now)).rejects.toThrow('Insufficient balance')
+    await expect(again(player.id, now, 5_999)).rejects.toThrow(/Bet limit/)
+    expect(await stakes(now, player.id)).toEqual({})
+    expect(await balance(player.id)).toBe(4_000)
+    await sql`update race_players set balance = 12000 where id = ${player.id}`
+    const results = await Promise.allSettled([again(player.id, now), again(player.id, now)])
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
+    expect(await stakes(now, player.id)).toEqual({ aurora: 4000, obsidian: 2000 })
+    expect(await balance(player.id)).toBe(6_000)
   })
 })

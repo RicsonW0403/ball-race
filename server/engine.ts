@@ -413,7 +413,7 @@ export class RoomEngine {
     const winner = round.result[0]
     const t = round.timesByPlace?.[0] ?? null
 
-    // Best Run: a new fastest winning time in this room pays the jackpot, shared by everyone who backed the winner.
+    // Best Run: a new fastest winning time in this room pays the jackpot, shared by everyone with a Single bet on the winner.
     // (Only on the room's track: a round that started before an admin changed it doesn't count.)
     let jp: Record<string, unknown> | null = null
     let jackpotShare = 0
@@ -433,7 +433,7 @@ export class RoomEngine {
     }
 
     const totals = await this.store.settleRound({
-      roundId: round.id, order: round.result, payoutsPct: rules.payouts_pct, jackpotShare, jackpotWinner: winner,
+      roundId: round.id, order: round.result, payoutsPct: rules.payouts_pct, exactPayoutsPct: rules.exact_payouts_pct, jackpotShare, jackpotWinner: winner,
       staked, jackpotAdded: added,
       room: { id: room.id, jackpot, rounds_played: round.number, ...best },
     })
@@ -472,7 +472,7 @@ export class RoomEngine {
         id: String(r.id), number: r.number, phase: r.phase, seed: r.seed, order: r.order,
         rules: {
           bet_seconds: r.rules.bet_seconds, countdown_seconds: r.rules.countdown_seconds, result_seconds: r.rules.result_seconds,
-          payouts_pct: r.rules.payouts_pct, chips: r.rules.chips, max_bet_per_round: r.rules.max_bet_per_round, field: r.rules.field,
+          payouts_pct: r.rules.payouts_pct, exact_payouts_pct: r.rules.exact_payouts_pct, chips: r.rules.chips, max_bet_per_round: r.rules.max_bet_per_round, field: r.rules.field,
           jackpot_rate_bp: r.rules.jackpot_rate_bp, track: r.rules.track ?? null,
         },
         opens_at: r.opensAt, closes_at: r.closesAt, race_starts_at: r.raceStartsAt, ends_at: r.endsAt,
