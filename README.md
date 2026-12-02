@@ -153,7 +153,7 @@ The Blueprint lists these keys with `sync: false`, so Render asks for their valu
 
 Rollout of the Medusa admin (in this order):
 
-1. Deploy the Medusa admin (the `ballrace-medusa-server` repo; its README has the Render settings).
+1. Deploy the Medusa admin (the `games-admin` repo; its README has the Render settings).
 2. Set the same key on both services: the game's `ADMIN_SERVICE_KEY` = Medusa's `GAME_ADMIN_KEY`. On the game also set `ADMIN_PORTAL_URL=<medusa url>/app`, and Medusa's `GAME_API_URL` to the game's address.
 3. Create the Medusa users for the team emails, so no team email is left unclaimed on the Medusa side: in the Medusa service's shell, `npx medusa user -e <email> -p <password>` for each (the owners first), and hand each person their password privately. The dashboard's Invite only works once the game runs this branch (only game owners can invite, and Medusa asks the game who is an owner), so before the merge the CLI is the way; after it, owners invite from the dashboard and each invite can only be accepted with its own email.
 4. Merge to `main`. The game auto-deploys `main`, and that deploy removes the old `/admin` portal (it redirects to `ADMIN_PORTAL_URL`).
