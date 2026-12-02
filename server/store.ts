@@ -508,6 +508,32 @@ export function createStore(sql: Sql) {
       })
     },
 
+    /**
+     * Clear every Best Run record set by a round that ran another course than its room runs now; the jackpots stay.
+     * A record whose round isn't known is left alone. Returns the rooms cleared.
+     */
+    async clearOtherCourseRecords(): Promise<Room[]> {
+      return sql.begin(async (tx) => {
+        await tx`set local lock_timeout = '5s'` // fails rather than wait on a save that never ends
+        const rooms = (await tx`select * from race_rooms order by id for update`).map(roomOf)
+        // read after the locks, so it's the round of the record as it is now
+        const rounds = await tx<{ id: number; course: unknown }[]>`
+          select id, course from race_rounds where id in (select best_round_id from race_rooms)`
+        const ran = new Map(rounds.map((r) => [r.id, r.course]))
+        const cleared = rooms.filter((r) => {
+          if (r.best_round_id === null || !ran.has(r.best_round_id)) return false
+          const course = ran.get(r.best_round_id)
+          return !isPieceList(course) || !sameCourse(course, r.course)
+        })
+        if (cleared.length) {
+          await tx`
+            update race_rooms set best_time_ms = null, best_ball = null, best_round_id = null, updated_at = now()
+            where id in ${tx(cleared.map((r) => r.id))}`
+        }
+        return cleared
+      })
+    },
+
     async resetBestRun(id: number, jackpot: number) {
       const [r] = await sql`
         update race_rooms set jackpot = ${jackpot}, best_time_ms = null, best_ball = null, best_round_id = null, updated_at = now()

@@ -4,10 +4,10 @@
 
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { join } from 'node:path'
-import { DEFAULT_COURSES } from '../server/courses.ts'
+import { DEFAULT_COURSES, defaultCourse } from '../server/courses.ts'
 import { connect, migrate, type Sql } from '../server/db.ts'
 import { RoomEngine, startEngine } from '../server/engine.ts'
-import { createStore, type Store } from '../server/store.ts'
+import { createStore, type Room, type Store } from '../server/store.ts'
 import { freshDatabase, root } from './helpers.ts'
 
 let sql: Sql
@@ -135,3 +135,78 @@ it('a room runs its course; a new one starts with the next round, and a finish o
     await engine.stop()
   }
 }, 180_000)
+
+/** Give a room a record and a jackpot; with a course, the record was set by a round that ran it. Returns the record. */
+async function setRecord(room: Room, course: string[] | null, roundId: number | null = null) {
+  if (course) {
+    roundId = await store.createRound({
+      room_id: room.id, number: 1, seed: 1, course, result: [], salt: 's', result_hash: 'h', rules: {}, opens_at: new Date(), closes_at: new Date(),
+    })
+    await store.markPhase(roundId, ['betting'], 'settled')
+  }
+  const record = { best_time_ms: 15_500, best_ball: 'moss', best_round_id: roundId, jackpot: 55_000 }
+  await sql`update race_rooms set ${sql(record)} where id = ${room.id}`
+  return record
+}
+
+it('a record set on another course is cleared when the engine starts: the old server was still playing after the migration', async () => {
+  await sql`update race_rooms set enabled = false` // no rounds: only the start matters
+  const [other, own, noRound, goneRound, fallback, gone, unfilled] = await store.addRooms(7, { jackpot: 20_000, enabled: false })
+  const NO_RECORD = { best_time_ms: null, best_ball: null, best_round_id: null, jackpot: 55_000 }
+  const logs: string[] = []
+  // the old server holds the engine lock while the new one has migrated and waits
+  const old = await sql.reserve()
+  await old`select pg_advisory_lock(hashtext('race_engine'))`
+  await migrate(sql)
+  const engine = new RoomEngine({ store, simDir, initialRooms: 0, workers: 1, log: (m) => logs.push(m) })
+  const started = engine.start()
+  try {
+    await until(() => engine.state === 'waiting')
+    // rounds the old server settles now save "first" records
+    await setRecord(other, DEFAULT_COURSES[other.track].find((c) => c.join() !== other.course.join())!)
+    const kept = [
+      [own, await setRecord(own, own.course)],
+      [noRound, await setRecord(noRound, null)],
+      [goneRound, await setRecord(goneRound, null, 999_999_999)],
+      // a stored course that no longer fits: the room runs its default, so that's what a record is judged by
+      [fallback, await setRecord(fallback, defaultCourse(fallback.track, fallback.position))],
+    ] as const
+    await setRecord(gone, ['gone', 'slow'])
+    await sql`update race_rooms set course = '["gone", "slow"]' where id in ${sql([fallback.id, gone.id])}`
+    // a room the old server added has no course until the next migration
+    await setRecord(unfilled, ['slow', 'snake', 'boost'])
+    await sql`update race_rooms set course = null where id = ${unfilled.id}`
+    expect(await store.room(other.id)).toMatchObject({ best_time_ms: 15_500 })
+
+    await old`select pg_advisory_unlock(hashtext('race_engine'))`
+    await started
+    expect(engine.running).toBe(true)
+    for (const room of [other, gone, unfilled]) {
+      expect(await store.room(room.id), room.name).toMatchObject(NO_RECORD)
+      expect(engine.rooms.get(room.id)!.bestTimeMs).toBeNull()
+    }
+    for (const [room, record] of kept) {
+      expect(await store.room(room.id), room.name).toMatchObject(record)
+      expect(engine.rooms.get(room.id)!.bestTimeMs).toBe(15_500)
+    }
+    expect(logs.filter((m) => m.includes('set on another course'))).toEqual([expect.stringContaining(`${other.name}, ${gone.name}, ${unfilled.name}`)])
+  } finally {
+    await old`select pg_advisory_unlock_all()`
+    old.release()
+    await engine.stop()
+  }
+}, 30_000)
+
+it('the engine starts even when those records can not be checked', async () => {
+  await sql`update race_rooms set enabled = false`
+  const logs: string[] = []
+  const failing = { ...store, clearOtherCourseRecords: () => Promise.reject(new Error('no such luck')) }
+  const engine = await startEngine({ store: failing, simDir, initialRooms: 0, workers: 1, log: (m) => logs.push(m) })
+  try {
+    await until(() => engine.running)
+    expect(engine.rooms.size).toBeGreaterThan(0)
+    expect(logs.some((m) => m.includes('no such luck'))).toBe(true)
+  } finally {
+    await engine.stop()
+  }
+}, 30_000)

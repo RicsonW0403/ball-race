@@ -380,6 +380,36 @@ describe('room courses', () => {
     expect(await stored(room.id)).toEqual(fallback)
   })
 
+  it('clearing records set on another course waits for a save in progress, but not for long', async () => {
+    const room = await recordRoom('short')
+    const course = other('short', room.course)
+    const id = await store.createRound({
+      room_id: room.id, number: 1, seed: 1, course, result: [], salt: 's', result_hash: 'h', rules: {}, opens_at: new Date(), closes_at: new Date(),
+    })
+    await sql`update race_rooms set best_round_id = ${id} where id = ${room.id}`
+    /** Clear while another connection has changed the room's course and not committed yet. */
+    const clearDuring = async (ms: number, to: string[]) => {
+      const admin = connect(url, { max: 1 })
+      let clearing!: Promise<unknown>
+      await admin.begin(async (tx) => {
+        await tx`update race_rooms set course = ${tx.json(to)} where id = ${room.id}`
+        clearing = store.clearOtherCourseRecords().then((rooms) => rooms.map((r) => r.id), (e: Error) => e.message)
+        await Promise.race([clearing, new Promise((r) => setTimeout(r, ms))])
+      })
+      await admin.end()
+      return clearing
+    }
+    // the save made the record's course the room's: it stays
+    expect(await clearDuring(500, course)).not.toContain(room.id)
+    expect(await store.room(room.id)).toMatchObject({ course, ...RECORD, best_round_id: id })
+    // a lock that isn't let go can't hold up the engine's start
+    expect(await clearDuring(8_000, room.course)).toMatch(/lock timeout/)
+    expect(await store.room(room.id)).toMatchObject({ course: room.course, ...RECORD, best_round_id: id })
+    // and nothing in the way: cleared, the jackpot stays
+    expect((await store.clearOtherCourseRecords()).map((r) => r.id)).toContain(room.id)
+    expect(await store.room(room.id)).toMatchObject({ course: room.course, ...NO_RECORD })
+  })
+
   it('GET /api/admin/courses lists the pieces and tracks', async () => {
     const r = await owner.get('/api/admin/courses')
     expect(r.status).toBe(200)

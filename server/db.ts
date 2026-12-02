@@ -93,7 +93,8 @@ export async function migrate(sql: Sql) {
         best_time_ms = null, best_ball = null, best_round_id = null
       where track is null`
     // The course the room runs (courses.ts). Rooms from before courses get their track's default, and their
-    // Best Run record is cleared: it was set on random courses (the jackpot stays).
+    // Best Run record is cleared: it was set on random courses (the jackpot stays). An older server may still be
+    // playing and save such a record after this: the engine clears those when it starts.
     await tx`alter table race_rooms add column if not exists course jsonb`
     const without = await tx<{ id: number; position: number; track: string }[]>`select id, position, track from race_rooms where course is null`
     for (const r of without) {

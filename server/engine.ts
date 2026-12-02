@@ -172,6 +172,13 @@ export class RoomEngine {
       this.log(`voided unfinished round ${r.id} (${n} bets refunded)`)
     }
 
+    // The server this one replaces may have gone on settling rounds after the migration gave the rooms their
+    // courses. It has stopped now, so whatever record it left on another course goes before any round here.
+    await this.store.clearOtherCourseRecords().then(
+      (cleared) => cleared.length && this.log(`cleared Best Run records set on another course: ${cleared.map((r) => r.name).join(', ')}`),
+      (err) => this.log(`could not check the Best Run records: ${err?.stack || err}`),
+    )
+
     const { rules } = await this.store.rules()
     let rooms = await this.store.rooms()
     if (!rooms.length && (this.opts.initialRooms ?? 40) > 0) {
