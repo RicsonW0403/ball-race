@@ -142,7 +142,7 @@ export class RaceScene {
   // ---------- 3. playback ----------
   // picks: ids of the marbles the player has a Single bet on (red rows, stars, tags).
   // follow: id of the marble the camera button jumps to, if the player has a bet.
-  // sequences: the player's Correct result bets, ids in order, biggest stake first (a column each beside the standings).
+  // sequences: the player's Correct result bets, ids in order, biggest stake first (a labelled column each beside the standings).
   // goAt: performance.now() time the gate should open (the server's race start); the countdown is timed to
   // end then. If it's already past, the countdown is skipped and playback jumps to the right moment.
   play({ picks = [], follow = null, sequences = [], onDone, goAt = null }) {
@@ -152,9 +152,9 @@ export class RaceScene {
 
     const no = Object.fromEntries(this.lineup.map(d => [d.id, d.no]));
     this.hud.innerHTML = `
-      <div class="race-row">
+      <div class="race-row ${sequences.length ? 'labelled' : ''}">
         <div class="standings"></div>
-        ${sequences.map(ids => `<div class="seq-col">${ids.map(id => `<span>${no[id]}</span>`).join('')}</div>`).join('')}
+        ${sequences.map((ids, i) => `<div class="seq-col" title="Correct result bet ${i + 1}"><b>B${i + 1}</b>${ids.map(id => `<span>${no[id]}</span>`).join('')}</div>`).join('')}
         <div class="race-top"><span class="race-timer">0.00s</span><button class="cam-btn"></button></div>
       </div>
       <div class="countdown"></div>

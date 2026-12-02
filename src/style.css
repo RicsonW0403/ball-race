@@ -71,6 +71,9 @@ a.icon-btn { text-decoration: none; }
 .st .t { font-size: 10px; opacity: .8; }
 .st.me, .seq-col span { background: rgba(232,52,78,.85); }
 .seq-col { flex: none; }
+/* the columns' labels, above rank 1: the standings move down by a label and its gap, so the cells stay level with the rows */
+.seq-col b { height: 13px; display: grid; place-items: center; border-radius: 5px; background: rgba(20,12,30,.6); color: #fff; font-size: 9px; font-weight: 800; }
+.race-row.labelled .standings { margin-top: 16px; }
 .seq-col span { width: 18px; display: grid; place-items: center; border-radius: 6px; color: #fff; font-size: 12px; font-weight: 1000; }
 .st.fin .pos::after { content: ""; }
 /* tap a row to watch that ball */

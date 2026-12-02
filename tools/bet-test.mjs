@@ -3,7 +3,7 @@
 //   the Best Run jackpot paying out on a new record, history (1st counts, median place),
 //   and open bets being refunded when the page is reloaded mid-round; then, through the panel itself, the
 //   Correct result bet (picking a sequence, payout, no jackpot share), ×2, Rebet and Cancel bet; then the race
-//   screen: a column for each sequence, level with the standings, and times with two decimals.
+//   screen: a labelled column for each sequence, level with the standings, and times with two decimals.
 // Usage: node tools/bet-test.mjs   (expects `npm run dev -- --port 5199`)
 import { chromium } from 'playwright';
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
@@ -137,11 +137,14 @@ const underWay = () => page.waitForFunction(() => { const r = __game.race; if (r
 const goTo = async t => { await page.evaluate(t => { __game.race.time = t; }, t); await frames(8); };   // (the standings are drawn again every few frames)
 const finishOf = place => page.evaluate(place => __game.race.sim.st.map(s => s.time).sort((a, b) => a - b)[place - 1] + 0.001, place);
 const timer = () => page.$eval('.race-timer', e => e.textContent);
-const columns = () => page.$$eval('.seq-col', els => els.map(c => [...c.children].map(e => e.textContent).join(' ')));
+const columns = () => page.$$eval('.seq-col', els => els.map(c => [...c.querySelectorAll('span')].map(e => e.textContent).join(' ')));
+const headers = () => page.$$eval('.seq-col', els => els.map(c => `${c.querySelector('b')?.textContent}, ${c.title}`));
+const labels = n => [1, 2, 3].slice(0, n).map(i => `B${i}, Correct result bet ${i}`);
 const meRows = () => page.$$eval('.standings .st.me', els => els.map(e => e.dataset.id));
 const TWO = /^\d+\.\d\ds$/;
 // what is wrong with the layout: columns over the rows, the timer or the camera button, or past their left edge; a cell
-// not level with its rank's row; a row or the button that can't be tapped; the timer off screen
+// not level with its rank's row; a header over something else, not above rank 1, red, or in the way of a tap; a row or the
+// button that can't be tapped; the timer off screen
 const faults = () => page.evaluate(() => {
   const box = e => e.getBoundingClientRect(), all = s => [...document.querySelectorAll(s)], out = [];
   const crosses = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
@@ -150,7 +153,15 @@ const faults = () => page.evaluate(() => {
   for (const c of cols) {
     for (const e of [...rows, ...tops]) if (crosses(box(c), box(e))) out.push(`column over ${e.className}`);
     if (rows.some(r => box(r).right > box(c).left) || tops.some(t => box(t).left < box(c).right)) out.push('column not between the standings and the timer');
-    [...c.children].forEach((cell, i) => { if (Math.abs(box(cell).top - box(rows[i]).top) > 0.5 || Math.abs(box(cell).height - box(rows[i]).height) > 0.5) out.push(`cell ${i + 1} not level`); });
+    const mid = e => box(e).top + box(e).height / 2;
+    c.querySelectorAll('span').forEach((cell, i) => { if (Math.abs(mid(cell) - mid(rows[i])) > 0.5 || Math.abs(box(cell).height - box(rows[i]).height) > 0.5) out.push(`cell ${i + 1} not level`); });
+    const head = c.querySelector('b');
+    if (!head) { out.push('no header'); continue; }
+    for (const e of [...rows, ...tops, document.getElementById('topbar'), ...c.querySelectorAll('span')]) if (crosses(box(head), box(e))) out.push(`header over ${e.id || e.className || 'a cell'}`);
+    if (box(head).bottom > box(rows[0]).top || box(head).height < 8) out.push('header not above rank 1');
+    if (getComputedStyle(head).backgroundColor === getComputedStyle(c.querySelector('span')).backgroundColor) out.push('header as red as a pick');
+    const at = document.elementFromPoint(box(head).left + box(head).width / 2, box(head).top + box(head).height / 2);
+    if (c.contains(at)) out.push('header takes taps');
   }
   for (const e of [...rows, ...tops.filter(t => t.matches('button'))]) for (const f of [0.02, 0.5, 0.98]) {
     const r = box(e), at = document.elementFromPoint(r.left + r.width * f, r.top + r.height / 2);
@@ -167,8 +178,9 @@ await underWay();
 await raceWith([['moss-sol', 10], ['sol-moss-jam', 20], ['moss', 10]]);
 check('the timer starts at 0.00s', (await timer()) === '0.00s', await timer());
 same('a column for each sequence, biggest stake first', await columns(), ['4 3 5', '3 4']);
+same('each column has its header', await headers(), labels(2));
 same("only the Single bet's row is red", await meRows(), ['moss']);
-const reds = await page.evaluate(() => [...document.querySelectorAll('.seq-col > *, .standings .st.me')].map(e => getComputedStyle(e).backgroundColor));
+const reds = await page.evaluate(() => [...document.querySelectorAll('.seq-col span, .standings .st.me')].map(e => getComputedStyle(e).backgroundColor));
 check("the cells are as red as a Single bet's row", reds.length === 6 && new Set(reds).size === 1, reds);
 same('the columns are between the standings and the timer', await faults(), []);
 same('the camera button follows the Single bet', await page.evaluate(() => { document.querySelector('.cam-btn').click(); return __game.race.followId; }), 'moss');
@@ -184,6 +196,7 @@ check("so do the finished rows' times", finished.length >= 3 && finished.every(t
 const long = 'sol-moss-jam-ember-riptide-obsidian-aurora', back = 'aurora-obsidian-riptide-ember-jam-moss-sol';
 await raceWith([['obsidian', 10], ['sol-jam', 10], [back, 50], ['moss-sol', 10], [long, 50]]);
 same('the three biggest stakes; equal stakes in the order bet', await columns(), ['7 6 2 1 5 3 4', '4 3 5 1 2 6 7', '4 5']);
+same('with their headers', await headers(), labels(3));
 await page.evaluate(() => document.querySelector('.cam-btn').click());
 await underWay();
 for (const place of [0, 3, 7]) {
@@ -196,6 +209,7 @@ for (const place of [0, 3, 7]) {
 }
 await page.setViewportSize({ width: 390, height: 800 });
 await raceWith([['jam-sol', 10]]);
+same('a column on its own has its header too', { heads: await headers(), faults: await faults() }, { heads: labels(1), faults: [] });
 same('a sequence alone: no red row, and the camera button follows its first marble', { me: await meRows(), id: await page.evaluate(() => { const b = document.querySelector('.cam-btn'); return b.hidden ? 'hidden' : (b.click(), __game.race.followId); }) }, { me: [], id: 'jam' });
 
 // median place helper
