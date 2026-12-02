@@ -227,6 +227,6 @@ it('piece names match the race commentary', () => { for (const p of PIECES) expe
 
 ### Task 8: Docs
 
-**Files:** Modify game `README.md` (tracks, courses, zones, jackpot, API, rollout), `games-admin/README.md` (Courses)
+**Files:** Modify game `README.md` (tracks, courses, zones, jackpot, race screen (★ marks a Single bet), API, rollout), `games-admin/README.md` (Courses)
 
 - [ ] **Step 1:** Update the text: courses are per room and fixed; the rules and messages; the estimated end and how to refit it (`tools/course-estimate.mjs --fit`) after physics changes; zone width; jackpot by stake; first start clears every Best Run record once (jackpots stay); players with the game open should reload after the deploy, because the course layout changes; players' bet record (`My bets` in the 📊 dialog, `GET /api/game/me/bets`). **Step 2:** `npm test`, `npm run build` → PASS. **Step 3: Commit** `Docs: room courses`
