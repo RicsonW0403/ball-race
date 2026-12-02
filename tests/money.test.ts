@@ -2,6 +2,7 @@
 // create or lose coins.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { DEFAULT_COURSES } from '../server/courses.ts'
 import { connect, migrate, type Sql } from '../server/db.ts'
 import { createStore, type Store } from '../server/store.ts'
 import { roundRules, DEFAULT_RULES } from '../server/rules.ts'
@@ -22,10 +23,10 @@ afterAll(() => sql.end())
 
 const ORDER = ['ember', 'riptide', 'moss', 'sol', 'jam', 'obsidian', 'aurora']
 
-async function newRound(number: number) {
+async function newRound(number: number, room = roomId) {
   const now = Date.now()
   return store.createRound({
-    room_id: roomId, number, seed: 1, course: ['spiral'], result: ORDER, salt: 'x', result_hash: resultHash(ORDER, 'x'),
+    room_id: room, number, seed: 1, course: ['spiral'], result: ORDER, salt: 'x', result_hash: resultHash(ORDER, 'x'),
     rules: roundRules(DEFAULT_RULES, {}, 'long') as never, opens_at: new Date(now), closes_at: new Date(now + 15_000),
   })
 }
@@ -133,6 +134,22 @@ describe('settlement', () => {
     expect(await balance(a.id)).toBe(100_000 - 7000 + 5600 + 500)
     const room = await store.room(roomId)
     expect(room).toMatchObject({ jackpot: 20_000, best_time_ms: 40_000, best_ball: 'ember', rounds_played: 6 })
+  })
+
+  it('a record is not saved once the room runs another course, even when that changes while the round settles', async () => {
+    const [room] = await store.addRooms(1, { jackpot: 20_000 })
+    const number = room.rounds_played + 1
+    const play = async (ran: { track: string; course: string[] }, best_time_ms: number) => {
+      const round = await newRound(number, room.id)
+      return settle(round, number, { room: { id: room.id, jackpot: 21_000, rounds_played: number, best_time_ms, best_ball: 'ember', best_round_id: round, ran } })
+    }
+    expect(await play(room, 19_000)).toMatchObject({ best_time_ms: 19_000, best_ball: 'ember' })
+    expect(await store.room(room.id)).toMatchObject({ best_time_ms: 19_000, jackpot: 21_000 })
+    // the admin saves between the engine's read of the room and this write
+    const course = DEFAULT_COURSES[room.track].find((c) => c.join() !== room.course.join())!
+    await store.updateRoom(room.id, { course })
+    expect(await play(room, 18_000)).toMatchObject({ best_time_ms: null, best_ball: null })
+    expect(await store.room(room.id)).toMatchObject({ best_time_ms: null, best_ball: null, best_round_id: null, rounds_played: number, jackpot: 21_000 })
   })
 
   it('a voided round refunds open bets once and can no longer settle', async () => {

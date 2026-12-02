@@ -14,8 +14,12 @@
 //   GET  /api/admin/rooms/:id               one room                                       viewer
 //   GET  /api/admin/rooms/:id/rounds        recent rounds (results hidden while betting)   viewer
 //   POST /api/admin/rooms                   { count?, name?, enabled? }                    admin
-//   POST /api/admin/rooms/:id               { name?, enabled?, position?, overrides?, track? }  admin (a new track clears Best Run)
+//   POST /api/admin/rooms/:id               { name?, enabled?, position?, overrides?, track?, course? }  admin
+//                                           (a new track or course clears Best Run; a new track without a course
+//                                           resets the course to that track's default)
 //   POST /api/admin/rooms/:id/reset         reset Best Run and the jackpot                 admin
+//   GET  /api/admin/courses                 course pieces, and what each track takes       viewer
+//   GET  /api/admin/courses/check?track&course=id,id  { error, estimate } of a course      viewer
 //   GET  /api/admin/rules                   { rules, defaults, version, updatedAt }         viewer
 //   PUT  /api/admin/rules                   { rules, version, note? }                       admin
 //   GET  /api/admin/rules/history           saved versions                                 viewer
@@ -31,11 +35,12 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { atLeast, hasServiceKey, type Admin, type Admins, type Role } from './admins.ts'
 import { picksOf } from './bets.ts'
+import { courseError, courseEstimate, PIECES, TRACKS as COURSE_TRACKS } from './courses.ts'
 import type { RoomEngine } from './engine.ts'
 import { numId } from './game-api.ts'
 import { HttpError, match, readJson, requireJson, send } from './http.ts'
 import { DEFAULT_RULES, expectedReturn, isTrack, parseOverrides, parseRules, TRACKS } from './rules.ts'
-import type { RoundRow, Store } from './store.ts'
+import { isPieceList, sameCourse, type RoundRow, type Store } from './store.ts'
 
 export interface AdminApiOptions {
   store: Store
@@ -56,6 +61,12 @@ const clampInt = (v: string | null, min: number, max: number, dflt: number) => {
   const n = Number(v)
   return Number.isInteger(n) ? Math.min(max, Math.max(min, n)) : dflt
 }
+const needTrack = (v: unknown) => {
+  if (!isTrack(v)) throw new HttpError(400, `track must be one of ${TRACKS.join(', ')}`)
+  return v
+}
+/** A course as text, for the activity log. */
+const courseText = (course: string[]) => course.map((id) => PIECES.find((p) => p.id === id)?.name ?? id).join(', ')
 
 export function createAdminApi(opts: AdminApiOptions) {
   const { store, admins } = opts
@@ -71,6 +82,7 @@ export function createAdminApi(opts: AdminApiOptions) {
       const live = engine?.rooms.get(r.id)
       return {
         id: String(r.id), name: r.name, position: r.position, enabled: r.enabled, overrides: r.overrides, track: r.track,
+        course: r.course, estimate: courseEstimate(r.course, r.track),
         jackpot: r.jackpot, best_time_ms: r.best_time_ms, best_ball: r.best_ball, rounds_played: r.rounds_played,
         phase: live?.round?.phase ?? null, round: live?.round?.number ?? null, online: live?.online ?? 0,
         closes_at: live?.round?.closesAt ?? null, ends_at: live?.round?.endsAt ?? null,
@@ -180,16 +192,19 @@ export function createAdminApi(opts: AdminApiOptions) {
           patch.position = b.position
         }
         if (b.overrides !== undefined) patch.overrides = parseOverrides(b.overrides)
-        if (b.track !== undefined) {
-          if (!isTrack(b.track)) throw new HttpError(400, `track must be one of ${TRACKS.join(', ')}`)
-          patch.track = b.track
+        if (b.track !== undefined) patch.track = needTrack(b.track)
+        if (b.course !== undefined) {
+          if (!isPieceList(b.course)) throw new HttpError(400, 'A course is a list of pieces')
+          patch.course = b.course // updateRoom refuses one that doesn't suit the room's (new) track
         }
         const updated = await store.updateRoom(room.id, patch)
         const changes: Record<string, unknown> = {}
         for (const k of Object.keys(patch) as (keyof typeof patch)[]) changes[k] = { from: room[k], to: patch[k] }
+        // as text, and also when a new track reset it
+        if (patch.course || !sameCourse(room.course, updated!.course)) changes.course = { from: courseText(room.course), to: courseText(updated!.course) }
         await store.log(actor(admin), 'room.update', room.name, changes)
         refresh()
-        return { room: { id: String(updated!.id), name: updated!.name, enabled: updated!.enabled, overrides: updated!.overrides, track: updated!.track } }
+        return { room: { id: String(updated!.id), name: updated!.name, enabled: updated!.enabled, overrides: updated!.overrides, track: updated!.track, course: updated!.course } }
       },
     },
     {
@@ -201,6 +216,26 @@ export function createAdminApi(opts: AdminApiOptions) {
         await store.log(actor(admin), 'room.reset', room.name, { jackpot: { from: room.jackpot, to: rules.jackpot_base }, best_time_ms: room.best_time_ms })
         refresh()
         return { ok: true }
+      },
+    },
+    {
+      method: 'GET', pattern: '/api/admin/courses', role: 'viewer',
+      run: async () => ({
+        pieces: PIECES,
+        tracks: TRACKS.map((id) => {
+          const { name, seconds, obstacles, spirals, boosts } = COURSE_TRACKS[id]
+          return { id, name, seconds, obstacles, spirals, boosts }
+        }),
+      }),
+    },
+    {
+      method: 'GET', pattern: '/api/admin/courses/check', role: 'viewer',
+      run: async ({ url }) => {
+        const track = needTrack(url.searchParams.get('track'))
+        const list = url.searchParams.get('course')
+        const course = list ? list.split(',') : []
+        const error = courseError(course, track)
+        return { error, estimate: error === null ? courseEstimate(course, track) : null }
       },
     },
     {

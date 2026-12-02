@@ -4,9 +4,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createAdminApi } from '../server/admin-api.ts'
 import { createAdmins, serviceKeyWarning } from '../server/admins.ts'
+import { courseError, courseEstimate, DEFAULT_COURSES, defaultCourse, PIECES } from '../server/courses.ts'
 import { connect, migrate, type Sql } from '../server/db.ts'
 import { resultHash } from '../server/engine.ts'
-import { DEFAULT_RULES, roundRules } from '../server/rules.ts'
+import { DEFAULT_RULES, roundRules, type Track } from '../server/rules.ts'
 import { createStore, type Store } from '../server/store.ts'
 import { client, freshDatabase, startServer } from './helpers.ts'
 
@@ -246,6 +247,163 @@ describe('rules', () => {
     await sql`update race_rooms set best_time_ms = 20000 where id = ${room.id}`
     await migrate(sql)
     expect((await store.room(room.id))!.best_time_ms).toBe(20000)
+  })
+})
+
+describe('room courses', () => {
+  /** A new room on a track, with a record and a jackpot. */
+  async function recordRoom(track: Track) {
+    const [added] = await store.addRooms(1, { jackpot: 20_000 })
+    await store.updateRoom(added.id, { track })
+    await sql`update race_rooms set best_time_ms = 21000, best_ball = 'moss', best_round_id = 7, jackpot = 55000 where id = ${added.id}`
+    return (await store.room(added.id))!
+  }
+  /** The stored course (reading a room falls back to its default, so store.room can't show a missing one). */
+  const stored = async (id: number) => (await sql<{ course: unknown }[]>`select course from race_rooms where id = ${id}`)[0].course
+  const other = (track: Track, course: string[]) => DEFAULT_COURSES[track].find((c) => c.join() !== course.join())!
+  const RECORD = { best_time_ms: 21000, best_ball: 'moss', best_round_id: 7, jackpot: 55000 }
+  const NO_RECORD = { best_time_ms: null, best_ball: null, best_round_id: null, jackpot: 55000 }
+
+  it('new rooms get a default course for their track', async () => {
+    const rooms = await store.addRooms(6, { jackpot: 20_000 })
+    for (const r of rooms) {
+      expect(r.course).toEqual(defaultCourse(r.track, r.position))
+      expect(await stored(r.id)).toEqual(r.course)
+    }
+    expect(rooms[0].course).not.toEqual(rooms[3].course) // the same track's next room runs another course
+  })
+
+  it('an admin sets a course', async () => {
+    const room = await recordRoom('short')
+    const course = other('short', room.course)
+    const path = `/api/admin/rooms/${room.id}`
+    const viewer = (await addAdmin('course-viewer@example.com', 'viewer')).c
+    expect((await viewer.post(path, { course })).status).toBe(403)
+    for (const bad of [['slow', 'nope', 'boost'], ['slow', 'boost', 'pegs'], ['slow', 'pegs', 'jar', 'boost'], [], 'slow,pegs,boost', null, { 0: 'slow' }, [1, 2, 3], [{ toString: 1 }], DEFAULT_COURSES.long[0]]) {
+      const r = await owner.post(path, { course: bad, name: 'Refused' })
+      expect(r.status, JSON.stringify(bad)).toBe(400)
+      const listOfIds = Array.isArray(bad) && bad.every((id) => typeof id === 'string')
+      expect(r.json.error).toBe(listOfIds ? courseError(bad, 'short') : 'A course is a list of pieces')
+    }
+    expect(await store.room(room.id)).toMatchObject({ course: room.course, name: room.name, ...RECORD })
+    const r = await owner.post(path, { course })
+    expect(r).toMatchObject({ status: 200, json: { room: { course } } })
+    expect(await stored(room.id)).toEqual(course)
+    const listed = { course, estimate: courseEstimate(course, 'short') }
+    expect((await viewer.get(path)).json.room).toMatchObject(listed)
+    expect((await viewer.get('/api/admin/overview')).json.rooms.find((x: { id: string }) => x.id === String(room.id))).toMatchObject(listed)
+    // the activity log says what changed, as text
+    const names = (c: string[]) => c.map((id) => PIECES.find((p) => p.id === id)!.name).join(', ')
+    expect((await owner.get('/api/admin/activity')).json.activity[0]).toMatchObject({
+      action: 'room.update', target: room.name, detail: { course: { from: names(room.course), to: names(course) } },
+    })
+  })
+
+  it('a new course clears Best Run and keeps the jackpot, the same course keeps it', async () => {
+    const room = await recordRoom('medium')
+    const path = `/api/admin/rooms/${room.id}`
+    expect((await owner.post(path, { course: room.course, track: 'medium', position: room.position + 3, name: 'Same course' })).status).toBe(200)
+    expect(await store.room(room.id)).toMatchObject({ name: 'Same course', course: room.course, ...RECORD })
+    const course = other('medium', room.course)
+    expect((await owner.post(path, { course })).status).toBe(200)
+    expect(await store.room(room.id)).toMatchObject({ course, ...NO_RECORD })
+  })
+
+  it('a track change resets the course', async () => {
+    const room = await recordRoom('short')
+    const course = other('short', room.course)
+    await owner.post(`/api/admin/rooms/${room.id}`, { course })
+    // the same track again keeps the course
+    expect((await owner.post(`/api/admin/rooms/${room.id}`, { track: 'short' })).json.room.course).toEqual(course)
+    await sql`update race_rooms set best_time_ms = 21000, best_ball = 'moss', best_round_id = 7 where id = ${room.id}`
+    const long = defaultCourse('long', room.position)
+    expect((await owner.post(`/api/admin/rooms/${room.id}`, { track: 'long' })).json.room).toMatchObject({ track: 'long', course: long })
+    expect(await stored(room.id)).toEqual(long)
+    expect(await store.room(room.id)).toMatchObject({ track: 'long', course: long, ...NO_RECORD })
+    // the log shows the reset, though only the track was sent
+    const { detail } = (await owner.get('/api/admin/activity')).json.activity[0]
+    expect(detail.track).toEqual({ from: 'short', to: 'long' })
+    expect(detail.course.from).toContain('Slow Zone')
+    expect(detail.course.to).toContain('Spiral Drop')
+  })
+
+  it('a track and a course together are judged against the new track', async () => {
+    const room = await recordRoom('short')
+    const path = `/api/admin/rooms/${room.id}`
+    const medium = other('medium', defaultCourse('medium', room.position))
+    const long = DEFAULT_COURSES.long[1]
+    // a course for another track: the room's own, or the one set with it
+    expect(await owner.post(path, { course: medium })).toMatchObject({ status: 400, json: { error: courseError(medium, 'short') } })
+    expect(await owner.post(path, { track: 'medium', course: room.course })).toMatchObject({ status: 400, json: { error: courseError(room.course, 'medium') } })
+    expect(await store.room(room.id)).toMatchObject({ track: 'short', course: room.course, ...RECORD })
+    expect((await owner.post(path, { track: 'medium', course: medium })).json.room).toMatchObject({ track: 'medium', course: medium })
+    expect(await store.room(room.id)).toMatchObject({ track: 'medium', course: medium, ...NO_RECORD })
+    // two admins at once: whichever saves first, the stored course fits the stored track
+    await Promise.all([owner.post(path, { track: 'long' }), owner.post(path, { course: other('medium', medium) }), owner.post(path, { track: 'long', course: long })])
+    const after = (await store.room(room.id))!
+    expect(courseError(await stored(room.id), after.track)).toBeNull()
+  })
+
+  it('rooms from before courses get one on start, and lose their random-course record', async () => {
+    const room = await recordRoom('long')
+    const kept = await recordRoom('short') // has a course that isn't its default, and a record set on it
+    const course = other('short', kept.course)
+    await sql`update race_rooms set course = ${sql.json(course)} where id = ${kept.id}`
+    await sql`update race_rooms set course = null where id = ${room.id}`
+    await migrate(sql)
+    expect(await stored(room.id)).toEqual(defaultCourse('long', room.position))
+    expect(await store.room(room.id)).toMatchObject({ track: 'long', ...NO_RECORD })
+    expect(await stored(kept.id)).toEqual(course)
+    expect(await store.room(kept.id)).toMatchObject(RECORD)
+    // the next start changes nothing
+    await sql`update race_rooms set best_time_ms = 50000, best_ball = 'sol', best_round_id = 9 where id = ${room.id}`
+    await migrate(sql)
+    expect(await store.room(room.id)).toMatchObject({ best_time_ms: 50000, best_ball: 'sol', best_round_id: 9, jackpot: 55000 })
+    // a track the game doesn't know, or a position below 1, can't stop the start
+    await sql`update race_rooms set course = null, track = 'constructor', position = -4 where id = ${room.id}`
+    await migrate(sql)
+    const odd = (await store.room(room.id))!
+    expect(await stored(room.id)).toEqual(defaultCourse(odd.track, -4))
+  })
+
+  it('a stored course that no longer fits reads as the default', async () => {
+    const room = await recordRoom('short')
+    const fallback = defaultCourse('short', room.position)
+    for (const bad of [null, [], ['slow', 'gone', 'boost'], DEFAULT_COURSES.long[0], 'pegs', { a: 1 }, [{ toString: 1 }], [null]]) {
+      await sql`update race_rooms set course = ${sql.json(bad as never)} where id = ${room.id}`
+      expect((await store.room(room.id))!.course, JSON.stringify(bad)).toEqual(fallback)
+      expect((await owner.get(`/api/admin/rooms/${room.id}`)).json.room, JSON.stringify(bad)).toMatchObject({ course: fallback, estimate: courseEstimate(fallback, 'short') })
+    }
+    // moving the room doesn't change the course it has been running
+    const moved = (await store.updateRoom(room.id, { position: room.position + 3 }))!
+    expect(moved).toMatchObject({ course: fallback, ...RECORD })
+    expect(await stored(room.id)).toEqual(fallback)
+  })
+
+  it('GET /api/admin/courses lists the pieces and tracks', async () => {
+    const r = await owner.get('/api/admin/courses')
+    expect(r.status).toBe(200)
+    expect(r.json).toEqual({
+      pieces: PIECES,
+      tracks: [
+        { id: 'short', name: 'Short', seconds: [15, 30], obstacles: 1, spirals: 0, boosts: 1 },
+        { id: 'medium', name: 'Medium', seconds: [30, 45], obstacles: 2, spirals: 0, boosts: 2 },
+        { id: 'long', name: 'Long', seconds: [45, 60], obstacles: 4, spirals: 1, boosts: 2 },
+      ],
+    })
+  })
+
+  it('the course check gives an estimate or the reason it is refused', async () => {
+    const check = (q: string) => owner.get(`/api/admin/courses/check${q}`)
+    const good = DEFAULT_COURSES.medium[0]
+    expect(await check(`?track=medium&course=${good.join(',')}`)).toEqual({ status: 200, json: { error: null, estimate: courseEstimate(good, 'medium') } })
+    expect(await check(`?track=short&course=${good.join(',')}`)).toEqual({ status: 200, json: { error: courseError(good, 'short'), estimate: null } })
+    expect((await check('?track=short&course=slow,nope,boost')).json).toEqual({ error: 'Unknown course piece: nope', estimate: null })
+    // an empty list is refused for its counts, not for an unknown piece
+    for (const empty of ['&course=', '']) expect((await check(`?track=short${empty}`)).json).toEqual({ error: courseError([], 'short'), estimate: null })
+    for (const track of ['?track=fast', '?track=constructor', '?track=__proto__', '?track=', '']) {
+      expect((await check(`${track || '?'}&course=slow,pegs,boost`)).status, track).toBe(400)
+    }
   })
 })
 

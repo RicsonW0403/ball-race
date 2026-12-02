@@ -2,6 +2,8 @@
 // database with anything else. Tables are created on start (create ... if not exists).
 
 import postgres from 'postgres'
+import { defaultCourse } from './courses.ts'
+import { isTrack, trackForPosition } from './rules.ts'
 
 export type Sql = postgres.Sql
 /** A connection or the handle of the transaction a query must run in. */
@@ -90,6 +92,16 @@ export async function migrate(sql: Sql) {
       update race_rooms set track = (array['short', 'medium', 'long'])[(((position - 1) % 3) + 3) % 3 + 1],
         best_time_ms = null, best_ball = null, best_round_id = null
       where track is null`
+    // The course the room runs (courses.ts). Rooms from before courses get their track's default, and their
+    // Best Run record is cleared: it was set on random courses (the jackpot stays).
+    await tx`alter table race_rooms add column if not exists course jsonb`
+    const without = await tx<{ id: number; position: number; track: string }[]>`select id, position, track from race_rooms where course is null`
+    for (const r of without) {
+      await tx`
+        update race_rooms set course = ${tx.json(defaultCourse(isTrack(r.track) ? r.track : trackForPosition(r.position), r.position))},
+          best_time_ms = null, best_ball = null, best_round_id = null
+        where id = ${r.id} and course is null`
+    }
     await tx`
       create table if not exists race_rounds (
         id bigserial primary key,

@@ -8,6 +8,7 @@ import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto'
 import { HttpError } from './http.ts'
 import type { Sql, Tx } from './db.ts'
 import { payoutPct, placeOf } from './bets.ts'
+import { courseError, defaultCourse } from './courses.ts'
 import { DEFAULT_RULES, isTrack, storedOverrides, storedRules, trackForPosition, type GameRules, type RoomOverrides, type Track } from './rules.ts'
 
 export type LedgerReason = 'signup' | 'bet' | 'refund' | 'payout' | 'jackpot' | 'admin'
@@ -28,6 +29,8 @@ export interface Room {
   enabled: boolean
   overrides: RoomOverrides
   track: Track
+  /** The pieces every round runs, in order (courses.ts). */
+  course: string[]
   jackpot: number
   best_time_ms: number | null
   best_ball: string | null
@@ -85,11 +88,17 @@ export interface Actor {
 
 export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
 
-const roomOf = (r: Record<string, unknown>): Room => ({
-  ...(r as unknown as Room),
-  overrides: storedOverrides(r.overrides),
-  track: isTrack(r.track) ? r.track : trackForPosition(Number(r.position)),
-})
+/** A list of piece ids, whether or not it makes a course. */
+export const isPieceList = (v: unknown): v is string[] => Array.isArray(v) && v.every((id) => typeof id === 'string')
+export const sameCourse = (a: string[], b: string[]) => a.length === b.length && a.every((id, i) => id === b[i])
+
+/** A stored course that can't be raced on the room's track (or a missing one) reads as the track's default. */
+function roomOf(r: Record<string, unknown>): Room {
+  const position = Number(r.position)
+  const track = isTrack(r.track) ? r.track : trackForPosition(position)
+  const course = isPieceList(r.course) && courseError(r.course, track) === null ? r.course : defaultCourse(track, position)
+  return { ...(r as unknown as Room), overrides: storedOverrides(r.overrides), track, course }
+}
 
 export type Store = ReturnType<typeof createStore>
 
@@ -347,7 +356,9 @@ export function createStore(sql: Sql) {
      * Settle a round exactly once, in one transaction: pay every open bet (a Single bet by its marble's place, a
      * Correct result bet if its sequence came in), pay the jackpot share (one per player with a Single bet on
      * the winner), and update the room's
-     * jackpot and Best Run record. Returns null when it was already settled or voided.
+     * jackpot and Best Run record. Returns null when it was already settled or voided, else the totals and the
+     * record as saved: `ran` is what the round ran, and if an admin has changed the room's track or course
+     * since the caller read it, the record they cleared stays cleared.
      */
     async settleRound(input: {
       roundId: number
@@ -358,7 +369,7 @@ export function createStore(sql: Sql) {
       jackpotWinner: string | null
       staked: number
       jackpotAdded: number
-      room: { id: number; jackpot: number; rounds_played: number; best_time_ms: number | null; best_ball: string | null; best_round_id: number | null }
+      room: { id: number; jackpot: number; rounds_played: number; best_time_ms: number | null; best_ball: string | null; best_round_id: number | null; ran?: Pick<Room, 'track' | 'course'> }
     }) {
       return sql.begin(async (tx) => {
         const claimed = await tx`
@@ -387,11 +398,14 @@ export function createStore(sql: Sql) {
             total_staked = ${input.staked}, jackpot_added = ${input.jackpotAdded}
           where id = ${input.roundId}`
         const r = input.room
+        const [row] = await tx`select * from race_rooms where id = ${r.id} for update`
+        const now = row && roomOf(row)
+        const best = !r.ran || !now || (now.track === r.ran.track && sameCourse(now.course, r.ran.course)) ? r : now
         await tx`
-          update race_rooms set jackpot = ${r.jackpot}, rounds_played = ${r.rounds_played}, best_time_ms = ${r.best_time_ms},
-            best_ball = ${r.best_ball}, best_round_id = ${r.best_round_id}, updated_at = now()
+          update race_rooms set jackpot = ${r.jackpot}, rounds_played = ${r.rounds_played}, best_time_ms = ${best.best_time_ms},
+            best_ball = ${best.best_ball}, best_round_id = ${best.best_round_id}, updated_at = now()
           where id = ${r.id}`
-        return { returned, jackpotPaid, bets: bets.length }
+        return { returned, jackpotPaid, bets: bets.length, best_time_ms: best.best_time_ms, best_ball: best.best_ball }
       })
     },
 
@@ -454,6 +468,7 @@ export function createStore(sql: Sql) {
           name: count === 1 && opts.name ? opts.name : `Room ${last + i + 1}`,
           position: last + i + 1,
           track: trackForPosition(last + i + 1),
+          course: tx.json(defaultCourse(trackForPosition(last + i + 1), last + i + 1)),
           enabled: opts.enabled ?? true,
           jackpot: opts.jackpot,
         }))
@@ -461,22 +476,36 @@ export function createStore(sql: Sql) {
       })
     },
 
-    /** A new track also clears the Best Run record (times on another track don't compare); the jackpot stays. */
-    async updateRoom(id: number, patch: { name?: string; enabled?: boolean; position?: number; overrides?: RoomOverrides; track?: Track }) {
-      const track = patch.track ?? null
-      const [r] = await sql`
-        update race_rooms set
-          best_time_ms = case when ${track}::text is not null and ${track}::text is distinct from track then null else best_time_ms end,
-          best_ball = case when ${track}::text is not null and ${track}::text is distinct from track then null else best_ball end,
-          best_round_id = case when ${track}::text is not null and ${track}::text is distinct from track then null else best_round_id end,
-          track = coalesce(${track}::text, track),
-          name = coalesce(${patch.name ?? null}, name),
-          enabled = coalesce(${patch.enabled ?? null}, enabled),
-          position = coalesce(${patch.position ?? null}, position),
-          overrides = coalesce(${patch.overrides ? sql.json(patch.overrides as never) : null}, overrides),
-          updated_at = now()
-        where id = ${id} returning *`
-      return r ? roomOf(r) : null
+    /**
+     * A new track without a course resets the course to that track's default. A new track or course also clears
+     * the Best Run record (times on another course don't compare); the jackpot stays. A course that can't be
+     * raced on the room's (new) track is refused, with nothing saved.
+     */
+    async updateRoom(id: number, patch: { name?: string; enabled?: boolean; position?: number; overrides?: RoomOverrides; track?: Track; course?: string[] }) {
+      return sql.begin(async (tx) => {
+        const [row] = await tx`select * from race_rooms where id = ${id} for update`
+        if (!row) return null
+        const room = roomOf(row)
+        const track = patch.track ?? room.track
+        const course = patch.course ?? (track === room.track ? room.course : defaultCourse(track, patch.position ?? room.position))
+        const refused = courseError(course, track)
+        if (refused) throw new HttpError(400, refused)
+        const keep = track === room.track && sameCourse(course, room.course)
+        const [r] = await tx`
+          update race_rooms set
+            best_time_ms = ${keep ? room.best_time_ms : null},
+            best_ball = ${keep ? room.best_ball : null},
+            best_round_id = ${keep ? room.best_round_id : null},
+            track = ${track},
+            course = ${tx.json(course)},
+            name = coalesce(${patch.name ?? null}, name),
+            enabled = coalesce(${patch.enabled ?? null}, enabled),
+            position = coalesce(${patch.position ?? null}, position),
+            overrides = coalesce(${patch.overrides ? tx.json(patch.overrides as never) : null}, overrides),
+            updated_at = now()
+          where id = ${id} returning *`
+        return roomOf(r)
+      })
     },
 
     async resetBestRun(id: number, jackpot: number) {

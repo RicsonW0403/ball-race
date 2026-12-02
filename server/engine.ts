@@ -1,7 +1,7 @@
 // The room engine: every enabled room runs its own round loop.
 //
-//   open      take the race prepared for this round: a route (seed + modules) for the room's track,
-//             simulated in a worker thread and redrawn until its whole race finishes inside the track's
+//   open      take the race prepared for this round: the room's course with a random seed, simulated in a
+//             worker thread and redrawn (the seed only) until its whole race finishes inside the track's
 //             time window. Draw the finishing order (crypto RNG, kept secret; its sha256 with a salt is
 //             published). The next round's race is prepared in the background while this one plays.
 //   betting   players stake on marbles until closes_at
@@ -23,7 +23,7 @@ import { pathToFileURL } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import { roundRules, type RoundRules } from './rules.ts'
 import { SimPool, type SimResult } from './sim-pool.ts'
-import type { Room, Store } from './store.ts'
+import { sameCourse, type Room, type Store } from './store.ts'
 import type { ReservedSql } from 'postgres'
 
 export interface LiveRound {
@@ -56,6 +56,7 @@ export interface LiveRoom {
   bestTimeMs: number | null
   bestBall: string | null
   track: string
+  course: string[]
   round: LiveRound | null
   online: number
   running: boolean
@@ -72,10 +73,10 @@ export interface EngineOptions {
 }
 
 const SETTLE_MARGIN_MS = 1500 // after the race's end, so every player's playback has finished
-/** Routes tried for a round before settling for the closest; about 9 in 10 fit on the first try. */
-const ROUTE_TRIES = 8
+/** Seeds tried for a round before settling for the closest; about 9 in 10 fit on the first try. */
+const SEED_TRIES = 8
 
-/** A route (seed + course) for a room's next round, already simulated. */
+/** A race (seed + course) for a room's next round, already simulated. */
 interface PreparedRace {
   track: string
   n: number
@@ -85,7 +86,6 @@ interface PreparedRace {
 }
 const BET_GRACE_MS = 300 // bets arriving this close to closes_at are refused
 
-const cryptoRand = () => randomInt(0, 2 ** 31) / 2 ** 31
 function shuffle<T>(a: T[]): T[] {
   const out = [...a]
   for (let i = out.length - 1; i > 0; i--) {
@@ -132,7 +132,6 @@ export class RoomEngine {
   private recordings = new Map<number, Buffer>() // round id -> gzipped recording (recent rounds only)
   private prepared = new Map<number, Promise<PreparedRace | null>>() // room id -> its next round's race
   private pool: SimPool | null = null
-  private sim: { drawCourse: (rand: () => number, opts: { track: string }) => string[] } | null = null
   private stopped = false
   private stopping: Promise<void> | null = null
   private abort = new AbortController()
@@ -163,7 +162,7 @@ export class RoomEngine {
   }
 
   async start() {
-    this.sim = await import(pathToFileURL(join(this.opts.simDir, 'dist', 'sim.mjs')).href)
+    await import(pathToFileURL(join(this.opts.simDir, 'dist', 'sim.mjs')).href) // not built: fail here, not over and over in the workers
     await this.takeLock()
     const size = this.opts.workers ?? Math.max(1, Math.min(4, cpus().length - 1))
     this.pool = new SimPool(join(this.opts.simDir, 'worker.mjs'), size)
@@ -263,8 +262,11 @@ export class RoomEngine {
   /** Load or refresh a room from the database; start its loop if it's enabled and not running. */
   private adopt(row: Room, delayMs = 0) {
     const live = this.rooms.get(row.id) ?? ({ id: row.id, round: null, online: 0, running: false } as unknown as LiveRoom)
-    Object.assign(live, { name: row.name, position: row.position, enabled: row.enabled, track: row.track, jackpot: row.jackpot, bestTimeMs: row.best_time_ms, bestBall: row.best_ball })
+    const moved = live.course !== undefined && (live.track !== row.track || !sameCourse(live.course, row.course))
+    Object.assign(live, { name: row.name, position: row.position, enabled: row.enabled, track: row.track, course: row.course, jackpot: row.jackpot, bestTimeMs: row.best_time_ms, bestBall: row.best_ball })
     this.rooms.set(row.id, live)
+    // a race prepared on the old track or course can't be used: prepare another, so the next round needn't wait
+    if (moved && live.running && this.prepared.has(row.id)) this.prepareNext(row.id)
     if (live.enabled && !live.running && !this.stopped) {
       live.running = true
       const loop = this.sleep(delayMs)
@@ -296,9 +298,9 @@ export class RoomEngine {
   }
 
   /** The rules a new round in this room is played under: global rules, then the room's overrides. */
-  private async rulesFor(roomId: number): Promise<RoundRules> {
-    const [{ rules }, room] = await Promise.all([this.store.rules(), this.store.room(roomId)])
-    return roundRules(rules, room?.overrides ?? {}, room?.track ?? 'long')
+  private async rulesFor(room: Room): Promise<RoundRules> {
+    const { rules } = await this.store.rules()
+    return roundRules(rules, room.overrides, room.track)
   }
 
   // ---------- the round loop ----------
@@ -321,41 +323,51 @@ export class RoomEngine {
   }
 
   /**
-   * Draw a route for the track and simulate it, until one races inside the track's time window: every marble
-   * finishes, the winner no sooner than the window opens and the last no later than it closes. A route is only
-   * shown to players once it's known to fit, so a race never has to be cut off.
+   * Draw a seed for the room's course and simulate it, until one races inside the track's time window: every
+   * marble finishes, the winner no sooner than the window opens and the last no later than it closes. A race is
+   * only shown to players once it's known to fit, so it never has to be cut off.
    */
-  private async prepareRace(rules: RoundRules): Promise<PreparedRace> {
+  private async prepareRace(rules: RoundRules, course: string[]): Promise<PreparedRace> {
     let best: PreparedRace | null = null
-    for (let i = 0; i < ROUTE_TRIES; i++) {
+    for (let i = 0; i < SEED_TRIES; i++) {
       if (this.stopped) throw new Stopped()
       const seed = randomInt(0, 2 ** 32 - 1)
-      const order = this.sim!.drawCourse(cryptoRand, { track: rules.track })
-      const sim = await this.pool!.run({ seed, order, n: rules.field.length, track: rules.track })
-      const race = { track: rules.track, n: rules.field.length, seed, order, sim }
+      const sim = await this.pool!.run({ seed, order: course, n: rules.field.length, track: rules.track })
+      const race = { track: rules.track, n: rules.field.length, seed, order: course, sim }
       if (sim.fits) return race
       if (!best || sim.miss < best.sim.miss) best = race
     }
-    this.log(`no ${rules.track} route fit its time window in ${ROUTE_TRIES} tries; using the closest (off by ${best!.sim.miss.toFixed(1)} s)`)
+    this.log(`no race on ${course.join(', ')} fit the ${rules.track} track's time window in ${SEED_TRIES} tries; using the closest (off by ${best!.sim.miss.toFixed(1)} s)`)
     return best!
   }
 
   /** Start preparing a room's next race in the background (while this round plays). */
-  private prepareNext(roomId: number, rules: RoundRules) {
-    const p = this.prepareRace(rules).catch(() => null)
-    this.prepared.set(roomId, p)
+  private prepareNext(roomId: number) {
+    const prepare = async () => {
+      const room = await this.store.room(roomId)
+      return room && this.prepareRace(await this.rulesFor(room), room.course)
+    }
+    this.prepared.set(roomId, prepare().catch(() => null))
+  }
+
+  /** A race for the room as it is now: the prepared one, unless its track, course or field changed since. */
+  private async nextRace(roomId: number) {
+    let race: PreparedRace | null = null
+    for (;;) {
+      const room = await this.store.room(roomId)
+      if (!room) throw new Error('room was deleted')
+      const rules = await this.rulesFor(room)
+      if (race && race.track === room.track && race.n === rules.field.length && sameCourse(race.order, room.course)) return { room, rules, race }
+      // waiting for a race takes seconds, so the room is read again after it
+      const ready = this.prepared.get(roomId)
+      this.prepared.delete(roomId)
+      race = ready ? await ready : await this.prepareRace(rules, room.course)
+    }
   }
 
   private async playRound(room: LiveRoom) {
-    const rules = await this.rulesFor(room.id)
-    const dbRoom = await this.store.room(room.id)
-    if (!dbRoom) throw new Error('room was deleted')
+    const { room: dbRoom, rules, race } = await this.nextRace(room.id)
     const number = dbRoom.rounds_played + 1
-    // the race prepared during the last round, unless the track (or field) changed since
-    const ready = this.prepared.get(room.id)
-    this.prepared.delete(room.id)
-    let race = ready ? await ready : null
-    if (!race || race.track !== rules.track || race.n !== rules.field.length) race = await this.prepareRace(rules)
     if (this.stopped) throw new Stopped()
     const { seed, order, sim } = race
     const result = shuffle(rules.field)
@@ -381,7 +393,7 @@ export class RoomEngine {
     room.round = round
     this.emit(room)
     // and the next round's race is prepared while this one plays
-    this.prepareNext(room.id, rules)
+    this.prepareNext(room.id)
 
     await this.sleep(closesAt - Date.now())
     round.phase = 'closed' // in memory first: from here on the bet route refuses bets
@@ -414,11 +426,11 @@ export class RoomEngine {
     const t = round.timesByPlace?.[0] ?? null
 
     // Best Run: a new fastest winning time in this room pays the jackpot, shared by everyone with a Single bet on the winner.
-    // (Only on the room's track: a round that started before an admin changed it doesn't count.)
+    // (Only on the room's track and course: a round that started before an admin changed them doesn't count.)
     let jp: Record<string, unknown> | null = null
     let jackpotShare = 0
     const best = { best_time_ms: dbRoom.best_time_ms, best_ball: dbRoom.best_ball, best_round_id: dbRoom.best_round_id }
-    if (t !== null && rules.track === dbRoom.track && (dbRoom.best_time_ms === null || t < dbRoom.best_time_ms)) {
+    if (t !== null && rules.track === dbRoom.track && sameCourse(round.order, dbRoom.course) && (dbRoom.best_time_ms === null || t < dbRoom.best_time_ms)) {
       const prev = dbRoom.best_time_ms
       Object.assign(best, { best_time_ms: t, best_ball: winner, best_round_id: round.id })
       if (prev === null) jp = { first: true, time_ms: t }
@@ -435,12 +447,12 @@ export class RoomEngine {
     const totals = await this.store.settleRound({
       roundId: round.id, order: round.result, payoutsPct: rules.payouts_pct, exactPayoutsPct: rules.exact_payouts_pct, jackpotShare, jackpotWinner: winner,
       staked, jackpotAdded: added,
-      room: { id: room.id, jackpot, rounds_played: round.number, ...best },
+      room: { id: room.id, jackpot, rounds_played: round.number, ...best, ran: { track: rules.track, course: round.order } },
     })
     if (!totals) return // someone else settled or voided it
     room.jackpot = jackpot
-    room.bestTimeMs = best.best_time_ms
-    room.bestBall = best.best_ball
+    room.bestTimeMs = totals.best_time_ms
+    room.bestBall = totals.best_ball
     round.phase = 'settled'
     round.settlement = { order: round.result, times_ms: round.timesByPlace, staked, returned: totals.returned, jackpot: jp }
     this.emit(room)
