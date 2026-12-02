@@ -2,7 +2,8 @@
 //   lobby lists the rooms; a Correct result bet through the panel survives a reload, ×2 doubles it once even
 //   when the panel was out of date, and Cancel bet refunds it; entering a room in its betting window and tapping a marble places a real bet;
 //   the race plays back in step with the server's clock (checked against race_starts_at); a second
-//   browser that joins mid-race is at the same race time; the results panel's balance matches the server.
+//   browser that joins mid-race is at the same race time; after a reload mid-race the race screen shows the bets
+//   again; the results panel's balance matches the server.
 // Needs a betting window of about 60 s (game rules), and a Long room: a Short race can be over before the second
 // headless browser has loaded.
 // Usage: node tools/remote-test.mjs [shotsPrefix]   (`npm run dev -- --port 5199` with DATABASE_URL set, so the dev server runs the rooms)
@@ -75,6 +76,8 @@ await a.click('.chip[data-c="50"]');
 await a.click('.ball[data-id="moss"]');
 await a.waitForFunction(() => window.__game?.round?.bets?.moss === 50, null, { timeout: 8000 });
 check('tapping a marble places a server bet', (await a.evaluate(() => __game.player.balance)) === bal0 - 5000, null);
+await a.evaluate(() => __game.placeBet('sol-jam'));
+await until(() => __game.round.bets['sol-jam'] === 50);
 if (shots) await a.screenshot({ path: `${shots}_bet.png` });
 
 // race: playback time vs server clock
@@ -92,6 +95,20 @@ check('late joiner is at the same race time (±0.5 s)', Math.abs(ta - tb) < 0.5,
 const pa = await a.evaluate(() => __game.race.marbles.map(m => m.def.id + ':' + m.place).join());
 const pb = await b.evaluate(() => __game.race.marbles.map(m => m.def.id + ':' + m.place).join());
 check('both see the same cast', pa === pb, { pa, pb });
+
+// reloading mid-race: the race screen waits for the bets, even when they come after the recording
+await b.close();   // (two pages rendering in software are too slow for what is left of the race)
+await a.route(`**/api/game/rooms/${roomId}`, async r => {
+  await a.waitForFunction(() => window.__game?.race?.sim, null, { timeout: 20000, polling: 50 });
+  await a.waitForTimeout(500);
+  await r.continue();
+});
+await a.reload();
+await a.waitForSelector('.standings .st', { state: 'attached', timeout: 30000 });
+const screen = await a.evaluate(() => ({ cols: [...document.querySelectorAll('.seq-col')].map(c => [...c.children].map(e => e.textContent).join(' ')), me: [...document.querySelectorAll('.st.me')].map(e => e.dataset.id) }));
+check('after a reload mid-race the sequence has its column and the Single bet its red row', JSON.stringify(screen) === JSON.stringify({ cols: ['4 5'], me: ['moss'] }), screen);
+await a.unroute(`**/api/game/rooms/${roomId}`);
+if (shots) await a.screenshot({ path: `${shots}_reload.png` });
 
 // results
 await a.waitForSelector('#results.on .res-panel', { timeout: 90000 });

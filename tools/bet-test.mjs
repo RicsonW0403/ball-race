@@ -2,7 +2,8 @@
 //   payouts (1st ×3, 2nd ×1.5, 3rd ×1.1, others lose), 4% of bets into the jackpot,
 //   the Best Run jackpot paying out on a new record, history (1st counts, median place),
 //   and open bets being refunded when the page is reloaded mid-round; then, through the panel itself, the
-//   Correct result bet (picking a sequence, payout, no jackpot share), ×2, Rebet and Cancel bet.
+//   Correct result bet (picking a sequence, payout, no jackpot share), ×2, Rebet and Cancel bet; then the race
+//   screen: a column for each sequence, level with the standings, and times with two decimals.
 // Usage: node tools/bet-test.mjs   (expects `npm run dev -- --port 5199`)
 import { chromium } from 'playwright';
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
@@ -99,7 +100,13 @@ await page.evaluate(() => { __game.save.balance = 2940; });
 await tap('sol');
 await page.click('#bet-actions .cancel');
 same('Cancel bet takes everything back and empties the picks', await page.evaluate(() => ({ bets: __game.bets, bal: __game.save.balance, picks: __game.slip.picks })), { bets: {}, bal: 2980, picks: [] });
+const NOTE = "Correct result bets don't win the Best Run jackpot";
+const panel = () => page.$eval('#bet-panel', e => e.textContent);
+check('Correct result says it does not win the jackpot', (await panel()).includes(NOTE), await panel());
+await page.evaluate(() => __game.placeBet('moss-sol', 10));
 await page.click('#bet-method [data-m="single"]');
+check('Single does not, even with a sequence placed', !(await panel()).includes(NOTE), await panel());
+await page.click('#bet-actions .cancel');
 await tap('moss');
 same('Single still bets with one tap', await page.evaluate(() => __game.bets), { moss: 10 });
 
@@ -115,6 +122,81 @@ for (const [width, height] of [[844, 390], [667, 375], [390, 667]]) for (const m
   check(`${width}x${height} ${m}: every control is reachable`, !lost.length, lost);
 }
 await page.setViewportSize({ width: 390, height: 800 });
+
+// the race screen. The race clock is stopped at the moments checked (goAt = null, then time is set) and the race
+// never ends (duration), so that nothing here depends on how fast the page runs.
+await page.goto(`http://localhost:5199/ball-race?mode=local&ts=1&bettime=999&result=${order}`);
+await page.waitForFunction(() => window.__game);
+const frames = n => page.evaluate(n => new Promise(done => { const f = () => (n-- ? requestAnimationFrame(f) : done()); f(); }), n);
+const raceWith = async bets => {
+  await page.evaluate(async bets => { const g = __game; g.newRound(); g.save.balance = 1000; for (const [key, stake] of bets) g.placeBet(key, stake); await g.prepared; g.closeBets(); }, bets);
+  await page.waitForFunction(() => __game.race.state === 'countdown' && __game.race.time === 0, null, { timeout: 30000, polling: 'raf' });
+  await frames(3);
+};
+const underWay = () => page.waitForFunction(() => { const r = __game.race; if (r.state !== 'racing') return false; r.goAt = null; r.time = 2; r.sim.duration = Infinity; return true; }, null, { timeout: 60000, polling: 'raf' });
+const goTo = async t => { await page.evaluate(t => { __game.race.time = t; }, t); await frames(8); };   // (the standings are drawn again every few frames)
+const finishOf = place => page.evaluate(place => __game.race.sim.st.map(s => s.time).sort((a, b) => a - b)[place - 1] + 0.001, place);
+const timer = () => page.$eval('.race-timer', e => e.textContent);
+const columns = () => page.$$eval('.seq-col', els => els.map(c => [...c.children].map(e => e.textContent).join(' ')));
+const meRows = () => page.$$eval('.standings .st.me', els => els.map(e => e.dataset.id));
+const TWO = /^\d+\.\d\ds$/;
+// what is wrong with the layout: columns over the rows, the timer or the camera button, or past their left edge; a cell
+// not level with its rank's row; a row or the button that can't be tapped; the timer off screen
+const faults = () => page.evaluate(() => {
+  const box = e => e.getBoundingClientRect(), all = s => [...document.querySelectorAll(s)], out = [];
+  const crosses = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  const rows = all('.standings .st'), tops = all('.race-timer, .cam-btn:not([hidden])'), cols = all('.seq-col');
+  if (!cols.length) out.push('no columns');
+  for (const c of cols) {
+    for (const e of [...rows, ...tops]) if (crosses(box(c), box(e))) out.push(`column over ${e.className}`);
+    if (rows.some(r => box(r).right > box(c).left) || tops.some(t => box(t).left < box(c).right)) out.push('column not between the standings and the timer');
+    [...c.children].forEach((cell, i) => { if (Math.abs(box(cell).top - box(rows[i]).top) > 0.5 || Math.abs(box(cell).height - box(rows[i]).height) > 0.5) out.push(`cell ${i + 1} not level`); });
+  }
+  for (const e of [...rows, ...tops.filter(t => t.matches('button'))]) for (const f of [0.02, 0.5, 0.98]) {
+    const r = box(e), at = document.elementFromPoint(r.left + r.width * f, r.top + r.height / 2);
+    if (!at || !(e === at || e.contains(at))) out.push(`can't tap ${e.className} at ${f}`);
+  }
+  if (tops.some(t => box(t).right > innerWidth || box(t).bottom > innerHeight) || rows.some(r => box(r).left < 0 || box(r).bottom > innerHeight)) out.push('off screen');
+  return out;
+});
+
+await raceWith([['moss', 10]]);
+same('no sequences: no column', { cols: await columns(), me: await meRows() }, { cols: [], me: ['moss'] });
+await underWay();
+
+await raceWith([['moss-sol', 10], ['sol-moss-jam', 20], ['moss', 10]]);
+check('the timer starts at 0.00s', (await timer()) === '0.00s', await timer());
+same('a column for each sequence, biggest stake first', await columns(), ['4 3 5', '3 4']);
+same("only the Single bet's row is red", await meRows(), ['moss']);
+const reds = await page.evaluate(() => [...document.querySelectorAll('.seq-col > *, .standings .st.me')].map(e => getComputedStyle(e).backgroundColor));
+check("the cells are as red as a Single bet's row", reds.length === 6 && new Set(reds).size === 1, reds);
+same('the columns are between the standings and the timer', await faults(), []);
+same('the camera button follows the Single bet', await page.evaluate(() => { document.querySelector('.cam-btn').click(); return __game.race.followId; }), 'moss');
+await underWay();
+const times = [];
+for (const t of [0.5, 5, 12.346]) { await goTo(t); times.push(await timer()); }
+check('the timer has two decimals while racing', JSON.stringify(times) === JSON.stringify(['0.50s', '5.00s', '12.35s']), times);
+await goTo(await finishOf(3));
+const finished = await page.$$eval('.standings .st.fin .t', els => els.map(e => e.textContent));
+check("so do the finished rows' times", finished.length >= 3 && finished.every(t => TWO.test(t)), finished);
+
+// the most the screen has to hold: the longest name bet on and followed, every row with its time, three columns
+const long = 'sol-moss-jam-ember-riptide-obsidian-aurora', back = 'aurora-obsidian-riptide-ember-jam-moss-sol';
+await raceWith([['obsidian', 10], ['sol-jam', 10], [back, 50], ['moss-sol', 10], [long, 50]]);
+same('the three biggest stakes; equal stakes in the order bet', await columns(), ['7 6 2 1 5 3 4', '4 3 5 1 2 6 7', '4 5']);
+await page.evaluate(() => document.querySelector('.cam-btn').click());
+await underWay();
+for (const place of [0, 3, 7]) {
+  if (place) await goTo(await finishOf(place));
+  for (const [width, height] of [[390, 800], [360, 640], [844, 390], [1280, 800]]) {
+    await page.setViewportSize({ width, height });
+    await frames(3);
+    same(`${place} finished, ${width}x${height}: the columns fit`, await faults(), []);
+  }
+}
+await page.setViewportSize({ width: 390, height: 800 });
+await raceWith([['jam-sol', 10]]);
+same('a sequence alone: no red row, and the camera button follows its first marble', { me: await meRows(), id: await page.evaluate(() => { const b = document.querySelector('.cam-btn'); return b.hidden ? 'hidden' : (b.click(), __game.race.followId); }) }, { me: [], id: 'jam' });
 
 // median place helper
 const med = await page.evaluate(async () => { const m = await import('/src/save.js'); return [m.medianPlace([1, 0, 1]), m.medianPlace([0, 2, 1]), m.medianPlace([3, 0, 0, 0, 0, 0, 2])]; });

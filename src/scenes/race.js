@@ -140,17 +140,23 @@ export class RaceScene {
   }
 
   // ---------- 3. playback ----------
-  // picks: ids of the marbles the player has bet on, biggest stake first (highlighted; the camera can follow the first).
+  // picks: ids of the marbles the player has a Single bet on (red rows, stars, tags).
+  // follow: id of the marble the camera button jumps to, if the player has a bet.
+  // sequences: the player's Correct result bets, ids in order, biggest stake first (a column each beside the standings).
   // goAt: performance.now() time the gate should open (the server's race start); the countdown is timed to
   // end then. If it's already past, the countdown is skipped and playback jumps to the right moment.
-  play({ picks = [], onDone, goAt = null }) {
+  play({ picks = [], follow = null, sequences = [], onDone, goAt = null }) {
     this.onDone = onDone;
-    this.picks = picks;
+    this.mine = follow;
     for (const m of this.marbles) m.isPick = picks.includes(m.def.id);
 
+    const no = Object.fromEntries(this.lineup.map(d => [d.id, d.no]));
     this.hud.innerHTML = `
-      <div class="standings"></div>
-      <div class="race-top"><span class="race-timer">0.0s</span><button class="cam-btn"></button></div>
+      <div class="race-row">
+        <div class="standings"></div>
+        ${sequences.map(ids => `<div class="seq-col">${ids.map(id => `<span>${no[id]}</span>`).join('')}</div>`).join('')}
+        <div class="race-top"><span class="race-timer">0.00s</span><button class="cam-btn"></button></div>
+      </div>
       <div class="countdown"></div>
       <div class="caption"></div>
       <div class="tags"></div>`;
@@ -164,7 +170,7 @@ export class RaceScene {
     // the camera button, to go back to the leader). With a bet on, the button jumps to your ball.
     this.followId = null;
     this.$camBtn = this.hud.querySelector('.cam-btn');
-    this.$camBtn.onclick = () => this.follow(this.followId === null && picks.length ? picks[0] : null);
+    this.$camBtn.onclick = () => this.follow(this.followId === null ? follow : null);
     this.$standings.onpointerdown = e => {   // (not click: the rows are rebuilt 4× a second, which can swallow a click)
       const id = e.target.closest('.st')?.dataset.id;
       if (id) this.follow(id === this.followId ? null : id);
@@ -315,7 +321,7 @@ export class RaceScene {
     if (!this.$timer) return;   // grid preview: no race HUD yet
     this.updateCaption(dt);
     this.updateTags();
-    this.$timer.textContent = `${this.time.toFixed(1)}s`;
+    this.$timer.textContent = `${this.time.toFixed(2)}s`;
   }
 
   playbackLogic(dt) {
@@ -394,7 +400,7 @@ export class RaceScene {
     this.followId = id;
     const m = id && this.marbles.find(b => b.def.id === id);
     this.$camBtn.textContent = m ? `🎥 ${m.def.name} ✕` : '🎥 Leader';
-    this.$camBtn.hidden = !m && !this.picks.length;
+    this.$camBtn.hidden = !m && !this.mine;
     this.$camBtn.title = m ? 'Back to the leader' : 'Follow your ball';
     for (const b of this.marbles) b.tag?.classList.toggle('cam', b === m);
     this.renderStandings(this.state === 'ending' || this.state === 'done' ? [...this.marbles].sort((a, b) => a.place - b.place) : this.ranking());
@@ -405,7 +411,7 @@ export class RaceScene {
     this.$standings.innerHTML = ranked.map((m, i) => `
       <div class="st ${m.isPick ? 'me' : ''} ${m.finished ? 'fin' : ''} ${m.def.id === this.followId ? 'cam' : ''}" data-id="${m.def.id}" title="Watch ${m.def.name}">
         <span class="pos">${i + 1}</span><img src="${marbleThumb(m.def)}"><span class="no">${m.def.no}</span><span class="nm">${m.isPick ? '★ ' : ''}${m.def.name}</span>
-        ${m.finished ? `<span class="t">${m.time.toFixed(1)}s</span>` : ''}
+        ${m.finished ? `<span class="t">${m.time.toFixed(2)}s</span>` : ''}
       </div>`).join('');
   }
 

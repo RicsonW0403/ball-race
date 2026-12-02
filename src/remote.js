@@ -12,7 +12,7 @@ const trackLabel = id => TRACKS[id]?.name ?? '';
 const trackSeconds = id => TRACKS[id] ? `${TRACKS[id].seconds[0]}–${TRACKS[id].seconds[1]}s` : '';
 import { decodeRecording } from './sim/recording.js';
 import { jackpotShare, picksOf } from '../server/bets.ts';
-import { race, slip, marblesOf, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
+import { race, slip, marblesOf, singlesOf, sequencesOf, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
   renderResults as drawResults, hideResults, setNextIn, flashBalance, wireChrome } from './app.js';
 
 const TOKEN_KEY = 'marble-derby-player';
@@ -257,10 +257,10 @@ function onRoom(v) {
   if ((r.phase === 'racing' || r.phase === 'settled') && !rs.playing && r.race_starts_at) {
     rs.playing = true;
     const goAt = toPerf(r.race_starts_at);
-    rs.recordingP?.then(() => race.ready).then(ok => {
+    rs.recordingP?.then(() => rs?.betsP).then(() => race.ready).then(ok => {
       if (!ok || rs?.id !== r.id) return;
       showWait(null);
-      race.play({ picks: marblesOf(rs.bets), goAt, onDone: () => { rs.raceDone = true; maybeShowResults(); } });
+      race.play({ picks: singlesOf(rs.bets), follow: marblesOf(rs.bets)[0], sequences: sequencesOf(rs.bets), goAt, onDone: () => { rs.raceDone = true; maybeShowResults(); } });
     });
   }
   if (r.phase === 'settled') { rs.settlement = r.settlement; maybeShowResults(); }
@@ -270,14 +270,14 @@ function onRoom(v) {
 
 function startRound(v) {
   const r = v.round;
-  rs = { id: r.id, bets: {}, lastBets: {}, busy: false, inFlight: 0, betting: false, cast: false, playing: false, raceDone: false, settlement: null, shown: false, recordingP: null };
+  rs = { id: r.id, bets: {}, lastBets: {}, busy: false, inFlight: 0, betting: false, cast: false, playing: false, raceDone: false, settlement: null, shown: false, recordingP: null, betsP: null };
   slip.reset();
   hideResults();
   race.hud.hidden = true; race.hud.innerHTML = '';
   race.stage({ lineup: FIELD.filter(d => r.rules.field.includes(d.id)), seed: r.seed, order: r.order, track: r.rules.track ?? null });
   if (!chip || !r.rules.chips.includes(chip)) chip = r.rules.chips[0];
-  // pick up bets made before a reload
-  api(`/api/game/rooms/${v.id}`).then(({ bets, last_bets }) => {
+  // pick up bets made before a reload (the race screen shows them, so it waits for them)
+  rs.betsP = api(`/api/game/rooms/${v.id}`).then(({ bets, last_bets }) => {
     if (rs?.id !== r.id) return;
     rs.bets = stakesOf(bets.filter(b => b.status === 'open' || b.status === 'won' || b.status === 'lost'));
     rs.lastBets = stakesOf(last_bets ?? []);

@@ -8,7 +8,7 @@ import { MODULE_INFO, SHUFFLE_MODULES } from './track.js';
 import { payoutPct, selectionKey, picksOf } from '../server/bets.ts';
 import { drawCourse, raceFits, RACE, TRACKS } from './sim/core.js';
 import { race, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
-  renderResults as drawResults, slip, marblesOf, hideResults, setNextIn, flashBalance, wireChrome } from './app.js';
+  renderResults as drawResults, slip, marblesOf, singlesOf, sequencesOf, hideResults, setNextIn, flashBalance, wireChrome } from './app.js';
 
 const params = new URLSearchParams(location.search);
 export const BET_SECONDS = +(params.get('bettime') || 15);
@@ -83,7 +83,7 @@ async function closeBets() {
   race.cast(round.result);
   logResult();
   round.phase = 'racing';
-  race.play({ picks: marblesOf(round.bets), onDone: settle });
+  race.play({ picks: singlesOf(round.bets), follow: marblesOf(round.bets)[0], sequences: sequencesOf(round.bets), onDone: settle });
 }
 
 // Print the finishing order to the console before the race is shown, as proof it is decided up front.

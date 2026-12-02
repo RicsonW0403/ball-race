@@ -70,11 +70,14 @@ export const slip = {
 };
 const numbers = picks => picks.map(id => fieldById[id].no).join(' - ');
 
+// A set of bets' keys, biggest stake first (equal stakes stay in the order bet).
+const byStake = bets => Object.entries(bets).sort((a, b) => b[1] - a[1]).map(([key]) => key);
+// The marbles with a Single bet.
+export const singlesOf = bets => byStake(bets).filter(key => !isExact(key));
+// The sequences the race screen shows: each one's marbles in order, the three biggest stakes at most.
+export const sequencesOf = bets => byStake(bets).filter(isExact).slice(0, 3).map(picksOf);
 // Every marble in a set of bets: Single bets first (biggest stake first), then the sequences'.
-export function marblesOf(bets) {
-  const keys = Object.entries(bets).sort((a, b) => isExact(a[0]) - isExact(b[0]) || b[1] - a[1]).map(([key]) => key);
-  return [...new Set(keys.flatMap(picksOf))];
-}
+export const marblesOf = bets => [...new Set([...singlesOf(bets), ...byStake(bets).filter(isExact).flatMap(picksOf)])];
 
 // v: { jackpot, best: { time (s), id } | null, bets: { key: coins } (a key is a marble, or a sequence: server/bets.ts),
 //      stats: { id: { firsts, median, n } }, chips, chip, balance, payouts: [x3, x1.5, ...], exactPayouts: [x for 2, 3 ... 7],
@@ -90,7 +93,8 @@ export function renderBetPanel(v) {
     ? `Exact order: ${v.exactPayouts.map((m, i) => n === i + 2 ? `<b>${i + 2} ×${m}</b>` : `${i + 2} ×${m}`).join(' · ')}`
     : `Payout: ${v.payouts.map((m, i) => `<b>${ordinal(i + 1)} ×${m}</b>`).join(' · ')} · ${ordinal(v.payouts.length + 1)}–${ordinal(FIELD.length)} lose`;
   $('#jackpot').innerHTML = `💰 Best Run jackpot <b>${coins(v.jackpot)}</b>` +
-    (v.best ? ` · record <b>${v.best.time.toFixed(2)}s</b> (${fieldById[v.best.id]?.name ?? v.best.id})` : ' · first race sets the record');
+    (v.best ? ` · record <b>${v.best.time.toFixed(2)}s</b> (${fieldById[v.best.id]?.name ?? v.best.id})` : ' · first race sets the record') +
+    (exact ? `<div>Correct result bets don't win the Best Run jackpot</div>` : '');
   const statsLine = id => {
     const s = v.stats[id];
     return s?.n ? `🥇 ${s.firsts} · median ${median(s.median)}` : 'no races yet';
