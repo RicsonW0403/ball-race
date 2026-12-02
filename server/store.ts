@@ -7,7 +7,7 @@
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto'
 import { HttpError } from './http.ts'
 import type { Sql, Tx } from './db.ts'
-import { jackpotSplit, payoutPct, placeOf } from './bets.ts'
+import { jackpotSplit, payoutPct, picksOf, placeOf } from './bets.ts'
 import { courseError, defaultCourse } from './courses.ts'
 import { DEFAULT_RULES, isTrack, storedOverrides, storedRules, trackForPosition, type GameRules, type RoomOverrides, type Track } from './rules.ts'
 
@@ -72,6 +72,25 @@ export interface Bet {
   payout: number
   place: number | null
   status: 'open' | 'won' | 'lost' | 'refunded'
+}
+
+/** A round in a player's bet record. Amounts in cents; `order` and the places only once the round is settled. */
+export interface RecordRound {
+  round_id: string
+  number: number
+  room_id: string
+  room_name: string
+  /** When the round opened (ms). */
+  at: number
+  status: 'open' | 'settled' | 'void'
+  order: string[] | null
+  bets: { ball: string; picks: string[]; amount: number; status: Bet['status']; payout: number; places: number[] | null }[]
+  staked: number
+  returned: number
+  /** The player's share of the Best Run jackpot. */
+  jackpot: number
+  /** returned + jackpot - staked; null while the round is open. */
+  net: number | null
 }
 
 export interface StoredRules {
@@ -322,6 +341,51 @@ export function createStore(sql: Sql) {
 
     async betsOf(roundId: number, playerId: string) {
       return sql<Bet[]>`select * from race_bets where round_id = ${roundId} and player_id = ${playerId} order by id`
+    },
+
+    /**
+     * A player's bets by round, newest first: `limit` whole rounds, before round `before` if given. A round's finishing
+     * order is stored when it opens, so the query only reads it for settled rounds. One statement, so a round that
+     * settles meanwhile is either all before or all after. (`mine` is materialized so that it's read by the player's
+     * index: with the limit in the same step, Postgres may go back through everyone's bets instead.)
+     */
+    async betRecord(playerId: string, opts: { before?: number; limit: number }): Promise<{ rounds: RecordRound[]; more: boolean }> {
+      const rows = await sql<(Pick<Bet, 'round_id' | 'ball' | 'amount' | 'status' | 'payout'> & { number: number; room_id: number; room_name: string; opens_at: Date; round_status: RecordRound['status']; result: string[] | null; jackpot: number })[]>`
+        with mine as materialized (
+          select distinct round_id from race_bets
+          where player_id = ${playerId} ${opts.before === undefined ? sql`` : sql`and round_id < ${opts.before}`}
+        ), page as (
+          select round_id from mine order by round_id desc limit ${opts.limit + 1}
+        ), share as (
+          select round_id, sum(amount)::bigint as amount from race_ledger
+          where player_id = ${playerId} and reason = 'jackpot' and round_id in (select round_id from page) group by round_id
+        )
+        select rd.id as round_id, rd.number, rd.room_id, r.name as room_name, rd.opens_at,
+          case when rd.phase in ('settled', 'void') then rd.phase else 'open' end as round_status,
+          case when rd.phase = 'settled' then rd.result end as result,
+          coalesce(s.amount, 0)::bigint as jackpot, b.ball, b.amount, b.status, b.payout
+        from page p join race_rounds rd on rd.id = p.round_id join race_rooms r on r.id = rd.room_id
+          join race_bets b on b.round_id = p.round_id and b.player_id = ${playerId}
+          left join share s on s.round_id = p.round_id
+        order by rd.id desc, b.id`
+      const rounds = new Map<number, RecordRound>()
+      for (const row of rows) {
+        let r = rounds.get(row.round_id)
+        if (!r) {
+          if (rounds.size === opts.limit) return { rounds: [...rounds.values()], more: true } // the first row of the round after the page
+          r = {
+            round_id: String(row.round_id), number: row.number, room_id: String(row.room_id), room_name: row.room_name, at: row.opens_at.getTime(),
+            status: row.round_status, order: row.result, bets: [], staked: 0, returned: 0, jackpot: row.jackpot, net: null,
+          }
+          rounds.set(row.round_id, r)
+        }
+        const { ball, amount, status, payout } = row, picks = picksOf(ball), order = r.order
+        r.bets.push({ ball, picks, amount, status, payout, places: order && picks.map((id) => order.indexOf(id) + 1) })
+        r.staked += amount
+        r.returned += status === 'refunded' ? amount : payout
+        if (r.status !== 'open') r.net = r.returned + r.jackpot - r.staked
+      }
+      return { rounds: [...rounds.values()], more: false }
     },
 
     async openBets(roundId: number) {

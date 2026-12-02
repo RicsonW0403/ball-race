@@ -8,6 +8,8 @@
 //                                            the account's wallet; on its first sign-in it takes over
 //                                            this browser's guest wallet
 //   GET    /api/game/me                      { player, account: boolean }
+//   GET    /api/game/me/bets?before=         { rounds, more }  your bets by round, newest first, 20 rounds a page (before
+//                                            a round id); order and places only for settled rounds
 //   GET    /api/game/rooms                   { rooms, server_time }           enabled rooms, for the lobby
 //   GET    /api/game/rooms/:id               { room, bets, last_bets }        a room's state (+ your bets)
 //   GET    /api/game/rooms/:id/events        server-sent events: the room on every phase change
@@ -28,6 +30,7 @@ import { HttpError, match, readJson, send } from './http.ts'
 import type { Player, Store } from './store.ts'
 
 const HISTORY_ROUNDS = 500
+const RECORD_ROUNDS = 20
 const SIGNUPS_PER_IP_PER_HOUR = 30
 const SIGNUPS_PER_HOUR = 2000
 
@@ -137,6 +140,12 @@ export function createGameApi(opts: GameApiOptions) {
     }
     if (method === 'GET' && path === '/api/game/me') {
       return send(res, 200, { player: publicPlayer(await currentPlayer(req, true)), account: Boolean(bearer(req)) }), true
+    }
+    if (method === 'GET' && path === '/api/game/me/bets') {
+      const player = await currentPlayer(req, true)
+      const before = new URLSearchParams(req.url?.split('?')[1]).get('before')
+      if (before !== null && !/^\d{1,15}$/.test(before)) throw new HttpError(400, 'before is a round id')
+      return send(res, 200, await store.betRecord(player.id, { before: before === null ? undefined : Number(before), limit: RECORD_ROUNDS })), true
     }
     if (method === 'GET' && path === '/api/game/rooms') {
       return send(res, 200, { rooms: liveEngine().list().filter((r) => r.enabled), server_time: Date.now() }), true

@@ -112,6 +112,7 @@ const authCall = async p => { const { data, error } = await p; if (error) throw 
 
 function showAccount(mode = account ? 'me' : 'signin', note = '') {
   const body = $('#account .body');
+  $('#history').hidden = true;   // it may show this wallet's bets, and the wallet may be about to change
   $('#account').hidden = false;
   if (mode === 'me') {
     body.innerHTML = `<p style="margin-top:8px">Signed in as <b>${esc(account.name || account.email)}</b> (${esc(account.email)}).</p>
@@ -183,7 +184,6 @@ async function showLobby() {
   $('#lobby').classList.add('on');
   $('#back-btn').hidden = true;
   $('#home-btn').hidden = false;
-  $('#hist-btn').hidden = true;
   drawTop({ balance: player.balance / 100, label: 'Lobby' });
   const draw = async () => {
     try {
@@ -226,7 +226,6 @@ function enterRoom(id) {
   $('#lobby').classList.remove('on');
   $('#back-btn').hidden = false;
   $('#home-btn').hidden = true;
-  $('#hist-btn').hidden = false;
   history.replaceState(null, '', `#room=${id}`);
   es = new EventSource(`${SERVER}/api/game/rooms/${id}/events`);
   es.addEventListener('room', e => onRoom(JSON.parse(e.data)));
@@ -408,9 +407,21 @@ async function loadHistory(roomId) {
   };
 }
 
+// A page of the player's bet record: the newest rounds, or the ones before round `before`.
+async function loadRecord(before) {
+  const r = await api(`/api/game/me/bets${before ? `?before=${before}` : ''}`);
+  return {
+    more: r.more,
+    rounds: r.rounds.map(x => ({
+      id: x.round_id, room: x.room_name, n: x.number, at: x.at, status: x.status, net: x.net === null ? null : x.net / 100, jackpot: x.jackpot / 100,
+      bets: x.bets.map(b => ({ picks: b.picks, stake: b.amount / 100, returned: (b.status === 'refunded' ? b.amount : b.payout) / 100, places: b.places })),
+    })),
+  };
+}
+
 export async function startRemote(server) {
   SERVER = server.replace(/\/$/, '');
-  wireChrome({ history: () => loadHistory(view.id) });
+  wireChrome({ history: () => loadHistory(view.id), record: loadRecord, inRoom: () => Boolean(view) });
   // Accounts: only when the server has Neon Auth (GET /api/status → auth). The client is loaded on demand.
   const status = await fetch(`${SERVER}/api/status`).then(r => r.json()).catch(() => null);
   if (status?.auth) {

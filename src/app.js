@@ -212,18 +212,71 @@ export function renderHistory(v) {
   if (v.onReset) $('#reset-demo').onclick = v.onReset;
 }
 
+// ---------- bet record ----------
+// v: { rounds: [{ id, room, n, at (ms), status: 'open' | 'settled' | 'void', net, jackpot,
+//      bets: [{ picks, stake, returned, places: [1 = 1st, ...] | null }] }], more, onMore(button) }   (amounts in coins)
+function renderRecord(v) {
+  const signed = n => (n >= 0 ? '+' : '−') + coins(Math.abs(n));
+  const result = r => r.status === 'open' ? '<span>Pending</span>' : r.status === 'void' ? '<span>Refunded</span>'
+    : `<span class="${r.net > 0 ? 'up' : r.net < 0 ? 'down' : ''}">${signed(r.net)}</span>`;
+  const bet = (r, b) => {
+    const single = b.picks.length === 1;
+    const picks = b.picks.map((id, i) => {
+      const d = fieldById[id], place = b.places && (b.places[i] ? ordinal(b.places[i]) : '–');
+      return `<span class="pk">${!d ? esc(id) : ballLabel(d) + (single ? `<img src="${marbleThumb(d)}" alt="">${d.name}` : '')}${place ? ` <i>${esc(place)}</i>` : ''}</span>`;
+    }).join('');
+    return `<div class="rec-bet">${picks}${r.status === 'open' ? '<i>Pending</i>' : ''}
+      <span class="of">${single ? 'Single' : 'Correct result'} · ${coins(b.stake)}${r.status === 'open' ? '' : ` → <b class="${b.returned > b.stake ? 'up' : b.returned < b.stake ? 'down' : ''}">${coins(b.returned)}</b>`}</span></div>`;
+  };
+  $('#history .body').innerHTML = !v.rounds.length ? '<p>No bets yet</p>' : v.rounds.map(r => `
+    <div class="rec-round">
+      <div class="rec-head"><span class="nm">${esc(r.room)} · #${esc(r.n)} · ${esc(new Date(r.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }))}</span>
+        ${r.jackpot ? `<span class="share">💰 +${coins(r.jackpot)}</span>` : ''}${result(r)}</div>
+      ${r.bets.map(b => bet(r, b)).join('')}
+    </div>`).join('') + (v.more ? '<button class="btn small" id="rec-more">Show more</button>' : '');
+  if (v.more) $('#rec-more').onclick = e => v.onMore(e.currentTarget);
+}
+
 // ---------- chrome ----------
-// history(): returns (or resolves to) the history view-model
-export function wireChrome({ history }) {
+// history(): returns (or resolves to) the history view-model. Server mode also has the player's bet record:
+// record(before?) resolves to a page of it, { rounds, more } as renderRecord takes them (`before`: a round's id), and
+// inRoom() says whether there is a room to show the stats of.
+export function wireChrome({ history, record, inRoom }) {
   const muteBtn = $('#mute-btn');
   muteBtn.textContent = isMuted() ? '🔇' : '🔊';
   muteBtn.onclick = () => { muteBtn.textContent = toggleMute() ? '🔇' : '🔊'; };
-  $('#hist-btn').onclick = async () => {
-    sfx.click();
+  // Counts what the dialog is asked to show (and its closing): what arrives for an earlier count is dropped.
+  let asked = 0;
+  const show = async (load, render) => {
+    const mine = ++asked;
     $('#history .body').innerHTML = '<p>Loading…</p>';
-    $('#history').hidden = false;
-    renderHistory(await history());
+    let v;
+    try { v = await load(); } catch (e) {
+      if (mine === asked) $('#history .body').innerHTML = `<p>Could not load this: ${esc(e.message)}</p>`;
+      return;
+    }
+    if (mine === asked) render(v);
   };
-  $('#history .close').onclick = () => { sfx.click(); $('#history').hidden = true; };
-  $('#history').onclick = e => { if (e.target.id === 'history') $('#history').hidden = true; };
+  const showBets = v => renderRecord({ ...v, onMore: async btn => {
+    const mine = asked;
+    btn.disabled = true;   // until the page is here: this button only ever asks for the one after `v`
+    try {
+      const next = await record(v.rounds.at(-1).id);
+      if (mine === asked) showBets({ rounds: [...v.rounds, ...next.rounds], more: next.more });
+    } catch {
+      btn.disabled = false; btn.textContent = 'Could not load more. Try again';
+    }
+  } });
+  const open = tab => {
+    const tabs = !record ? [] : inRoom() ? [['bets', 'My bets'], ['stats', 'Room stats']] : [['bets', 'My bets']];
+    const bar = $('#hist-tabs');
+    bar.hidden = !tabs.length;
+    bar.innerHTML = tabs.map(([t, label]) => `<button role="tab" data-t="${t}" aria-selected="${t === tab}">${label}</button>`).join('');
+    bar.querySelectorAll('button').forEach(b => b.onclick = () => { sfx.click(); open(b.dataset.t); });
+    if (tab === 'bets') show(record, showBets); else show(history, renderHistory);
+  };
+  const close = () => { asked++; $('#history').hidden = true; };
+  $('#hist-btn').onclick = () => { sfx.click(); $('#history').hidden = false; open(record ? 'bets' : 'stats'); };
+  $('#history .close').onclick = () => { sfx.click(); close(); };
+  $('#history').onclick = e => { if (e.target.id === 'history') close(); };
 }

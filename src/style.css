@@ -202,7 +202,19 @@ a.icon-btn { text-decoration: none; }
 .recent { display: flex; flex-direction: column; gap: 3px; font-size: 13px; font-weight: 800; }
 .rc { display: flex; align-items: center; gap: 6px; }
 .rc .nm { flex: 1; }
-#reset-demo { margin: 14px auto 2px; }
+#reset-demo, #rec-more { margin: 14px auto 2px; }
+/* the bet record: a round's line, then a line for each bet (the stake and what came back under the marbles if they don't fit beside them) */
+#hist-tabs { margin: 8px 0; }
+.rec-round { border-top: 1px solid #eadcc2; padding: 7px 0; font-weight: 800; }
+.rec-round:first-child { border-top: 0; }
+.rec-head { display: flex; align-items: baseline; gap: 8px; font-size: 13px; }
+.rec-head .nm { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.rec-head > :not(.nm) { white-space: nowrap; }
+.rec-bet { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; margin-top: 4px; font-size: 12px; }
+.rec-bet .pk { display: inline-flex; align-items: center; gap: 4px; }
+.rec-bet img { width: 20px; height: 20px; }
+.rec-bet i { font-style: normal; opacity: .65; }
+.rec-bet .of { margin-left: auto; }
 #back-btn { font-size: 26px; line-height: 1; padding-bottom: 3px; }
 
 /* ---------- lobby ---------- */
