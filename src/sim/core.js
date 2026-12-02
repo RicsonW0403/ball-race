@@ -73,8 +73,8 @@ export function raceMiss(times, track) {
 }
 
 // A random course order (module list) from a random source. With a track: its obstacles plus the slow zone
-// and boost pads at random places (the course never starts with one, and two zones are only side by side
-// when there are more zones than obstacles to put between them).
+// and boost pads at random places, always with an obstacle between two of them (so a course with few
+// obstacles may start or end with a zone).
 // Without: the course used before there were tracks.
 export function drawCourse(rand = Math.random, { modules = RACE.modules, spirals = RACE.spirals, track = null } = {}) {
   const T = TRACKS[track];
@@ -93,17 +93,13 @@ function trackCourse(T, rand) {
   const out = randomCourse(T.obstacles, rand, T.spirals);
   const zones = ['slow', ...Array(T.boosts).fill('boost')];
   for (let i = zones.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [zones[i], zones[j]] = [zones[j], zones[i]]; }
-  for (const z of zones) {
-    // a gap after an obstacle, not before the first one and if possible not next to another zone
-    let gaps = [];
-    for (let g = 1; g <= out.length; g++) if (!ZONES.has(out[g - 1]) && !ZONES.has(out[g])) gaps.push(g);
-    if (!gaps.length) gaps = Array.from({ length: out.length }, (_, g) => g + 1);
-    const at = gaps[Math.floor(rand() * gaps.length)];
-    out.splice(at, 0, z);
-  }
+  // one zone in each of zones.length different gaps around the obstacles (the ends count), so an obstacle always
+  // separates two zones
+  const gaps = Array.from({ length: out.length + 1 }, (_, g) => g);
+  while (gaps.length > zones.length) gaps.splice(Math.floor(rand() * gaps.length), 1);
+  for (let i = gaps.length - 1; i >= 0; i--) out.splice(gaps[i], 0, zones[i]);   // from the end, so earlier gaps keep their place
   return out;
 }
-const ZONES = new Set(['slow', 'boost']);
 
 // Yield to the event loop without setTimeout's 4 ms clamp (works in browsers and Node).
 const chan = new MessageChannel(), waiting = [];

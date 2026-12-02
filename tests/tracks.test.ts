@@ -13,7 +13,7 @@ it('the server and the simulation know the same tracks', () => {
   expect(Object.keys(TRACKS)).toEqual([...SERVER_TRACKS])
 })
 
-it('every course has its obstacles, one slow zone and its boost pads, and starts with an obstacle', () => {
+it('every course has its obstacles, one slow zone and its boost pads, never two zones in a row', () => {
   const rand = rng(7)
   for (const [id, T] of Object.entries(TRACKS) as [string, any][]) {
     for (let i = 0; i < 200; i++) {
@@ -23,9 +23,7 @@ it('every course has its obstacles, one slow zone and its boost pads, and starts
       expect(order.filter((k) => k === 'boost')).toHaveLength(T.boosts)
       expect(order.filter((k) => OBSTACLES.includes(k))).toHaveLength(T.obstacles)
       expect(order.filter((k) => k === 'spiral')).toHaveLength(T.spirals)
-      expect(zone(order[0])).toBe(false)
-      // zones sit apart whenever there are enough obstacles to go between them
-      if (T.obstacles > T.boosts) order.forEach((k, j) => { if (j) expect(zone(k) && zone(order[j - 1])).toBe(false) })
+      order.forEach((k, j) => { if (j) expect(zone(k) && zone(order[j - 1])).toBe(false) })
       if (T.run) {
         const run = courseRun(order, T.levels)
         expect(run).toBeGreaterThanOrEqual(T.run[0])
