@@ -15,6 +15,7 @@
 4. A note on Correct result that it does not win the jackpot.
 5. The jackpot is shared among Single bets on the winner in proportion to stake: share = stake ÷ total winning stake (10 and 90 → 10% and 90%).
 6. The course rules give an estimated end time.
+7. (Added during the work, 2026-12-02.) The race timer and the finish times in the standings rows show 2 decimal places.
 
 User decision: admins **choose and reorder**. The track fixes how many pieces: Short 1 obstacle + 1 slow zone + 1 boost pad, Medium 2 + 1 + 2, Long 4 (one a Spiral Drop) + 1 + 2; two zones are never side by side; a course that can't finish in its track's time is refused.
 
@@ -178,9 +179,9 @@ it('piece names match the race commentary', () => { for (const p of PIECES) expe
 
 **Interfaces:** `race.play({ picks, follow, sequences, onDone, goAt })`: `picks` = marbles with Single bets (red rows, stars, tags), `follow` = the marble the camera button jumps to, `sequences: string[][]` = sequences by stake, at most 3. `src/app.js` gains `singlesOf(bets)` and `sequencesOf(bets)`; `marblesOf` keeps its meaning and gives `follow`.
 
-- [ ] **Step 1: Failing test** in `tools/bet-test.mjs`: with bets `sol-moss-jam` 20, `moss-sol` 10 and Single `moss` 10, the race screen shows two `.seq-col` columns, biggest stake first, numbers `4 3 5` and `3 4`, each cell's computed background equal to a `.st.me` row's; only `moss`'s row is `.me`; at 390×800 `.seq-col` overlaps no `.standings` row and stays left of `.race-timer`; with no sequences there is no column. In the Correct result tab the panel shows `Correct result bets don't win the Best Run jackpot`; in Single it does not.
+- [ ] **Step 1: Failing test** in `tools/bet-test.mjs`: with bets `sol-moss-jam` 20, `moss-sol` 10 and Single `moss` 10, the race screen shows two `.seq-col` columns, biggest stake first, numbers `4 3 5` and `3 4`, each cell's computed background equal to a `.st.me` row's; only `moss`'s row is `.me`; at 390×800 `.seq-col` overlaps no `.standings` row and stays left of `.race-timer`; with no sequences there is no column. The timer reads `0.00s` before the start and matches `/^\d+\.\d\ds$/` while racing; a finished row's `.t` matches the same. In the Correct result tab the panel shows `Correct result bets don't win the Best Run jackpot`; in Single it does not.
 - [ ] **Step 2: Run** against `npm run dev -- --port 5199` (with `DATABASE_URL= DATABASE_URL_UNPOOLED=`) → FAIL.
-- [ ] **Step 3: Implement.** Standings and columns sit in one flex row; a cell is as tall as a row, so position *n* lines up with rank *n*.
+- [ ] **Step 3: Implement.** Standings and columns sit in one flex row; a cell is as tall as a row, so position *n* lines up with rank *n*. Timer and standings finish times use `toFixed(2)`.
 - [ ] **Step 4: Run** it, `tools/remote-test.mjs` against a throwaway database (Long room, 60 s betting), and `npm run build` → PASS. Look at 390×844 and 1280×800. **Step 5: Commit** `Race screen shows Correct result picks`
 
 ---
