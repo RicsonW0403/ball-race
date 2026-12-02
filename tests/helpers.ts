@@ -54,11 +54,12 @@ export function fakeAuth() {
   }
 }
 
-/** The real app (API + static files) on a random local port, with the room engine off. */
-export async function startServer(opts: { databaseUrl?: string; adminEmail?: string; auth?: ReturnType<typeof fakeAuth>; adminServiceKey?: string; adminPortalUrl?: string; rateLimitPerMinute?: number } = {}) {
+/** The real app (API + static files) on a random local port, with the room engine off unless asked for. */
+export async function startServer(opts: { databaseUrl?: string; engine?: boolean; adminEmail?: string; auth?: ReturnType<typeof fakeAuth>; adminServiceKey?: string; adminPortalUrl?: string; rateLimitPerMinute?: number } = {}) {
   const api = createApi({
     databaseUrl: opts.databaseUrl,
-    engine: false,
+    engine: opts.engine ?? false,
+    simWorkers: 1,
     simDir: join(root, 'server', 'sim'),
     adminEmail: opts.adminEmail,
     adminServiceKey: opts.adminServiceKey,

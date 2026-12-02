@@ -9,9 +9,12 @@
 //                                            this browser's guest wallet
 //   GET    /api/game/me                      { player, account: boolean }
 //   GET    /api/game/rooms                   { rooms, server_time }           enabled rooms, for the lobby
-//   GET    /api/game/rooms/:id               { room, bets }                   a room's state (+ your bets)
+//   GET    /api/game/rooms/:id               { room, bets, last_bets }        a room's state (+ your bets)
 //   GET    /api/game/rooms/:id/events        server-sent events: the room on every phase change
-//   POST   /api/game/rooms/:id/bets          { ball, amount, round_id } → { balance, bets }
+//   POST   /api/game/rooms/:id/bets          { picks, amount, round_id } → { balance, bets }; one pick is a
+//                                            Single bet (or { ball }), 2-7 in finishing order Correct result
+//   POST   /api/game/rooms/:id/bets/double   { round_id, staked (cents) }  double every open stake
+//   POST   /api/game/rooms/:id/bets/repeat   { round_id }  the last settled round's bets in this room again
 //   DELETE /api/game/rooms/:id/bets          take back your stakes in the open round
 //   GET    /api/game/rooms/:id/history       per-marble stats and recent rounds
 //   GET    /api/game/rounds/:id/recording    the race recording (gzipped binary)
@@ -19,6 +22,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { bearer, type Auth } from './auth.ts'
+import { picksOf, selectionKey } from './bets.ts'
 import type { RoomEngine } from './engine.ts'
 import { HttpError, match, readJson, send } from './http.ts'
 import type { Player, Store } from './store.ts'
@@ -36,6 +40,7 @@ export interface GameApiOptions {
   ipOf: (req: IncomingMessage) => string
 }
 
+const publicBet = (b: { ball: string; amount: number }) => ({ ball: b.ball, picks: picksOf(b.ball), amount: b.amount })
 const publicPlayer = (p: Player) => ({ id: p.id, name: p.name, balance: p.balance })
 
 /** Ids in URLs are numbers; anything else can't match a room or round. */
@@ -101,6 +106,13 @@ export function createGameApi(opts: GameApiOptions) {
     allSignups.count++
   }
 
+  /** The round taking bets in a room, if it's the one the player means. */
+  function openRound(roomId: number, roundId: unknown) {
+    const open = liveEngine().openRound(roomId)
+    if (!open || String(open.round.id) !== String(roundId)) throw new HttpError(400, 'Betting is closed for this round')
+    return open.round
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse, path: string): Promise<boolean> {
     const method = req.method ?? 'GET'
     let p: Record<string, string> | null
@@ -136,9 +148,10 @@ export function createGameApi(opts: GameApiOptions) {
       const view = engine.view(room)
       const player = await currentPlayer(req, false)
       const bets = player && room.round
-        ? (await store.betsOf(room.round.id, player.id)).map((b) => ({ ball: b.ball, amount: b.amount, status: b.status, payout: b.payout }))
+        ? (await store.betsOf(room.round.id, player.id)).map((b) => ({ ...publicBet(b), status: b.status, payout: b.payout }))
         : []
-      return send(res, 200, { room: view, bets }), true
+      const last = player && room.round ? await store.lastBets(player.id, room.id, room.round.id) : []
+      return send(res, 200, { room: view, bets, last_bets: last.map(publicBet) }), true
     }
     if (method === 'GET' && (p = match('/api/game/rooms/:id/events', path))) {
       const engine = liveEngine()
@@ -165,26 +178,38 @@ export function createGameApi(opts: GameApiOptions) {
       })
       return true
     }
+    if (method === 'POST' && (p = match('/api/game/rooms/:id/bets/:action', path)) && (p.action === 'double' || p.action === 'repeat')) {
+      const roomId = numId(p.id)
+      const player = await currentPlayer(req, true)
+      const body = await readJson(req, 2_000)
+      const round = openRound(roomId, body.round_id)
+      const bet = { playerId: player.id, roundId: round.id, maxPerRound: round.rules.max_bet_per_round }
+      const r = p.action === 'double'
+        ? await store.doubleBets({ ...bet, expected: Number(body.staked ?? -1) })
+        : await store.repeatBets({ ...bet, roomId })
+      return send(res, 200, { balance: r.balance, bets: r.bets.map(publicBet) }), true
+    }
     if ((p = match('/api/game/rooms/:id/bets', path)) && (method === 'POST' || method === 'DELETE')) {
       const roomId = numId(p.id)
       const player = await currentPlayer(req, true)
-      const open = liveEngine().openRound(roomId)
       if (method === 'DELETE') {
+        const open = liveEngine().openRound(roomId)
         if (!open) throw new HttpError(400, 'Betting is closed for this round')
         const r = await store.clearBets(player.id, open.round.id)
         return send(res, 200, { balance: r.balance, bets: [] }), true
       }
       const body = await readJson(req, 2_000)
-      if (!open || String(open.round.id) !== String(body.round_id)) throw new HttpError(400, 'Betting is closed for this round')
-      const { rules } = open.round
-      if (typeof body.ball !== 'string' || !rules.field.includes(body.ball)) throw new HttpError(400, 'Unknown marble')
+      const round = openRound(roomId, body.round_id)
+      const { rules } = round
+      const ball = selectionKey(body.picks ?? [body.ball], rules.field)
+      if (!ball) throw new HttpError(400, 'Unknown marble')
       if (typeof body.amount !== 'number' || !rules.chips.includes(body.amount)) {
         throw new HttpError(400, `Bets are made with chips of ${rules.chips.join(', ')}`)
       }
       const r = await store.placeBet({
-        playerId: player.id, roundId: open.round.id, roomId, ball: body.ball, amount: Math.round(body.amount * 100), maxPerRound: rules.max_bet_per_round,
+        playerId: player.id, roundId: round.id, roomId, ball, amount: Math.round(body.amount * 100), maxPerRound: rules.max_bet_per_round,
       })
-      return send(res, 200, { balance: r.balance, bets: r.bets.map((b) => ({ ball: b.ball, amount: b.amount })) }), true
+      return send(res, 200, { balance: r.balance, bets: r.bets.map(publicBet) }), true
     }
     if (method === 'GET' && (p = match('/api/game/rooms/:id/history', path))) {
       const room = await store.room(numId(p.id))
@@ -236,7 +261,7 @@ export function createGameApi(opts: GameApiOptions) {
       const bets = await store.betsOf(numId(p.id), player.id)
       return send(res, 200, {
         player: publicPlayer(player),
-        bets: bets.map((b) => ({ ball: b.ball, amount: b.amount, status: b.status, payout: b.payout, place: b.place })),
+        bets: bets.map((b) => ({ ...publicBet(b), status: b.status, payout: b.payout, place: b.place })),
       }), true
     }
     return false

@@ -30,6 +30,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { atLeast, hasServiceKey, type Admin, type Admins, type Role } from './admins.ts'
+import { picksOf } from './bets.ts'
 import type { RoomEngine } from './engine.ts'
 import { numId } from './game-api.ts'
 import { HttpError, match, readJson, requireJson, send } from './http.ts'
@@ -268,7 +269,7 @@ export function createAdminApi(opts: AdminApiOptions) {
           ledger: ledger.map((l) => ({ ...l, round_id: l.round_id === null ? null : String(l.round_id), created_at: time(l.created_at) })),
           bets: bets.map((b) => ({
             id: String(b.id), room_id: String(b.room_id), room_name: b.room_name, round_id: String(b.round_id), round_number: b.round_number,
-            ball: b.ball, amount: b.amount, payout: b.payout, place: b.place, status: b.status, created_at: time(b.created_at),
+            ball: b.ball, picks: picksOf(b.ball), amount: b.amount, payout: b.payout, place: b.place, status: b.status, created_at: time(b.created_at),
           })),
         }
       },
