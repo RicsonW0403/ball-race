@@ -214,8 +214,8 @@ export function createAdminApi(opts: AdminApiOptions) {
       run: async ({ req, admin }) => {
         const b = await readJson(req, 8_000)
         if (typeof b.version !== 'number') throw new HttpError(400, 'version is required')
-        const rules = parseRules(b.rules)
         const before = (await store.rules()).rules
+        const rules = parseRules(b.rules, before)
         const note = typeof b.note === 'string' && b.note.trim() ? b.note.trim() : 'Changed the game rules'
         const saved = await store.saveRules(rules, b.version, note, actor(admin))
         await store.log(actor(admin), 'rules.save', `version ${saved.version}`, diff(before, rules))

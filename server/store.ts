@@ -452,8 +452,9 @@ export function createStore(sql: Sql) {
     },
 
     async rulesHistory(limit: number) {
-      return sql<{ id: number; note: string; admin_email: string | null; created_at: Date; rules: GameRules }[]>`
+      const rows = await sql<{ id: number; note: string; admin_email: string | null; created_at: Date; rules: unknown }[]>`
         select id, note, admin_email, created_at, rules from race_config_revisions order by id desc limit ${limit}`
+      return rows.map((r) => ({ ...r, rules: storedRules(r.rules) })) // a version from before a rule shows that rule's default
     },
 
     async revision(id: number) {

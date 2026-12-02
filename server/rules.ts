@@ -19,6 +19,8 @@ export interface GameRules {
   result_seconds: number
   /** Stake multiplier for 1st, 2nd, 3rd ... place, in percent (300 = ×3). Places after the list lose. */
   payouts_pct: number[]
+  /** Correct result bets: stake multiplier for 2, 3 ... 7 marbles in exact order, in percent (2000 = ×20). */
+  exact_payouts_pct: number[]
   /** Bet sizes players can tap, in coins. */
   chips: number[]
   /** Cents one player may stake in one round. */
@@ -58,6 +60,7 @@ export const DEFAULT_RULES: GameRules = {
   countdown_seconds: 3,
   result_seconds: 7,
   payouts_pct: [300, 150, 110],
+  exact_payouts_pct: [2000, 10100, 36300, 99900, 200000, 400000],
   chips: [10, 50, 100, 500],
   max_bet_per_round: 500_000,
   jackpot_base: 20_000,
@@ -87,6 +90,7 @@ const LABELS: Record<string, string> = {
   countdown_seconds: 'Countdown',
   result_seconds: 'Results pause',
   payouts_pct: 'Payouts',
+  exact_payouts_pct: 'Correct result payouts',
   chips: 'Chips',
   max_bet_per_round: 'Max stake per round',
   jackpot_base: 'Jackpot start',
@@ -99,6 +103,7 @@ const CHECKS: Record<keyof GameRules, Check> = {
   countdown_seconds: int(1, 10),
   result_seconds: int(3, 60),
   payouts_pct: intList(0, 10_000, 1, FIELD.length),
+  exact_payouts_pct: intList(0, 500_000, FIELD.length - 1, FIELD.length - 1), // max × the largest stake stays a safe integer
   chips: intList(1, 1_000_000, 1, 8),
   max_bet_per_round: int(1, 100_000_000_00),
   jackpot_base: int(0, 100_000_000_00),
@@ -108,15 +113,18 @@ const CHECKS: Record<keyof GameRules, Check> = {
 
 const KEYS = Object.keys(CHECKS) as (keyof GameRules)[]
 
-/** Full rules from an admin save: every field required and in range; unknown fields refused. */
-export function parseRules(input: unknown): GameRules {
+/**
+ * Full rules from an admin save: every field required and in range; unknown fields refused.
+ * The correct result payouts may be missing (an admin page from before them): `current`'s are kept.
+ */
+export function parseRules(input: unknown, current: GameRules): GameRules {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) throw new HttpError(400, 'rules must be an object')
   const o = input as Record<string, unknown>
   for (const k of Object.keys(o)) if (!(k in CHECKS)) throw new HttpError(400, `Unknown rule: ${k}`)
   const out = {} as Record<string, unknown>
   for (const k of KEYS) {
-    if (!(k in o)) throw new HttpError(400, `${LABELS[k]} is missing`)
-    out[k] = CHECKS[k](o[k], k)
+    if (!(k in o) && k !== 'exact_payouts_pct') throw new HttpError(400, `${LABELS[k]} is missing`)
+    out[k] = k in o ? CHECKS[k](o[k], k) : current[k]
   }
   return out as unknown as GameRules
 }

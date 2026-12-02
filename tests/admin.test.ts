@@ -178,6 +178,30 @@ describe('rules', () => {
     expect((await owner.put('/api/admin/rules', { rules: missing, version: json.version })).status).toBe(400)
   })
 
+  it('a save without the correct result payouts (an older admin) keeps the current ones', async () => {
+    const r0 = (await owner.get('/api/admin/rules')).json
+    const r1 = await owner.put('/api/admin/rules', { rules: { ...r0.rules, exact_payouts_pct: [2000, 10100, 36300, 99900, 200000, 300000] }, version: r0.version })
+    expect(r1.status).toBe(200)
+    const { exact_payouts_pct: _x, ...older } = r1.json.rules
+    const r2 = await owner.put('/api/admin/rules', { rules: older, version: r1.json.version })
+    expect(r2.status).toBe(200)
+    expect(r2.json.rules.exact_payouts_pct).toEqual([2000, 10100, 36300, 99900, 200000, 300000])
+  })
+
+  it('refuses bad correct result payouts', async () => {
+    const { json } = await owner.get('/api/admin/rules')
+    for (const bad of [[1, 2, 3, 4, 5], [1, 2, 3, 4, 5, 6, 7], [-1, 2, 3, 4, 5, 6], [1, 2, 3, 4, 5, 500_001]]) {
+      expect((await owner.put('/api/admin/rules', { rules: { ...json.rules, exact_payouts_pct: bad }, version: json.version })).status).toBe(400)
+    }
+  })
+
+  it('history fills in rules that versions saved before them lack', async () => {
+    const { exact_payouts_pct: _x, ...older } = DEFAULT_RULES
+    const [{ id }] = await sql`insert into race_config_revisions (rules, note) values (${sql.json(older as never)}, 'old') returning id`
+    const entry = (await owner.get('/api/admin/rules/history')).json.history.find((h: { id: number }) => h.id === id)
+    expect(entry.rules.exact_payouts_pct).toEqual([2000, 10100, 36300, 99900, 200000, 400000])
+  })
+
   it('room overrides are checked the same way and can be cleared', async () => {
     const [room] = await store.addRooms(1, { jackpot: 20_000 })
     expect((await owner.post(`/api/admin/rooms/${room.id}`, { overrides: { bet_seconds: 500 } })).status).toBe(400)
