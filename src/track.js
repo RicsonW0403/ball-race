@@ -9,6 +9,7 @@ import { rng } from './rng.js';
 
 export const MARBLE_R = 0.2;
 export const TRACK_W = 4.5;   // wide enough that the track fills the camera's view
+export const ZONE_W = TRACK_W / 3;   // a speed zone's strip: a third of the track, anywhere across it
 const K = TRACK_W / 3;         // modules were first laid out for a 3-unit track; lateral sizes scale by this
 const WALL_T = 0.15, WALL_H = 0.75, BOARD_T = 0.2;   // rails clear a marble kicked up at race pace
 export const GROUP = { BOARD: 1, OBST: 2, MARBLE: 4 };
@@ -119,7 +120,7 @@ export class Course {
     this.segments = [];
     this.bodies = [];
     this.dampZones = [];   // { seg, z0, z1 } in local coords
-    this.paceZones = [];   // { seg, z0, z1, mult }: slow zones and boost pads (see paceAt)
+    this.paceZones = [];   // { seg, z0, z1, x, w, mult }: slow zones and boost pads (see paceAt)
     this.legs = [];        // trestle-leg tops; legs are built once the floor height is known
     this.bowls = [];       // spiral bowls (mid-course ones and the final funnel), see bowlAt()
     // Visuals are grouped into bands: band 2i = level i, band 2i+1 = the hairpin from level i to i+1.
@@ -460,14 +461,16 @@ export class Course {
   mod_boost() { this.zone('boost'); }
   zone(kind) {
     const [L, sl] = DIMS[kind], seg = this.addSegment(kind, L, sl), [a, b] = ZONE_STRIP[kind];
-    const strip = new THREE.Mesh(new THREE.PlaneGeometry(TRACK_W, b - a), new THREE.MeshStandardMaterial({ map: zoneTex(kind, TRACK_W, b - a), roughness: 0.7 }));
-    strip.rotation.x = -Math.PI / 2; strip.position.set(0, 0.006, -(a + b) / 2); strip.receiveShadow = true;
+    const x = this.rnd(-1, 1) * (TRACK_W - ZONE_W) / 2;
+    const strip = new THREE.Mesh(new THREE.PlaneGeometry(ZONE_W, b - a), new THREE.MeshStandardMaterial({ map: zoneTex(kind, ZONE_W, b - a), roughness: 0.7 }));
+    strip.rotation.x = -Math.PI / 2; strip.position.set(x, 0.006, -(a + b) / 2); strip.receiveShadow = true;
     seg.group.add(strip);
-    this.paceZones.push({ seg, z0: -a, z1: -b, mult: ZONE_PACE[kind] });
-    // a sign arch over the start of the strip
-    const post = (x) => this.box(seg, x, 0.55, -a + 0.1, 0.1, 1.1, 0.1, { mat: this.matDark });
+    this.paceZones.push({ seg, z0: -a, z1: -b, x, w: ZONE_W, mult: ZONE_PACE[kind] });
+    // a sign arch over the start of the strip: posts at the walls, a thin beam between them, the board above the strip
+    const post = (px) => this.box(seg, px, 0.55, -a + 0.1, 0.1, 1.1, 0.1, { mat: this.matDark });
     post(-TRACK_W / 2 - 0.02); post(TRACK_W / 2 + 0.02);
-    this.box(seg, 0, 1.2, -a + 0.1, 2.4, 0.5, 0.08, { mat: [this.matStick, this.matStick, this.matStick, this.matStick, zoneSign(kind), zoneSign(kind)] });
+    this.box(seg, 0, 1.12, -a + 0.1, TRACK_W + 0.1, 0.06, 0.05, { mat: this.matDark });
+    this.box(seg, x, 1.2, -a + 0.1, ZONE_W, 0.5, 0.08, { mat: [this.matStick, this.matStick, this.matStick, this.matStick, zoneSign(kind), zoneSign(kind)] });
   }
 
   // Carved snake grooves: fixed serpentine lanes side by side (three on a 3-unit track, five on 4.5). Each marble picks a lane at the mouth
@@ -990,7 +993,7 @@ export class Course {
     const local = _v;
     for (const z of this.paceZones) {
       local.copy(pos).sub(z.seg.origin).applyQuaternion(z.seg.inv);
-      if (local.z <= z.z0 && local.z >= z.z1 && Math.abs(local.x) < TRACK_W / 2 + 0.1 && local.y < 0.6 && local.y > -0.6) return z.mult;
+      if (local.z <= z.z0 && local.z >= z.z1 && Math.abs(local.x - z.x) < z.w / 2 && local.y < 0.6 && local.y > -0.6) return z.mult;
     }
     return 1;
   }
@@ -1028,18 +1031,19 @@ function signMat(text) {
 
 // Speed zone strip: red and white bands with SLOW, or yellow chevrons pointing downhill on dark blue.
 function zoneTex(kind, w, l) {
-  const px = 64, [c, g] = makeCanvas(Math.round(w * px), Math.round(l * px));
+  const px = 128, [c, g] = makeCanvas(Math.round(w * px), Math.round(l * px));
   const W = c.width, H = c.height;   // canvas top = uphill end of the strip
   if (kind === 'slow') {
     for (let y = 0, i = 0; y < H; y += 40, i++) { g.fillStyle = i % 2 ? '#f4f1ea' : '#d8262f'; g.fillRect(0, y, W, 40); }
-    g.fillStyle = 'rgba(216,38,47,.9)'; g.fillRect(W * 0.2, H * 0.36, W * 0.6, H * 0.28);
-    g.fillStyle = '#fff'; g.font = `900 ${Math.round(H * 0.2)}px system-ui, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = 'rgba(216,38,47,.9)'; g.fillRect(W * 0.06, H * 0.36, W * 0.88, H * 0.28);
+    g.fillStyle = '#fff'; g.font = `900 ${Math.round(Math.min(H * 0.2, W * 0.17))}px system-ui, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
     g.fillText('SLOW ÷2', W / 2, H / 2);
   } else {
     g.fillStyle = '#1d2f6f'; g.fillRect(0, 0, W, H);
     g.fillStyle = '#ffd21f';
-    for (let y = 20; y < H - 40; y += 70) for (const cx of [W * 0.22, W * 0.5, W * 0.78]) {
-      g.beginPath(); g.moveTo(cx - 60, y); g.lineTo(cx, y + 45); g.lineTo(cx + 60, y); g.lineTo(cx + 60, y + 22); g.lineTo(cx, y + 67); g.lineTo(cx - 60, y + 22); g.closePath(); g.fill();
+    for (let y = 20; y < H - 40; y += 70) {
+      const cx = W / 2, hw = W * 0.3;
+      g.beginPath(); g.moveTo(cx - hw, y); g.lineTo(cx, y + 45); g.lineTo(cx + hw, y); g.lineTo(cx + hw, y + 22); g.lineTo(cx, y + 67); g.lineTo(cx - hw, y + 22); g.closePath(); g.fill();
     }
     g.fillStyle = '#ff7a1a'; g.fillRect(0, 0, 12, H); g.fillRect(W - 12, 0, 12, H);
   }
@@ -1048,10 +1052,10 @@ function zoneTex(kind, w, l) {
 }
 
 function zoneSign(kind) {
-  const [c, g] = makeCanvas(512, 108);
-  g.fillStyle = kind === 'slow' ? '#d8262f' : '#1d2f6f'; g.fillRect(0, 0, 512, 108);
-  g.fillStyle = kind === 'slow' ? '#fff' : '#ffd21f'; g.font = '900 72px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillText(kind === 'slow' ? 'SLOW ÷2' : 'BOOST ×2', 256, 58);
+  const [c, g] = makeCanvas(384, 128);   // the board is ZONE_W x 0.5: three to one
+  g.fillStyle = kind === 'slow' ? '#d8262f' : '#1d2f6f'; g.fillRect(0, 0, 384, 128);
+  g.fillStyle = kind === 'slow' ? '#fff' : '#ffd21f'; g.font = '900 58px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(kind === 'slow' ? 'SLOW ÷2' : 'BOOST ×2', 192, 68);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   return new THREE.MeshStandardMaterial({ map: t, roughness: 0.6 });
 }
