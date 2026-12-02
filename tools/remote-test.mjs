@@ -3,6 +3,8 @@
 //   when the panel was out of date, and Cancel bet refunds it; entering a room in its betting window and tapping a marble places a real bet;
 //   the race plays back in step with the server's clock (checked against race_starts_at); a second
 //   browser that joins mid-race is at the same race time; the results panel's balance matches the server.
+// Needs a betting window of about 60 s (game rules), and a Long room: a Short race can be over before the second
+// headless browser has loaded.
 // Usage: node tools/remote-test.mjs [shotsPrefix]   (`npm run dev -- --port 5199` with DATABASE_URL set, so the dev server runs the rooms)
 import { chromium } from 'playwright';
 const shots = process.argv[2];
