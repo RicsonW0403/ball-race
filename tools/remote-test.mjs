@@ -2,8 +2,8 @@
 //   lobby lists the rooms; a Correct result bet through the panel survives a reload, ×2 doubles it once even
 //   when the panel was out of date, and Cancel bet refunds it; entering a room in its betting window and tapping a marble places a real bet;
 //   the race plays back in step with the server's clock (checked against race_starts_at); a second
-//   browser that joins mid-race is at the same race time; after a reload mid-race the race screen shows the bets
-//   again; the results panel's balance matches the server.
+//   browser that joins mid-race is at the same race time, even when the request for its bets never answers; after a
+//   reload mid-race the race screen shows the bets again; the results panel's balance matches the server.
 // Needs a betting window of about 60 s (game rules), and a Long room: a Short race can be over before the second
 // headless browser has loaded.
 // Usage: node tools/remote-test.mjs [shotsPrefix]   (`npm run dev -- --port 5199` with DATABASE_URL set, so the dev server runs the rooms)
@@ -86,21 +86,23 @@ const sync = await a.evaluate(() => { const r = __game.view.round; return { t: _
 check('playback in step with the server clock (±0.5 s)', Math.abs(sync.t - sync.expected) < 0.5, sync);
 if (shots) await a.screenshot({ path: `${shots}_race.png` });
 
-// a second player joins mid-race
+// a second player joins mid-race, and the request for their bets never answers
 const b = await open();
+let held = 0;
+await b.route(`**/api/game/rooms/${roomId}`, () => { held++; });
 await b.goto(`${URL}#room=${roomId}`);
-await b.waitForFunction(() => window.__game?.race?.state === 'racing' && __game.race.time > 1, null, { timeout: 30000, polling: 250 });
+await b.waitForFunction(() => window.__game?.race?.state === 'racing' && __game.race.time > 1, null, { timeout: 30000, polling: 250 }).catch(() => {});
+check('a bets request that never answers does not keep the race off the screen', held === 1 && (await b.evaluate(() => __game.race.state)) === 'racing', { held, state: await b.evaluate(() => __game.race.state) });
 const [ta, tb] = await Promise.all([a.evaluate(() => __game.race.time), b.evaluate(() => __game.race.time)]);
 check('late joiner is at the same race time (±0.5 s)', Math.abs(ta - tb) < 0.5, { ta, tb });
 const pa = await a.evaluate(() => __game.race.marbles.map(m => m.def.id + ':' + m.place).join());
 const pb = await b.evaluate(() => __game.race.marbles.map(m => m.def.id + ':' + m.place).join());
 check('both see the same cast', pa === pb, { pa, pb });
 
-// reloading mid-race: the race screen waits for the bets, even when they come after the recording
+// reloading mid-race: the race screen waits for the bets (for a moment) when they come after the recording
 await b.close();   // (two pages rendering in software are too slow for what is left of the race)
 await a.route(`**/api/game/rooms/${roomId}`, async r => {
   await a.waitForFunction(() => window.__game?.race?.sim, null, { timeout: 20000, polling: 50 });
-  await a.waitForTimeout(500);
   await r.continue();
 });
 await a.reload();

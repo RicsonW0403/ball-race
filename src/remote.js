@@ -276,13 +276,14 @@ function startRound(v) {
   race.hud.hidden = true; race.hud.innerHTML = '';
   race.stage({ lineup: FIELD.filter(d => r.rules.field.includes(d.id)), seed: r.seed, order: r.order, track: r.rules.track ?? null });
   if (!chip || !r.rules.chips.includes(chip)) chip = r.rules.chips[0];
-  // pick up bets made before a reload (the race screen shows them, so it waits for them)
-  rs.betsP = api(`/api/game/rooms/${v.id}`).then(({ bets, last_bets }) => {
+  // pick up bets made before a reload (the race screen shows them, so it waits for them, for 1.5 s at most)
+  const bets = api(`/api/game/rooms/${v.id}`).then(({ bets, last_bets }) => {
     if (rs?.id !== r.id) return;
     rs.bets = stakesOf(bets.filter(b => b.status === 'open' || b.status === 'won' || b.status === 'lost'));
     rs.lastBets = stakesOf(last_bets ?? []);
     renderBetPanel();
   }).catch(() => {});
+  rs.betsP = Promise.race([bets, new Promise(done => setTimeout(done, 1500))]);
   // joined after the race already ended: just wait for the next round
   if (r.phase === 'settled') { rs.raceDone = true; }
 }
