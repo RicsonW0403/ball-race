@@ -119,7 +119,7 @@ a.icon-btn { text-decoration: none; }
 .bet-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--red), var(--gold)); transform-origin: left; }
 .odds { font-size: 12px; font-weight: 700; opacity: .8; }
 .jackpot { font-size: 12px; font-weight: 700; background: linear-gradient(90deg, #fff1c2, #ffe08a); border-radius: 10px; padding: 5px 9px; }
-.balls { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; overflow-y: auto; }
+.balls { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; overflow-y: auto; padding: 6px 4px 0 0; flex: 0 1 auto; min-height: 96px; }
 .ball { display: flex; align-items: center; gap: 6px; background: #fff; border: 0; border-radius: 14px; padding: 5px 8px 5px 6px; text-align: left;
   box-shadow: 0 2px 0 rgba(0,0,0,.12); position: relative; transition: transform .08s; }
 .ball:active { transform: scale(.97); }
@@ -128,6 +128,7 @@ a.icon-btn { text-decoration: none; }
 .ball .info b { font-size: 14px; }
 .ball .info small { font-size: 10px; font-weight: 700; opacity: .6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ball.has { box-shadow: inset 0 0 0 3px var(--gold), 0 2px 0 rgba(0,0,0,.12); }
+.ball .stake.pos { background: var(--ink); }
 .ball .stake { position: absolute; top: -6px; right: -4px; background: var(--red); color: #fff; font-size: 11px; font-weight: 1000; border-radius: 999px; padding: 2px 7px; box-shadow: 0 2px 4px rgba(0,0,0,.25); }
 .bet-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .chips { display: flex; gap: 6px; }
@@ -136,8 +137,19 @@ a.icon-btn { text-decoration: none; }
 .chip[data-c="50"] { background: #2fae5a; } .chip[data-c="100"] { background: #e23b3b; } .chip[data-c="500"] { background: #1f1a2e; }
 .chip.sel { outline: 3px solid var(--gold); outline-offset: 2px; transform: translateY(-2px); }
 .chip.poor { opacity: .4; }
-.chip.clear { width: auto; border-radius: 12px; padding: 0 10px; background: #eadcc2; color: var(--ink); border: 0; font-size: 13px; }
-.chip.clear:disabled { opacity: .4; }
+.bet-method { display: flex; gap: 4px; background: #eadcc2; border-radius: 12px; padding: 3px; }
+.bet-method button { flex: 1; border: 0; border-radius: 9px; padding: 6px; background: none; color: var(--ink); font-weight: 900; font-size: 13px; }
+.bet-method [aria-selected="true"] { background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.2); }
+.slip { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 800; }
+.slip[hidden] { display: none; }
+.slip .line { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.slip .place { border: 0; border-radius: 12px; padding: 8px 14px; background: var(--red); color: #fff; font-weight: 900; font-size: 13px; white-space: nowrap; }
+.slip .placed { display: flex; gap: 4px; overflow-x: auto; }
+.slip .placed span { flex: none; background: #fff; border-radius: 8px; padding: 2px 7px; font-size: 11px; box-shadow: 0 1px 0 rgba(0,0,0,.12); }
+.slip .placed b { color: var(--red); }
+.bet-actions { display: flex; gap: 6px; }
+.act { height: 38px; border: 0; border-radius: 12px; padding: 0 10px; background: #eadcc2; color: var(--ink); font-weight: 900; font-size: 13px; white-space: nowrap; }
+.act:disabled, .slip .place:disabled { opacity: .4; }
 .bet-total { margin-left: auto; font-size: 13px; font-weight: 800; }
 #top-up { align-self: center; }
 .wait-note { position: fixed; left: 0; right: 0; bottom: 30%; z-index: 14; text-align: center; color: #fff; font-weight: 900; text-shadow: 0 2px 6px rgba(0,0,0,.6); }
@@ -150,6 +162,8 @@ a.icon-btn { text-decoration: none; }
 .res-row img { width: 28px; height: 28px; }
 .res-row .pl { width: 28px; font-size: 16px; }
 .res-row .pay { width: 64px; text-align: right; font-size: 14px; }
+.seq-row { display: flex; gap: 8px; padding: 2px 8px; font-size: 13px; font-weight: 800; }
+.seq-row .nm { flex: 1; }
 .jp { margin-top: 10px; padding: 8px 10px; border-radius: 12px; background: #f3e6cd; font-size: 13px; font-weight: 800; text-align: center; }
 .jp.hit { background: linear-gradient(90deg, #ffe08a, #ffc94a); font-size: 15px; animation: rise .5s; }
 .up { color: #1d8a45; } .down { color: #c0283d; }

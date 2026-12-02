@@ -5,14 +5,17 @@ import { save, persist, resetSave, medianPlace, START_BALANCE, JACKPOT_BASE } fr
 import { anim, clearTweens } from './anim.js';
 import { sfx } from './sfx.js';
 import { MODULE_INFO, SHUFFLE_MODULES } from './track.js';
+import { payoutPct, selectionKey, picksOf } from '../server/bets.ts';
 import { drawCourse, raceFits, RACE, TRACKS } from './sim/core.js';
 import { race, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
-  renderResults as drawResults, hideResults, setNextIn, flashBalance, wireChrome } from './app.js';
+  renderResults as drawResults, slip, marblesOf, hideResults, setNextIn, flashBalance, wireChrome } from './app.js';
 
 const params = new URLSearchParams(location.search);
 export const BET_SECONDS = +(params.get('bettime') || 15);
 const RESULT_SECONDS = 7;
 const PAYOUT = [3, 1.5, 1.1];            // stake multiplier returned for a 1st, 2nd, 3rd place finish; 4th–7th lose
+const EXACT_PAYOUT = [20, 101, 363, 999, 2000, 4000];   // Correct result: 2, 3 ... 7 marbles in exact order
+const multiplier = (key, order) => payoutPct(key, order, { payouts_pct: PAYOUT, exact_payouts_pct: EXACT_PAYOUT });   // (in multipliers here)
 const JACKPOT_RATE = 0.04;                // share of every bet added to the Best Run jackpot
 const CHIPS = [10, 50, 100, 500];
 const ROOM = 'Room 1';
@@ -31,6 +34,7 @@ function newRound() {
   const useUrl = urlResult?.length === FIELD.length && new Set(urlResult).size === FIELD.length && !newRound.usedUrl;
   round.result = useUrl ? (newRound.usedUrl = true, [...urlResult]) : shuffle(FIELD.map(d => d.id));
   round.bets = {};
+  slip.reset();
   round.settlement = null;
   round.ready = false;
   // the course: a random seed and a module order for the track (?track=short|medium|long, default long; or
@@ -79,8 +83,7 @@ async function closeBets() {
   race.cast(round.result);
   logResult();
   round.phase = 'racing';
-  const picks = Object.entries(round.bets).sort((a, b) => b[1] - a[1]).map(([id]) => id);
-  race.play({ picks, onDone: settle });
+  race.play({ picks: marblesOf(round.bets), onDone: settle });
 }
 
 // Print the finishing order to the console before the race is shown, as proof it is decided up front.
@@ -90,11 +93,12 @@ function logResult() {
     `  Course: ${race.course.levels.map(lv => lv.map(m => MODULE_INFO[m].name).join(' → ')).join(' ↩ ')}`].join('\n'));
 }
 
-function placeBet(id, amount = chip) {
-  if (round.phase !== 'betting' || !fieldById[id]) return false;
-  if (save.balance < amount) { flashBalance(); return false; }
-  save.balance -= amount;
-  round.bets[id] = (round.bets[id] || 0) + amount;
+// The stakes of some bets (key -> coins) move from the balance into the round.
+function take(bets) {
+  if (round.phase !== 'betting') return false;
+  if (save.balance < sum(bets)) { flashBalance(); return false; }
+  save.balance -= sum(bets);
+  for (const [key, stake] of Object.entries(bets)) round.bets[key] = (round.bets[key] || 0) + stake;
   save.pending = { bets: round.bets };
   persist();
   sfx.chip();
@@ -102,10 +106,17 @@ function placeBet(id, amount = chip) {
   return true;
 }
 
+// key: a marble, or a sequence (see server/bets.ts)
+const placeBet = (key, amount = chip) => Boolean(selectionKey(picksOf(String(key)), FIELD.map(d => d.id))) && take({ [key]: amount });
+const placeExact = () => Boolean(slip.key()) && take({ [slip.key()]: chip });
+const doubleBets = () => sum(round.bets) > 0 && take({ ...round.bets });
+const rebet = () => !sum(round.bets) && sum(save.lastBets) > 0 && take(save.lastBets);
+
 function clearBets() {
   if (round.phase !== 'betting') return;
   save.balance += sum(round.bets);
   round.bets = {};
+  slip.reset();
   save.pending = null;
   persist();
   sfx.click();
@@ -115,13 +126,12 @@ function clearBets() {
 function settle({ ranking }) {
   round.phase = 'results';
   const order = ranking.map(r => r.def.id);
-  const place = Object.fromEntries(order.map((id, i) => [id, i + 1]));
   const winner = ranking[0];
   const staked = sum(round.bets);
-  // each bet returns stake × the multiplier for where its marble finished
-  let returned = Object.entries(round.bets).reduce((a, [id, stake]) => a + stake * (PAYOUT[place[id] - 1] || 0), 0);
+  // each bet returns stake × its multiplier: a marble's for where it finished, a sequence's if it came in
+  let returned = Object.entries(round.bets).reduce((a, [key, stake]) => a + stake * multiplier(key, order), 0);
 
-  // Best Run: a new fastest winning time pays the jackpot, shared equally by everyone who backed the winner
+  // Best Run: a new fastest winning time pays the jackpot, shared equally by everyone with a Single bet on the winner
   // (in this single-player room that is just you, if you did). The first race only sets the record.
   let jackpot = null;
   const t = winner.time;
@@ -142,12 +152,13 @@ function settle({ ranking }) {
   for (const [i, id] of order.entries()) (save.stats[id] ||= { places: Array(FIELD.length).fill(0) }).places[i]++;
   save.rounds.unshift({ n: round.n, order, time: t, net: returned - staked, staked, jackpot: !!jackpot?.paid });
   save.rounds.length = Math.min(save.rounds.length, 30);
+  if (staked) save.lastBets = { ...round.bets };
   save.pending = null;
   persist();
 
   round.settlement = { order, ranking, staked, returned, jackpot };
   if (jackpot?.paid) sfx.jackpot(); else if (returned > 0) sfx.win();
-  drawResults({ order, timeOf: Object.fromEntries(ranking.map(r => [r.def.id, r.time])), bets: round.bets, payouts: PAYOUT,
+  drawResults({ order, timeOf: Object.fromEntries(ranking.map(r => [r.def.id, r.time])), bets: round.bets, payouts: PAYOUT, exactPayouts: EXACT_PAYOUT,
     staked, returned, nextIn: RESULT_SECONDS, jackpot });
   renderTop();
   race.hud.hidden = true;   // the results panel lists the full order; the race HUD would sit on top of it
@@ -171,7 +182,8 @@ function stats() {
 const renderTop = () => drawTop({ balance: save.balance, label: `${ROOM} · #${round.n}` });
 const renderBetPanel = () => drawBetPanel({
   jackpot: save.jackpot, best: save.best, bets: round.bets, stats: stats(), chips: CHIPS, chip, balance: save.balance, payouts: PAYOUT, canTopUp: true,
-  onBet: id => placeBet(id), onChip: c => { chip = c; renderBetPanel(); }, onClear: clearBets,
+  exactPayouts: EXACT_PAYOUT, lastBets: save.lastBets, maxBet: Infinity, busy: false,
+  onBet: id => placeBet(id), onExact: placeExact, onChip: c => { chip = c; renderBetPanel(); }, onCancel: clearBets, onRebet: rebet, onDouble: doubleBets,
   onTopUp: () => { save.balance += START_BALANCE; persist(); sfx.win(); renderBetPanel(); renderTop(); },
 });
 
@@ -197,7 +209,7 @@ export function startLocal() {
   newRound();
   // Debug/test hooks (used by headless checks; harmless in production).
   window.__game = {
-    save, race, anim, clearTweens, placeBet, clearBets, closeBets, newRound,
+    save, race, anim, clearTweens, placeBet, placeExact, doubleBets, rebet, clearBets, closeBets, newRound, slip,
     get phase() { return round.phase; }, get round() { return round.n; }, get result() { return round.result; },
     get bets() { return { ...round.bets }; }, get prepared() { return round.prepared; }, get settlement() { return round.settlement; },
     rules: { PAYOUT, JACKPOT_RATE, JACKPOT_BASE, BET_SECONDS },

@@ -14,6 +14,7 @@ function fresh() {
     round: 0,          // rounds played
     stats: {},         // id -> { places: [count of 1st, 2nd, ... 7th] }
     rounds: [],        // most recent first: { n, order, time, net, jackpot }
+    lastBets: {},      // key -> coins: the last settled round's bets (Rebet)
     pending: null,     // { bets } placed in a round that hasn't been settled yet
   };
 }

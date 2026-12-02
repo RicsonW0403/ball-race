@@ -7,6 +7,7 @@ import { marbleThumb } from './marbles.js';
 import { updateTweens } from './anim.js';
 import { sfx, toggleMute, isMuted } from './sfx.js';
 import { RaceScene } from './scenes/race.js';
+import { isExact, payoutPct, picksOf, selectionKey } from '../server/bets.ts';
 
 // ---------- renderer & loop ----------
 const canvas = document.getElementById('gl');
@@ -57,29 +58,75 @@ export function flashBalance() {
 }
 
 // ---------- betting sheet ----------
-// v: { jackpot, best: { time (s), id } | null, bets: { id: coins }, stats: { id: { firsts, median, n } },
-//      chips, chip, balance, payouts: [x3, x1.5, ...], canTopUp, onBet(id), onChip(c), onClear(), onTopUp() }
+// The bet being put together: the method tab, and for Correct result the marbles picked so far, in order.
+// Kept outside the panel, which is rebuilt on every change.
+export const slip = {
+  method: 'single',
+  picks: [],
+  toggle(id) { this.picks = this.picks.includes(id) ? this.picks.filter(p => p !== id) : [...this.picks, id]; },
+  /** The bet's key, or null until there are two picks. */
+  key() { return this.picks.length > 1 ? selectionKey(this.picks, FIELD.map(d => d.id)) : null; },
+  reset() { this.picks = []; },
+};
+const numbers = picks => picks.map(id => fieldById[id].no).join(' - ');
+
+// Every marble in a set of bets: Single bets first (biggest stake first), then the sequences'.
+export function marblesOf(bets) {
+  const keys = Object.entries(bets).sort((a, b) => isExact(a[0]) - isExact(b[0]) || b[1] - a[1]).map(([key]) => key);
+  return [...new Set(keys.flatMap(picksOf))];
+}
+
+// v: { jackpot, best: { time (s), id } | null, bets: { key: coins } (a key is a marble, or a sequence: server/bets.ts),
+//      stats: { id: { firsts, median, n } }, chips, chip, balance, payouts: [x3, x1.5, ...], exactPayouts: [x for 2, 3 ... 7],
+//      lastBets: { key: coins }, maxBet (coins), busy, canTopUp,
+//      onBet(id), onExact(), onChip(c), onCancel(), onRebet(), onDouble(), onTopUp() }
 export function renderBetPanel(v) {
-  const staked = sum(v.bets);
-  $('#odds').innerHTML = `Payout: ${v.payouts.map((m, i) => `<b>${ordinal(i + 1)} ×${m}</b>`).join(' · ')} · ${ordinal(v.payouts.length + 1)}–${ordinal(FIELD.length)} lose`;
+  const staked = sum(v.bets), exact = slip.method === 'exact', n = slip.picks.length;
+  const again = () => renderBetPanel(v);
+  $('#bet-method').innerHTML = [['single', 'Single'], ['exact', 'Correct result']].map(([m, label]) =>
+    `<button role="tab" data-m="${m}" aria-selected="${slip.method === m}">${label}</button>`).join('');
+  $('#bet-method').querySelectorAll('button').forEach(b => b.onclick = () => { sfx.click(); slip.method = b.dataset.m; again(); });
+  $('#odds').innerHTML = exact
+    ? `Exact order: ${v.exactPayouts.map((m, i) => n === i + 2 ? `<b>${i + 2} ×${m}</b>` : `${i + 2} ×${m}`).join(' · ')}`
+    : `Payout: ${v.payouts.map((m, i) => `<b>${ordinal(i + 1)} ×${m}</b>`).join(' · ')} · ${ordinal(v.payouts.length + 1)}–${ordinal(FIELD.length)} lose`;
   $('#jackpot').innerHTML = `💰 Best Run jackpot <b>${coins(v.jackpot)}</b>` +
     (v.best ? ` · record <b>${v.best.time.toFixed(2)}s</b> (${fieldById[v.best.id]?.name ?? v.best.id})` : ' · first race sets the record');
   const statsLine = id => {
     const s = v.stats[id];
     return s?.n ? `🥇 ${s.firsts} · median ${median(s.median)}` : 'no races yet';
   };
-  $('#balls').innerHTML = FIELD.map(d => `
-    <button class="ball ${v.bets[d.id] ? 'has' : ''}" data-id="${d.id}">
+  $('#balls').innerHTML = FIELD.map(d => {
+    const place = slip.picks.indexOf(d.id) + 1, stake = v.bets[d.id];
+    return `
+    <button class="ball ${(exact ? place : stake) ? 'has' : ''}" data-id="${d.id}">
       ${ballLabel(d)}<img src="${marbleThumb(d)}" alt="">
       <span class="info"><b>${d.name}</b><small>${statsLine(d.id)}</small></span>
-      ${v.bets[d.id] ? `<span class="stake">${coins(v.bets[d.id])}</span>` : ''}
-    </button>`).join('');
-  $('#balls').querySelectorAll('.ball').forEach(b => b.onclick = () => v.onBet(b.dataset.id));
-  $('#chips').innerHTML = v.chips.map(c => `<button class="chip ${c === v.chip ? 'sel' : ''} ${c > v.balance ? 'poor' : ''}" data-c="${c}">${c}</button>`).join('') +
-    `<button class="chip clear" ${staked ? '' : 'disabled'}>Clear</button>`;
-  $('#chips').querySelectorAll('.chip[data-c]').forEach(b => b.onclick = () => { sfx.click(); v.onChip(+b.dataset.c); });
-  $('#chips .clear').onclick = () => v.onClear();
-  $('#bet-total').innerHTML = staked ? `Total bet <b>${coins(staked)}</b>` : 'Tap a marble to bet';
+      ${exact ? (place ? `<span class="stake pos">${ordinal(place)}</span>` : '') : stake ? `<span class="stake">${coins(stake)}</span>` : ''}
+    </button>`;
+  }).join('');
+  $('#balls').querySelectorAll('.ball').forEach(b => b.onclick = () => {
+    if (!exact) return v.onBet(b.dataset.id);
+    sfx.click(); slip.toggle(b.dataset.id); again();
+  });
+
+  const placed = Object.entries(v.bets).filter(([key]) => isExact(key));
+  const hint = n === 0 ? 'Tap 2 to 7 marbles in finishing order' : n === 1 ? 'Pick at least one more' : `${numbers(slip.picks)} · ×${v.exactPayouts[n - 2]}`;
+  $('#slip').hidden = !exact && !placed.length;
+  $('#slip').innerHTML = (exact ? `<div class="line"><span>${hint}</span><button class="place" ${slip.key() && !v.busy ? '' : 'disabled'}>Bet ${v.chip}</button></div>` : '') +
+    (placed.length ? `<div class="placed">${placed.map(([key, stake]) => `<span>${numbers(picksOf(key))} <b>${coins(stake)}</b></span>`).join('')}</div>` : '');
+  if (exact) $('#slip .place').onclick = () => v.onExact();
+
+  $('#chips').innerHTML = v.chips.map(c => `<button class="chip ${c === v.chip ? 'sel' : ''} ${c > v.balance ? 'poor' : ''}" data-c="${c}">${c}</button>`).join('');
+  $('#chips').querySelectorAll('.chip').forEach(b => b.onclick = () => { sfx.click(); v.onChip(+b.dataset.c); });
+  const last = sum(v.lastBets);
+  const actions = [
+    ['cancel', 'Cancel bet', staked, v.onCancel],
+    ['rebet', 'Rebet', !staked && last && last <= v.balance, v.onRebet],
+    ['x2', '×2', staked && staked <= v.balance && staked * 2 <= v.maxBet, v.onDouble],
+  ];
+  $('#bet-actions').innerHTML = actions.map(([cls, label, on]) => `<button class="act ${cls}" ${on && !v.busy ? '' : 'disabled'}>${label}</button>`).join('');
+  for (const [cls, , , fn] of actions) $(`#bet-actions .${cls}`).onclick = () => fn();
+  $('#bet-total').innerHTML = staked ? `Total bet <b>${coins(staked)}</b>` : exact ? '' : 'Tap a marble to bet';
   $('#top-up').hidden = !v.canTopUp || v.balance >= Math.min(...v.chips);
   $('#top-up').onclick = () => v.onTopUp?.();
 }
@@ -98,7 +145,7 @@ export const showBetPanel = on => $('#bet-panel').classList.toggle('on', on);
 export const showWait = text => { $('#wait-note').hidden = !text; if (text) $('#wait-note').textContent = text; };
 
 // ---------- results ----------
-// v: { order, timeOf: { id: s }, bets: { id: coins }, payouts, staked, returned, nextIn (s),
+// v: { order, timeOf: { id: s }, bets: { key: coins }, payouts, exactPayouts, staked, returned, nextIn (s),
 //      jackpot: null | { first, time } | { paid, share, backers, mine, time, prev } | { rolled, time, prev } }
 export function renderResults(v) {
   const w = fieldById[v.order[0]];
@@ -123,6 +170,10 @@ export function renderResults(v) {
           <span class="pay">${stake ? (mult ? `+${coins(stake * mult)}` : `−${coins(stake)}`) : ''}</span>
         </div>`;
       }).join('')}</div>
+      ${Object.entries(v.bets).filter(([key]) => isExact(key)).map(([key, stake]) => {
+        const mult = payoutPct(key, v.order, { payouts_pct: [], exact_payouts_pct: v.exactPayouts });   // in multipliers here
+        return `<div class="seq-row"><span class="nm">${numbers(picksOf(key))}</span> <span>${mult ? `×${mult}` : ''}</span> <span class="pay ${mult ? 'up' : 'down'}">${mult ? `+${coins(stake * mult)}` : `−${coins(stake)}`}</span></div>`;
+      }).join('')}
       ${jackpotHtml}
       <div class="rewards">${v.staked
         ? `<div><span>Staked</span><span>${coins(v.staked)}</span></div><div><span>Returned</span><span>${coins(v.returned)}</span></div>

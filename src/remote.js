@@ -11,7 +11,8 @@ import { TRACKS } from './sim/core.js';
 const trackLabel = id => TRACKS[id]?.name ?? '';
 const trackSeconds = id => TRACKS[id] ? `${TRACKS[id].seconds[0]}–${TRACKS[id].seconds[1]}s` : '';
 import { decodeRecording } from './sim/recording.js';
-import { race, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
+import { picksOf } from '../server/bets.ts';
+import { race, slip, marblesOf, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
   renderResults as drawResults, hideResults, setNextIn, flashBalance, wireChrome } from './app.js';
 
 const TOKEN_KEY = 'marble-derby-player';
@@ -259,8 +260,7 @@ function onRoom(v) {
     rs.recordingP?.then(() => race.ready).then(ok => {
       if (!ok || rs?.id !== r.id) return;
       showWait(null);
-      const picks = Object.entries(rs.bets).sort((a, b) => b[1] - a[1]).map(([id]) => id);
-      race.play({ picks, goAt, onDone: () => { rs.raceDone = true; maybeShowResults(); } });
+      race.play({ picks: marblesOf(rs.bets), goAt, onDone: () => { rs.raceDone = true; maybeShowResults(); } });
     });
   }
   if (r.phase === 'settled') { rs.settlement = r.settlement; maybeShowResults(); }
@@ -270,15 +270,17 @@ function onRoom(v) {
 
 function startRound(v) {
   const r = v.round;
-  rs = { id: r.id, bets: {}, betting: false, cast: false, playing: false, raceDone: false, settlement: null, shown: false, recordingP: null };
+  rs = { id: r.id, bets: {}, lastBets: {}, busy: false, betting: false, cast: false, playing: false, raceDone: false, settlement: null, shown: false, recordingP: null };
+  slip.reset();
   hideResults();
   race.hud.hidden = true; race.hud.innerHTML = '';
   race.stage({ lineup: FIELD.filter(d => r.rules.field.includes(d.id)), seed: r.seed, order: r.order, track: r.rules.track ?? null });
   if (!chip || !r.rules.chips.includes(chip)) chip = r.rules.chips[0];
   // pick up bets made before a reload
-  api(`/api/game/rooms/${v.id}`).then(({ bets }) => {
+  api(`/api/game/rooms/${v.id}`).then(({ bets, last_bets }) => {
     if (rs?.id !== r.id) return;
-    rs.bets = Object.fromEntries(bets.filter(b => b.status === 'open' || b.status === 'won' || b.status === 'lost').map(b => [b.ball, b.amount / 100]));
+    rs.bets = stakesOf(bets.filter(b => b.status === 'open' || b.status === 'won' || b.status === 'lost'));
+    rs.lastBets = stakesOf(last_bets ?? []);
     renderBetPanel();
   }).catch(() => {});
   // joined after the race already ended: just wait for the next round
@@ -291,32 +293,45 @@ onTick(() => {
   renderBetClock((r.closes_at - serverNow()) / 1000, r.rules.bet_seconds);
 });
 
-async function placeBet(id) {
-  const r = view?.round;
-  if (!r || r.phase !== 'betting') return;
-  if (player.balance < chip * 100) { flashBalance(); return; }
-  sfx.chip();
+// Bets from the server as { key: coins } (a key is a marble, or a sequence: see server/bets.ts).
+const stakesOf = bets => Object.fromEntries(bets.map(b => [b.ball, b.amount / 100]));
+
+// One change to this round's bets: the server answers with the new balance and bets.
+async function changeBets(method, path, body) {
+  const r = view?.round, mine = rs;
+  if (!r || r.phase !== 'betting' || !mine) return;
   try {
-    const res = await api(`/api/game/rooms/${view.id}/bets`, { method: 'POST', body: { ball: id, amount: chip, round_id: r.id } });
+    const res = await api(`/api/game/rooms/${view.id}/bets${path}`, { method, ...(body && { body: { ...body, round_id: r.id } }) });
     player.balance = res.balance;
-    rs.bets = Object.fromEntries(res.bets.map(b => [b.ball, b.amount / 100]));
+    mine.bets = stakesOf(res.bets);
   } catch (e) {
     flashBalance();
     showWait(e.message); setTimeout(() => showWait(null), 1500);
+    // refused, or the answer was lost: show what the server really has
+    await Promise.all([refreshMe(), api(`/api/game/rooms/${view?.id}`).then(({ room, bets }) => {
+      if (room.round?.id === r.id) mine.bets = stakesOf(bets);
+    }).catch(() => {})]);
   }
   renderBetPanel(); renderTopBar();
 }
 
-async function clearBets() {
-  const r = view?.round;
-  if (!r || r.phase !== 'betting') return;
-  sfx.click();
-  try {
-    const res = await api(`/api/game/rooms/${view.id}/bets`, { method: 'DELETE' });
-    player.balance = res.balance; rs.bets = {};
-  } catch (e) { showWait(e.message); setTimeout(() => showWait(null), 1500); }
-  renderBetPanel(); renderTopBar();
+async function placeBet(key) {
+  if (player.balance < chip * 100) { flashBalance(); return; }
+  sfx.chip();
+  await changeBets('POST', '', { picks: picksOf(key), amount: chip });
 }
+
+// The buttons act on every bet at once, so one at a time.
+async function once(fn) {
+  const mine = rs;
+  if (!mine || mine.busy) return;
+  mine.busy = true; renderBetPanel();
+  try { await fn(); } finally { mine.busy = false; renderBetPanel(); }
+}
+const placeExact = () => once(async () => { if (slip.key()) await placeBet(slip.key()); });
+const doubleBets = () => once(async () => { sfx.chip(); await changeBets('POST', '/double', { staked: Math.round(sum(rs.bets) * 100) }); });
+const rebet = () => once(async () => { sfx.chip(); await changeBets('POST', '/repeat', {}); });
+const clearBets = () => once(async () => { sfx.click(); slip.reset(); await changeBets('DELETE', ''); });
 
 async function refreshMe() {
   try { player = (await api('/api/game/me')).player; renderTopBar(); } catch { /* keep the last balance */ }
@@ -330,7 +345,7 @@ async function maybeShowResults() {
   let mine = { bets: [], player };
   try { mine = await api(`/api/game/rounds/${r.id}/mine`); } catch { /* show without payouts */ }
   player = mine.player;
-  const bets = Object.fromEntries(mine.bets.filter(b => b.status !== 'refunded').map(b => [b.ball, b.amount / 100]));
+  const bets = stakesOf(mine.bets.filter(b => b.status !== 'refunded'));
   const staked = sum(bets);
   const returned = mine.bets.reduce((a, b) => a + b.payout, 0) / 100;
   const J = S.jackpot;
@@ -340,7 +355,7 @@ async function maybeShowResults() {
     : { rolled: J.rolled / 100, time: J.time_ms / 1000, prev: J.prev_ms / 1000 };
   const nextAt = performance.now() + rules.result_seconds * 1000;
   drawResults({ order: S.order, timeOf: Object.fromEntries(S.order.map((id, i) => [id, S.times_ms?.[i] != null ? S.times_ms[i] / 1000 : null])),
-    bets, payouts: rules.payouts_pct.map(p => p / 100), staked, returned: returned + myShare, nextIn: rules.result_seconds, jackpot });
+    bets, payouts: rules.payouts_pct.map(p => p / 100), exactPayouts: rules.exact_payouts_pct.map(p => p / 100), staked, returned: returned + myShare, nextIn: rules.result_seconds, jackpot });
   if (myShare) sfx.jackpot(); else if (returned > 0) sfx.win();
   race.hud.hidden = true;
   renderTopBar();
@@ -364,7 +379,8 @@ function renderBetPanel() {
   drawBetPanel({
     jackpot: view.jackpot / 100, best: view.best_time_ms ? { time: view.best_time_ms / 1000, id: view.best_ball } : null,
     bets: rs.bets, stats, chips: r.rules.chips, chip, balance: player.balance / 100, payouts: r.rules.payouts_pct.map(p => p / 100), canTopUp: false,
-    onBet: id => placeBet(id), onChip: c => { chip = c; renderBetPanel(); }, onClear: clearBets,
+    exactPayouts: r.rules.exact_payouts_pct.map(p => p / 100), lastBets: rs.lastBets, maxBet: r.rules.max_bet_per_round / 100, busy: rs.busy,
+    onBet: id => placeBet(id), onExact: placeExact, onChip: c => { chip = c; renderBetPanel(); }, onCancel: clearBets, onRebet: rebet, onDouble: doubleBets,
   });
   // per-marble stats for the cards, refreshed once per round
   if (renderBetPanel.statsRound !== r.id) {
@@ -408,7 +424,7 @@ export async function startRemote(server) {
   const deep = location.hash.match(/room=([\w]+)/);
   if (deep) enterRoom(deep[1]); else showLobby();
   window.__game = {
-    mode: 'remote', race, enterRoom, showLobby, placeBet, clearBets,
+    mode: 'remote', race, enterRoom, showLobby, placeBet, placeExact, doubleBets, rebet, clearBets, slip,
     showAccount, signOut, get account() { return account; }, me: () => api('/api/game/me'),
     get player() { return player; }, get view() { return view; }, get round() { return rs; }, get offset() { return offset; },
   };

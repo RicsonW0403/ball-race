@@ -432,7 +432,7 @@ export class RaceScene {
       this.introT += dt;
       // (in landscape the aim shifts right so the grid sits left of the betting panel)
       const seg = this.course.startSeg, s = seg.origin, betting = this.state === 'intro';
-      const drop = betting && aspect < 1 ? 1.3 : 0.2, side = betting && aspect >= 1 ? -1.1 : 0, dist = aspect < 1 ? 3.3 : 2.6;
+      const drop = betting && aspect < 1 ? 1.75 : 0.2, side = betting && aspect >= 1 ? -1.1 : 0, dist = aspect < 1 ? 3.3 : 2.6;
       target.set(s.x, s.y + 0.1 - drop, s.z - 0.7).addScaledVector(seg.right, side);
       const a = Math.sin(this.introT * 0.35) * 0.5;
       offset = new THREE.Vector3(Math.sin(a) * dist, 2.3 + drop, -Math.cos(a) * dist);

@@ -1,5 +1,6 @@
 // Server mode in the browser, against a running game server and client dev server:
-//   lobby lists the rooms; entering a room in its betting window and tapping a marble places a real bet;
+//   lobby lists the rooms; a Correct result bet through the panel survives a reload, ×2 doubles it once even
+//   when the panel was out of date, and Cancel bet refunds it; entering a room in its betting window and tapping a marble places a real bet;
 //   the race plays back in step with the server's clock (checked against race_starts_at); a second
 //   browser that joins mid-race is at the same race time; the results panel's balance matches the server.
 // Usage: node tools/remote-test.mjs [shotsPrefix]   (`npm run dev -- --port 5199` with DATABASE_URL set, so the dev server runs the rooms)
@@ -13,7 +14,8 @@ const open = async () => { const p = await browser.newPage({ viewport: { width: 
 
 const a = await open();
 await a.waitForSelector('.room-card', { timeout: 20000 });
-check('lobby lists the rooms', (await a.$$('.room-card')).length >= 40, (await a.$$('.room-card')).length);
+const listed = await a.evaluate(async () => (await (await fetch('/api/game/rooms')).json()).rooms.length);
+check('lobby lists the rooms', listed > 0 && (await a.$$('.room-card')).length === listed, (await a.$$('.room-card')).length);
 if (shots) await a.screenshot({ path: `${shots}_lobby.png` });
 // a room with at least 9 s of betting left
 let roomId = null;
@@ -24,6 +26,33 @@ for (let i = 0; i < 80 && !roomId; i++) {
 await a.click(`.room-card[data-id="${roomId}"]`);
 await a.waitForSelector('#bet-panel.on', { timeout: 10000 });
 const bal0 = await a.evaluate(() => __game.player.balance);
+// Correct result (needs about 30 s of betting: raise the betting window for this test)
+const state = () => a.evaluate(() => ({ bets: __game.round.bets, bal: __game.player.balance }));
+const until = fn => a.waitForFunction(fn, null, { timeout: 15000, polling: 100 });
+await a.click('#bet-method [data-m="exact"]');
+await a.click('.ball[data-id="sol"]'); await a.click('.ball[data-id="jam"]');
+await a.click('#slip .place');
+await until(() => __game.round.bets['sol-jam'] === 10);
+check('a sequence is bet', (await state()).bal === bal0 - 1000, await state());
+await a.reload();
+await until(() => window.__game?.round?.bets?.['sol-jam'] === 10);
+await a.waitForSelector('#slip .placed span');
+check('it is still there after a reload', (await a.textContent('#slip .placed')).includes('4 - 5 10'), await a.textContent('#slip .placed'));
+await a.click('#bet-actions .x2');
+await until(() => __game.round.bets['sol-jam'] === 20);
+check('×2 doubles it', (await state()).bal === bal0 - 2000, await state());
+// another tab bets: this panel's total is out of date, so ×2 is refused, and the panel catches up
+await a.evaluate(() => fetch(`/api/game/rooms/${__game.view.id}/bets`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-player-token': localStorage.getItem('marble-derby-player') }, body: JSON.stringify({ picks: ['moss'], amount: 10, round_id: __game.view.round.id }) }));
+await a.click('#bet-actions .x2');
+await until(() => __game.round.bets.moss === 10);
+check('an out-of-date ×2 changes nothing and shows the real bets', JSON.stringify(await state()) === JSON.stringify({ bets: { 'sol-jam': 20, moss: 10 }, bal: bal0 - 3000 }), await state());
+await a.click('#bet-actions .x2');
+await until(() => __game.round.bets.moss === 20);
+check('and then it works', (await state()).bal === bal0 - 6000, await state());
+await a.click('#bet-actions .cancel');
+await until(() => !Object.keys(__game.round.bets).length);
+check('Cancel bet refunds everything', (await state()).bal === bal0, await state());
+await a.click('#bet-method [data-m="single"]');
 await a.click('.chip[data-c="50"]');
 await a.click('.ball[data-id="moss"]');
 await a.waitForFunction(() => window.__game?.round?.bets?.moss === 50, null, { timeout: 8000 });

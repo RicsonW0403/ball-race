@@ -1,7 +1,8 @@
 // Checks the betting rules end to end with a fixed finishing order (?result=):
 //   payouts (1st ×3, 2nd ×1.5, 3rd ×1.1, others lose), 4% of bets into the jackpot,
 //   the Best Run jackpot paying out on a new record, history (1st counts, median place),
-//   and open bets being refunded when the page is reloaded mid-round.
+//   and open bets being refunded when the page is reloaded mid-round; then, through the panel itself, the
+//   Correct result bet (picking a sequence, payout, no jackpot share), ×2, Rebet and Cancel bet.
 // Usage: node tools/bet-test.mjs   (expects `npm run dev -- --port 5199`)
 import { chromium } from 'playwright';
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
@@ -57,6 +58,50 @@ const r3 = await page.evaluate(() => { const g = __game; g.newRound(); const b =
 await page.reload(); await page.waitForTimeout(800);
 const s3 = await page.evaluate(() => __game.save.balance);
 check('open bets refunded on reload', near(s3, r3.b), { before: r3.b, after: s3 });
+
+// Correct result through the panel (the reload fixed the order again: sol, moss, jam, ...)
+const btn = sel => page.$eval(sel, b => b.disabled);
+const buttons = async () => ({ cancel: await btn('#bet-actions .cancel'), rebet: await btn('#bet-actions .rebet'), x2: await btn('#bet-actions .x2') });
+const same = (name, got, want) => check(name, JSON.stringify(got) === JSON.stringify(want), got);
+const tap = id => page.click(`#balls .ball[data-id="${id}"]`);
+same('nothing bet yet: only Rebet (round 2 had a bet)', await buttons(), { cancel: true, rebet: false, x2: true });
+await page.evaluate(() => { __game.save.best = { time: 999, id: 'aurora', round: 0 }; __game.save.balance = 1000; });
+await page.click('#bet-method [data-m="exact"]');
+await tap('sol');
+check('one pick is not enough', await btn('#slip .place'), null);
+await tap('jam'); await tap('moss'); await tap('jam'); await tap('jam');   // taking jam out moves moss up; then jam goes last
+same('picks are in tapping order', await page.evaluate(() => __game.slip.picks), ['sol', 'moss', 'jam']);
+await page.click('#chips .chip[data-c="50"]'); await page.click('#chips .chip[data-c="10"]');
+same('the picks survive a redraw', await page.$$eval('#balls .pos', els => els.map(e => e.closest('.ball').dataset.id + e.textContent)), ['moss2nd', 'sol1st', 'jam3rd']);
+check('the slip shows the numbers and the multiplier', (await page.textContent('#slip')).includes('4 - 3 - 5 · ×101'), await page.textContent('#slip'));
+await page.click('#slip .place');
+await tap('jam'); await tap('sol'); await tap('sol');                       // now moss, sol
+await page.click('#slip .place');
+same('two sequences placed', await page.evaluate(() => ({ bets: __game.bets, bal: __game.save.balance })), { bets: { 'sol-moss-jam': 10, 'moss-sol': 10 }, bal: 980 });
+same('with bets: Cancel bet and ×2 are on', await buttons(), { cancel: false, rebet: true, x2: false });
+await page.click('#bet-actions .x2');
+same('×2 doubles every stake', await page.evaluate(() => ({ bets: __game.bets, bal: __game.save.balance })), { bets: { 'sol-moss-jam': 20, 'moss-sol': 20 }, bal: 960 });
+const r4 = await page.evaluate(async () => { const g = __game, jp0 = g.save.jackpot; await g.prepared; g.closeBets(); return { jp0 }; });
+await page.waitForFunction(() => __game.phase === 'results', null, { timeout: 120000, polling: 250 });
+const s4 = await page.evaluate(() => ({ set: __game.settlement, bal: __game.save.balance, rows: [...document.querySelectorAll('#results .seq-row')].map(r => r.textContent.replace(/\s+/g, ' ').trim()) }));
+check('the exact sequence pays ×101 and the wrong order nothing', near(s4.set.returned, 20 * 101) && near(s4.bal, 960 + 2020), s4);
+check('a sequence does not share the Best Run jackpot', s4.set.jackpot?.paid === 0 && near(s4.set.jackpot.rolled, r4.jp0 + 40 * 0.04), s4.set.jackpot);
+same('results list both sequences', s4.rows, ['4 - 3 - 5 ×101 +2,020', '3 - 4 −20']);
+
+await page.evaluate(() => __game.newRound());
+same('a new round starts with no picks, and Rebet on', { picks: await page.evaluate(() => __game.slip.picks), ...(await buttons()) }, { picks: [], cancel: true, rebet: false, x2: true });
+await page.click('#bet-actions .rebet');
+same('Rebet places the last bets again', await page.evaluate(() => ({ bets: __game.bets, bal: __game.save.balance })), { bets: { 'sol-moss-jam': 20, 'moss-sol': 20 }, bal: 2940 });
+same('Rebet works once', { ...(await buttons()), again: await page.evaluate(() => { __game.rebet(); return __game.save.balance; }) }, { cancel: false, rebet: true, x2: false, again: 2940 });
+await page.evaluate(() => { __game.save.balance = 39; });
+check('×2 does nothing without the coins', await page.evaluate(() => { __game.doubleBets(); return __game.bets['moss-sol'] === 20 && __game.save.balance === 39; }), null);
+await page.evaluate(() => { __game.save.balance = 2940; });
+await tap('sol');
+await page.click('#bet-actions .cancel');
+same('Cancel bet takes everything back and empties the picks', await page.evaluate(() => ({ bets: __game.bets, bal: __game.save.balance, picks: __game.slip.picks })), { bets: {}, bal: 2980, picks: [] });
+await page.click('#bet-method [data-m="single"]');
+await tap('moss');
+same('Single still bets with one tap', await page.evaluate(() => __game.bets), { moss: 10 });
 
 // median place helper
 const med = await page.evaluate(async () => { const m = await import('/src/save.js'); return [m.medianPlace([1, 0, 1]), m.medianPlace([0, 2, 1]), m.medianPlace([3, 0, 0, 0, 0, 0, 2])]; });
