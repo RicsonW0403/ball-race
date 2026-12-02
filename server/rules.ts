@@ -43,7 +43,7 @@ export interface RoundRules extends Omit<GameRules, 'start_balance'> {
 }
 
 /**
- * The tracks a room can run (TRACKS in src/sim/core.js has their layouts): every room runs one, set in
+ * The tracks a room can run (TRACKS in courses.ts has their layouts): every room runs one, set in
  * the Medusa admin (POST /api/admin/rooms/:id). A room's Best Run only compares races on its track.
  */
 export const TRACKS = ['short', 'medium', 'long'] as const

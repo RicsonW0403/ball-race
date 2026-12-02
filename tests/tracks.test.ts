@@ -3,11 +3,12 @@
 import { expect, it } from 'vitest'
 // @ts-expect-error no types for three
 import * as THREE from 'three'
+import { courseRun, OBSTACLES, TRACKS } from '../server/courses.ts'
 import { TRACKS as SERVER_TRACKS } from '../server/rules.ts'
 // @ts-expect-error plain JS module
-import { drawCourse, raceFits, raceMiss, RaceSim, TRACKS } from '../src/sim/core.js'
+import { drawCourse, raceFits, raceMiss, RaceSim } from '../src/sim/core.js'
 // @ts-expect-error plain JS module
-import { courseRun, OBSTACLES, TRACK_W, ZONE_W } from '../src/track.js'
+import { TRACK_W, ZONE_W } from '../src/track.js'
 // @ts-expect-error plain JS module
 import { rng } from '../src/rng.js'
 
@@ -17,7 +18,7 @@ it('the server and the simulation know the same tracks', () => {
 
 it('every course has its obstacles, one slow zone and its boost pads, never two zones in a row', () => {
   const rand = rng(7)
-  for (const [id, T] of Object.entries(TRACKS) as [string, any][]) {
+  for (const [id, T] of Object.entries(TRACKS)) {
     for (let i = 0; i < 200; i++) {
       const order: string[] = drawCourse(rand, { track: id })
       const zone = (k: string) => k === 'slow' || k === 'boost'

@@ -7,8 +7,11 @@
 // then gives the body that came k-th the look of the marble the drawn result puts k-th (see RaceScene.cast).
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
-import { Course, MARBLE_R, GROUP, TRACK_W, randomCourse, courseRun } from '../track.js';
+import { Course, MARBLE_R, GROUP, TRACK_W, randomCourse } from '../track.js';
 import { rng } from '../rng.js';
+import { courseRun, TRACKS } from '../../server/courses.ts';
+
+export { TRACKS };
 
 export const STEP = 1 / 120;
 export const REC_EVERY = 2;                 // record (and run race logic) every 2 physics steps = 60 Hz
@@ -43,16 +46,6 @@ const STACK_DY = 0.1;                        // centre this much higher than the
 const STACK_PUSH = 0.35;                     // sideways speed change per tick while stacked
 const AHEAD = 0.55;                          // a marble closer than this in front, in the same lane, blocks
 
-// The three tracks a room can run. Each has one slow zone and one or two boost pads among its obstacles;
-// the shorter the race, the fewer obstacles. seconds: the window the whole race finishes in: the winner no
-// sooner than the first number, the last marble no later than the second. pace: cruising speed (default
-// RACE.pace); run: the course length to draw within (see courseRun). Tuned so about 9 in 10 drawn routes
-// race inside the window; a route that doesn't (raceFits) is never used: the game draws another one.
-export const TRACKS = {
-  short:  { name: 'Short',  seconds: [15, 30], obstacles: 1, spirals: 0, boosts: 1, levels: 1, pace: 2.7 },
-  medium: { name: 'Medium', seconds: [30, 45], obstacles: 2, spirals: 0, boosts: 2, levels: 3, pace: 3.3 },
-  long:   { name: 'Long',   seconds: [45, 60], obstacles: 4, spirals: 1, boosts: 2, levels: 3, pace: 3.0, run: [75, 83] },
-};
 export const TRACK_IDS = Object.keys(TRACKS);
 
 // Did a simulated race fit its track? Every marble finished, the winner not before the window opens and the

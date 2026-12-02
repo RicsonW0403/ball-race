@@ -6,6 +6,9 @@ import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { mdfTexture, woodTexture, feltTexture, makeCanvas } from './textures.js';
 import { rng } from './rng.js';
+import { DIMS, layout, OBSTACLES } from '../server/courses.ts';
+
+export { courseRun, OBSTACLES } from '../server/courses.ts';
 
 export const MARBLE_R = 0.2;
 export const TRACK_W = 4.5;   // wide enough that the track fills the camera's view
@@ -33,10 +36,8 @@ export const MODULE_INFO = {
   slow:   { name: 'Slow Zone',      line: 'Slow zone! Half speed!' },
   boost:  { name: 'Boost Pad',      line: 'Boost pad! Double speed!' },
 };
-// Obstacles a course is drawn from (see randomCourse). 'buffer' and 'speed' are no longer drawn (the slow
-// zone and boost pads took their place) but still build, so older rounds replay as they were.
-export const OBSTACLES = ['wedges', 'pegs', 'slalom', 'blocks', 'bridge', 'snake', 'spiral', 'jar', 'rods'];
-// Every module a course can be given by hand (?course=... in local mode).
+// Every module a course can be given by hand (?course=... in local mode). 'buffer' and 'speed' are no longer
+// drawn (the slow zone and boost pads took their place) but still build, so older rounds replay as they were.
 export const SHUFFLE_MODULES = [...OBSTACLES, 'buffer', 'speed', 'slow', 'boost'];
 // Speed zones: the pace governor's target is multiplied by this inside the zone's strip.
 export const ZONE_PACE = { slow: 0.5, boost: 2 };
@@ -48,19 +49,12 @@ const TURN_DROP = 2.0 * TURN_R / 2.4,   // same descent rate as the original 2.4
 const PLAIN_SLOPE = 14;
 const GATE_Z = -1.2;
 const OBST_H = 0.42;                     // obstacle height: taller than a marble (0.4), so marbles can't hop them                     // the starting gate's position on the start board (room for two rows behind)
-// [length along the board, slope in degrees] of each module
-const DIMS = {
-  start: [4, 12], wedges: [9, 14], pegs: [8, 15], slalom: [10, 16], blocks: [8, 14],
-  buffer: [8, 14], speed: [9, 15.5], bridge: [7.5, 13], runin: [6.5, 13], snake: [10, 13], spiral: [8, 12],
-  jar: [8, 14], rods: [13, 14.5], slow: [7, 13], boost: [8, 13],
-};
 // [start, end] of each speed zone's strip, in distance along its board
 const ZONE_STRIP = { slow: [1.5, 5.5], boost: [1.5, 6.5] };
 // Mid-course spiral bowl: entry board length, bowl radius, hole radius, cone tilt, hole-to-catch-floor drop
 const FINAL_IN = 1.1;   // finish bowl: inward drift scale for the spiral governor (higher = fewer laps, quicker finish)
 const SPIRAL = { entry: 2.0, radius: TRACK_W / 2 + 0.5, hole: 0.48,   // hole: wide enough that two marbles can't wedge across it
   tilt: THREE.MathUtils.degToRad(13), fall: 0.9 };
-const run = k => DIMS[k][0] * Math.cos(THREE.MathUtils.degToRad(DIMS[k][1]));   // horizontal length
 
 // n obstacle modules: every module once and the Spiral Drop twice (shuffled), then random repeats;
 // never the same module twice in a row. spirals: if given, the course has exactly that many Spiral Drops.
@@ -85,22 +79,6 @@ function drawCourse(n, rand, pool) {
     out.push(k);
   }
   return out;
-}
-
-// Split the modules into levels (the inner levels take the remainder); every level is then padded with a
-// plain straight to the same length (full), so all hairpins line up at the two ends of the tower.
-function layout(order, nLevels) {
-  const n = order.length, counts = [];
-  for (let i = 0; i < nLevels; i++) counts.push(Math.floor(n / nLevels) + (i >= 1 && i <= n % nLevels ? 1 : 0));
-  const levels = [];
-  for (let i = 0, k = 0; i < nLevels; k += counts[i++]) levels.push(order.slice(k, k + counts[i]));
-  const extent = levels.map((lv, i) => lv.reduce((s, k) => s + run(k), 0) + (i === 0 ? run('start') : 0) + (i === nLevels - 1 ? run('runin') : 0));
-  return { levels, extent, full: Math.max(...extent) };
-}
-
-// Horizontal length of track a course's levels add up to (padding included): how long its race runs.
-export function courseRun(order, nLevels) {
-  return layout(order, nLevels).full * nLevels;
 }
 
 const _q = new THREE.Quaternion(), _e = new THREE.Euler(), _v = new THREE.Vector3();
