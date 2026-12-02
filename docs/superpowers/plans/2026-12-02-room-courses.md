@@ -16,6 +16,7 @@
 5. The jackpot is shared among Single bets on the winner in proportion to stake: share = stake ÷ total winning stake (10 and 90 → 10% and 90%).
 6. The course rules give an estimated end time.
 7. (Added during the work, 2026-12-02.) The race timer and the finish times in the standings rows show 2 decimal places.
+8. (Added during the work, 2026-12-02.) "还有要bet record哦 买过的球第几名和输赢多少要有记录, user portal": players see a record of their bets: the marbles bought, where each finished, and how much each round won or lost.
 
 User decision: admins **choose and reorder**. The track fixes how many pieces: Short 1 obstacle + 1 slow zone + 1 boost pad, Medium 2 + 1 + 2, Long 4 (one a Spiral Drop) + 1 + 2; two zones are never side by side; a course that can't finish in its track's time is refused.
 
@@ -43,6 +44,7 @@ Estimate, fitted on the allowed courses (16 Short, 119 Medium, 63 Long) and chec
 
 ## Review Focus
 
+0. A player opens the bet record while a round is betting or racing: it must not contain that round's finishing order, places or times (they are stored before the race). (Task 7)
 1. A room's track or course changes while its next race is already prepared, or mid-round: the round being played is unaffected, the next one uses the new course, and an old-course finish can't set a Best Run record. (Task 3)
 2. A stored course that is no longer valid (hand-edited database, a future rule change): the room runs its track's default instead of failing. (Task 3)
 3. Jackpot shares never add up to more than the pool, whatever the stakes; the remainder stays in the room. (Task 4)
@@ -202,8 +204,29 @@ it('piece names match the race commentary', () => { for (const p of PIECES) expe
 
 ---
 
-### Task 7: Docs
+### Task 7: Bet record for players
+
+**Files:** Modify `server/store.ts`, `server/game-api.ts` (and its route header), `src/app.js`, `src/remote.js`, `ball-race.html`, `src/style.css`; Create `tests/bet-record.test.ts`
+
+**Interfaces:**
+- Consumes `race_ledger` rows with reason `jackpot` (one per player per round, Task 4), `race_rounds.result` (stored when the round opens), `race_bets`.
+- Produces `store.betRecord(playerId, { before?: number, limit })` and `GET /api/game/me/bets?before=<round id>` (the player from the token or bearer only, as `/api/game/rounds/:id/mine`; 20 rounds a page, newest first) → `{ rounds, more: boolean }`, amounts in cents, times in ms:
+  `{ round_id: string, number, room_id: string, room_name, at, status: 'open' | 'settled' | 'void', order: string[] | null, bets: { ball, picks: string[], amount, status, payout, places: number[] | null }[], staked, returned, jackpot, net: number | null }`
+  - `order`, `places` and any time only when the round's phase is `settled`, decided in the query, not in the client. `places` has one place per pick (a Correct result bet gets each marble's place).
+  - `net` = `returned + jackpot − staked` when settled; 0 when void (stakes were refunded: `returned` = the refund); null while open.
+  - Pages are whole rounds: a round's bets are never split over two pages.
+
+**Placement:** the History dialog (📊) gets tabs `My bets` (first, opened by default) and `Room stats` (what it shows today). The button is also shown in the lobby, with `My bets` only. Guests and signed-in players both have it (`#acct-btn` is hidden without Neon Auth, so it can't be the way in). Single-player mode keeps today's dialog without tabs.
+
+- [ ] **Step 1: Failing tests** (`tests/bet-record.test.ts`, as `tests/bets-api.test.ts` sets up its server): `an open round shows the stake and nothing about the result` (assert on the raw JSON text: no `order` or `places` values; also with the phase `closed` and `racing`); `a settled round shows places, winnings and the net` (a Single on 1st, a Single that lost, a sequence right and a sequence wrong: places per pick, payout per bet, net); `the jackpot share is counted once` (two Single bets plus a sequence in a round that paid a share: `jackpot` equals the ledger row, net includes it once); `a void round shows its stakes back and net 0`; `cancelled bets are not in the record`; `pages are whole rounds, newest first` (25 rounds of 2 bets: 20 then 5, `more` true then false, no round twice; `before` that isn't a number is 400); `a player sees only their own bets` (two players in the same round; no token is 401).
+- [ ] **Step 2: Run** `npx vitest run tests/bet-record.test.ts` → FAIL. **Step 3: Implement** the store query and route, then the dialog. Each round: `<room name> · #<number> · <date and time>` with the net at the right (`+35`, `−10`, `Pending`, `Refunded`; `.up`/`.down` colours) and `💰 +<jackpot>` when there is a share; under it one line per bet: the marble or marbles with their place (`1st`, or `Pending`), `Single` or `Correct result`, stake, and what it returned. Amounts in coins. `Show more` loads the next page; empty: `No bets yet`.
+- [ ] **Step 4: Run** the suite, `npx tsc --noEmit`, `npm run build` → PASS. See it in server mode against a throwaway database: the lobby and a room, 390×844 and 1280×800, with a pending, a won, a lost, a refunded and a jackpot round, a 7-marble sequence, and `Show more`.
+- [ ] **Step 5: Commit** `Players see a record of their bets`
+
+---
+
+### Task 8: Docs
 
 **Files:** Modify game `README.md` (tracks, courses, zones, jackpot, API, rollout), `games-admin/README.md` (Courses)
 
-- [ ] **Step 1:** Update the text: courses are per room and fixed; the rules and messages; the estimated end and how to refit it (`tools/course-estimate.mjs --fit`) after physics changes; zone width; jackpot by stake; first start clears every Best Run record once (jackpots stay); players with the game open should reload after the deploy, because the course layout changes. **Step 2:** `npm test`, `npm run build` → PASS. **Step 3: Commit** `Docs: room courses`
+- [ ] **Step 1:** Update the text: courses are per room and fixed; the rules and messages; the estimated end and how to refit it (`tools/course-estimate.mjs --fit`) after physics changes; zone width; jackpot by stake; first start clears every Best Run record once (jackpots stay); players with the game open should reload after the deploy, because the course layout changes; players' bet record (`My bets` in the 📊 dialog, `GET /api/game/me/bets`). **Step 2:** `npm test`, `npm run build` → PASS. **Step 3: Commit** `Docs: room courses`
