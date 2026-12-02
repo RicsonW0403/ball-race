@@ -131,7 +131,7 @@ function settle({ ranking }) {
   // each bet returns stake × its multiplier: a marble's for where it finished, a sequence's if it came in
   let returned = Object.entries(round.bets).reduce((a, [key, stake]) => a + stake * multiplier(key, order), 0);
 
-  // Best Run: a new fastest winning time pays the jackpot, shared equally by everyone with a Single bet on the winner
+  // Best Run: a new fastest winning time pays the jackpot, shared by stake among the Single bets on the winner
   // (in this single-player room that is just you, if you did). The first race only sets the record.
   let jackpot = null;
   const t = winner.time;
@@ -140,7 +140,7 @@ function settle({ ranking }) {
     save.best = { time: t, id: winner.def.id, round: round.n };
     if (prev) {
       if (round.bets[winner.def.id]) {
-        jackpot = { paid: save.jackpot, share: save.jackpot, mine: save.jackpot, backers: 1, time: t, prev: prev.time };
+        jackpot = { paid: save.jackpot, mine: save.jackpot, backers: 1, time: t, prev: prev.time };
         returned += save.jackpot;
         save.jackpot = JACKPOT_BASE;
       } else jackpot = { paid: 0, rolled: save.jackpot, time: t, prev: prev.time };

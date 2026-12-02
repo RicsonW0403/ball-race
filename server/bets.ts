@@ -28,3 +28,19 @@ export function payoutPct(ball: string, order: string[], rules: Payouts): number
   if (picks.length === 1) return rules.payouts_pct[order.indexOf(ball)] ?? 0
   return picks.every((p, i) => order[i] === p) ? (rules.exact_payouts_pct[picks.length - 2] ?? 0) : 0
 }
+
+/** A player's share of the Best Run jackpot: the pool × their stake on the winner ÷ everyone's, in whole cents rounded down. */
+export function jackpotShare(pool: number, stake: number, total: number): number {
+  if (![pool, stake, total].every((n) => Number.isSafeInteger(n) && n > 0)) return 0
+  return Number((BigInt(pool) * BigInt(stake)) / BigInt(total)) // the product can pass 2^53
+}
+
+/** The jackpot split over a round's bets: only Single bets on the winner share it. What rounding leaves (pool − paid) is not shared. */
+export function jackpotSplit(pool: number, bets: { player_id: string; ball: string; amount: number }[], winner: string | null) {
+  const stakes = new Map<string, number>()
+  for (const b of bets) if (b.ball === winner) stakes.set(b.player_id, (stakes.get(b.player_id) ?? 0) + b.amount)
+  const sum = (amounts: Iterable<number>) => [...amounts].reduce((a, b) => a + b, 0)
+  const total = sum(stakes.values())
+  const shares = new Map([...stakes].map(([player, stake]) => [player, jackpotShare(pool, stake, total)]))
+  return { total, shares, backers: stakes.size, paid: sum(shares.values()) }
+}

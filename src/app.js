@@ -146,7 +146,7 @@ export const showWait = text => { $('#wait-note').hidden = !text; if (text) $('#
 
 // ---------- results ----------
 // v: { order, timeOf: { id: s }, bets: { key: coins }, payouts, exactPayouts, staked, returned, nextIn (s),
-//      jackpot: null | { first, time } | { paid, share, backers, mine, time, prev } | { rolled, time, prev } }
+//      jackpot: null | { first, time } | { paid, backers, mine, time, prev } | { rolled, time, prev } }
 export function renderResults(v) {
   const w = fieldById[v.order[0]];
   const J = v.jackpot;
@@ -155,7 +155,7 @@ export function renderResults(v) {
     : J.paid
       ? `<div class="jp hit">💰 NEW BEST RUN ${J.time.toFixed(2)}s (was ${J.prev.toFixed(2)}s)!<br>` +
         (J.mine ? `Jackpot <b>${coins(J.paid)}</b>: your share <b>${coins(J.mine)}</b> for backing ${w.name}`
-                : `Jackpot <b>${coins(J.paid)}</b> shared by ${J.backers} backer${J.backers === 1 ? '' : 's'} of ${w.name}`) + '</div>'
+                : `Jackpot <b>${coins(J.paid)}</b> shared by stake among ${J.backers} backer${J.backers === 1 ? '' : 's'} of ${w.name}`) + '</div>'
       : `<div class="jp">⏱️ New Best Run ${J.time.toFixed(2)}s, but nobody backed ${w.name}: jackpot <b>${coins(J.rolled)}</b> rolls over</div>`;
   const net = v.returned - v.staked;
   $('#results').innerHTML = `

@@ -7,7 +7,7 @@
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto'
 import { HttpError } from './http.ts'
 import type { Sql, Tx } from './db.ts'
-import { payoutPct, placeOf } from './bets.ts'
+import { jackpotSplit, payoutPct, placeOf } from './bets.ts'
 import { courseError, defaultCourse } from './courses.ts'
 import { DEFAULT_RULES, isTrack, storedOverrides, storedRules, trackForPosition, type GameRules, type RoomOverrides, type Track } from './rules.ts'
 
@@ -354,22 +354,21 @@ export function createStore(sql: Sql) {
 
     /**
      * Settle a round exactly once, in one transaction: pay every open bet (a Single bet by its marble's place, a
-     * Correct result bet if its sequence came in), pay the jackpot share (one per player with a Single bet on
-     * the winner), and update the room's
-     * jackpot and Best Run record. Returns null when it was already settled or voided, else the totals and the
-     * record as saved: `ran` is what the round ran, and if an admin has changed the room's track or course
-     * since the caller read it, the record they cleared stays cleared.
+     * Correct result bet if its sequence came in), share the jackpot pool (0 = none) by stake among the players
+     * with a Single bet on the winner, and update the room's jackpot and Best Run record. Returns null when it
+     * was already settled or voided, else the totals and the record as saved: `ran` is what the round ran, and if
+     * an admin has changed the room's track or course since the caller read it, the record they cleared stays cleared.
      */
     async settleRound(input: {
       roundId: number
       order: string[]
       payoutsPct: number[]
       exactPayoutsPct: number[]
-      jackpotShare: number
+      jackpotPool: number
       jackpotWinner: string | null
       staked: number
       jackpotAdded: number
-      room: { id: number; jackpot: number; rounds_played: number; best_time_ms: number | null; best_ball: string | null; best_round_id: number | null; ran?: Pick<Room, 'track' | 'course'> }
+      room: { id: number; jackpot: number; rounds_played: number; best_time_ms: number | null; best_ball: string | null; best_round_id: number | null; ran: Pick<Room, 'track' | 'course'> }
     }) {
       return sql.begin(async (tx) => {
         const claimed = await tx`
@@ -380,15 +379,10 @@ export function createStore(sql: Sql) {
         const payouts = { payouts_pct: input.payoutsPct, exact_payouts_pct: input.exactPayoutsPct }
         const bets = await tx<Bet[]>`select * from race_bets where round_id = ${input.roundId} and status = 'open' order by id for update`
         let returned = 0
-        let jackpotPaid = 0
-        const paidPlayers = new Set<string>()
+        const { shares, paid: jackpotPaid } = jackpotSplit(input.jackpotPool, bets, input.jackpotWinner)
+        for (const [player, share] of shares) if (share) await moveMoney(tx, player, share, 'jackpot', { roundId: input.roundId })
         for (const b of bets) {
           const payout = Math.floor((b.amount * payoutPct(b.ball, input.order, payouts)) / 100)
-          if (input.jackpotShare && b.ball === input.jackpotWinner && !paidPlayers.has(b.player_id)) {
-            paidPlayers.add(b.player_id)
-            await moveMoney(tx, b.player_id, input.jackpotShare, 'jackpot', { roundId: input.roundId })
-            jackpotPaid += input.jackpotShare
-          }
           await tx`update race_bets set place = ${placeOf(b.ball, input.order)}, payout = ${payout}, status = ${payout > 0 ? 'won' : 'lost'} where id = ${b.id}`
           if (payout > 0) await moveMoney(tx, b.player_id, payout, 'payout', { roundId: input.roundId })
           returned += payout
@@ -400,7 +394,7 @@ export function createStore(sql: Sql) {
         const r = input.room
         const [row] = await tx`select * from race_rooms where id = ${r.id} for update`
         const now = row && roomOf(row)
-        const best = !r.ran || !now || (now.track === r.ran.track && sameCourse(now.course, r.ran.course)) ? r : now
+        const best = !now || (now.track === r.ran.track && sameCourse(now.course, r.ran.course)) ? r : now
         await tx`
           update race_rooms set jackpot = ${r.jackpot}, rounds_played = ${r.rounds_played}, best_time_ms = ${best.best_time_ms},
             best_ball = ${best.best_ball}, best_round_id = ${best.best_round_id}, updated_at = now()

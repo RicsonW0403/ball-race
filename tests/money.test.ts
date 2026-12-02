@@ -6,7 +6,8 @@ import { DEFAULT_COURSES } from '../server/courses.ts'
 import { connect, migrate, type Sql } from '../server/db.ts'
 import { createStore, type Store } from '../server/store.ts'
 import { roundRules, DEFAULT_RULES } from '../server/rules.ts'
-import { resultHash } from '../server/engine.ts'
+import { jackpotShare } from '../server/bets.ts'
+import { resultHash, RoomEngine } from '../server/engine.ts'
 import { freshDatabase } from './helpers.ts'
 
 let sql: Sql
@@ -41,8 +42,8 @@ async function settle(round: number, number: number, extra: object = {}) {
   await store.markPhase(round, ['betting'], 'closed')
   await store.markPhase(round, ['closed'], 'racing')
   return store.settleRound({
-    roundId: round, order: ORDER, payoutsPct: [300, 150, 110], exactPayoutsPct: EXACT, jackpotShare: 0, jackpotWinner: null, staked: 0, jackpotAdded: 0,
-    room: { id: roomId, jackpot: 20_000, rounds_played: number, best_time_ms: null, best_ball: null, best_round_id: null }, ...extra,
+    roundId: round, order: ORDER, payoutsPct: [300, 150, 110], exactPayoutsPct: EXACT, jackpotPool: 0, jackpotWinner: null, staked: 0, jackpotAdded: 0,
+    room: { id: roomId, jackpot: 20_000, rounds_played: number, best_time_ms: null, best_ball: null, best_round_id: null, ran: (await store.room(roomId))! }, ...extra,
   })
 }
 
@@ -123,8 +124,8 @@ describe('settlement', () => {
     await store.markPhase(round, ['betting'], 'closed')
     await store.markPhase(round, ['closed'], 'racing')
     const input = {
-      roundId: round, order: ORDER, payoutsPct: [300, 150, 110], exactPayoutsPct: EXACT, jackpotShare: 500, jackpotWinner: 'ember', staked: 9000, jackpotAdded: 360,
-      room: { id: roomId, jackpot: 20_000, rounds_played: 6, best_time_ms: 40_000, best_ball: 'ember', best_round_id: round },
+      roundId: round, order: ORDER, payoutsPct: [300, 150, 110], exactPayoutsPct: EXACT, jackpotPool: 1000, jackpotWinner: 'ember', staked: 9000, jackpotAdded: 360,
+      room: { id: roomId, jackpot: 20_000, rounds_played: 6, best_time_ms: 40_000, best_ball: 'ember', best_round_id: round, ran: (await store.room(roomId))! },
     }
     const totals = await store.settleRound(input)
     expect(totals).toMatchObject({ returned: 3000 + 1500 + 1100 + 3000, jackpotPaid: 1000, bets: 9 })
@@ -134,6 +135,62 @@ describe('settlement', () => {
     expect(await balance(a.id)).toBe(100_000 - 7000 + 5600 + 500)
     const room = await store.room(roomId)
     expect(room).toMatchObject({ jackpot: 20_000, best_time_ms: 40_000, best_ball: 'ember', rounds_played: 6 })
+  })
+
+  it('shares the jackpot by stake among the Single bets on the winner; what does not divide is not paid', async () => {
+    const [a, b, c] = await Promise.all(['Ann', 'Bob', 'Cat'].map(async (n) => (await store.createGuest(n, 100_000)).player.id))
+    const jackpots = async (round: number) => Object.fromEntries((await sql`select player_id, amount from race_ledger where round_id = ${round} and reason = 'jackpot'`).map((r) => [r.player_id, r.amount]))
+    const one = await newRound(9)
+    await bet(a, one, 'ember', 1000)
+    await bet(b, one, 'ember', 9000)
+    await bet(b, one, 'moss', 5000)
+    await bet(c, one, 'ember-riptide', 20_000)
+    expect(await settle(one, 9, { jackpotPool: 1000, jackpotWinner: 'ember' })).toMatchObject({ jackpotPaid: 1000 })
+    expect(await jackpots(one)).toEqual({ [a]: 100, [b]: 900 })
+    expect((await store.round(one))!.jackpot_paid).toBe(1000)
+    expect(await balance(a)).toBe(100_000 - 1000 + 3000 + 100)
+    expect(await balance(b)).toBe(100_000 - 14_000 + 27_000 + 5500 + 900)
+    const two = await newRound(10)
+    for (const id of [a, b, c]) await bet(id, two, 'ember', 1000)
+    expect(await settle(two, 10, { jackpotPool: 100, jackpotWinner: 'ember' })).toMatchObject({ jackpotPaid: 99 })
+    expect(await jackpots(two)).toEqual({ [a]: 33, [b]: 33, [c]: 33 })
+    // too small a pool for anyone: nothing is paid, and no empty ledger rows
+    const three = await newRound(11)
+    for (const id of [a, b, c]) await bet(id, three, 'ember', 1000)
+    expect(await settle(three, 11, { jackpotPool: 2, jackpotWinner: 'ember' })).toMatchObject({ jackpotPaid: 0 })
+    expect(await jackpots(three)).toEqual({})
+  })
+
+  it('the engine publishes what it paid, and leaves the rest in the room', async () => {
+    const [a, b, c] = await Promise.all(['Ann', 'Bob', 'Cat'].map(async (n) => (await store.createGuest(n, 100_000)).player.id))
+    const engine = new RoomEngine({ store, simDir: '', log: () => {} }) // not started: only its settling is used
+    /** Bet, then settle as the engine does, with `pool` (stakes included) in the jackpot and a record to beat. */
+    const play = async (pool: number, jackpotBase: number, bets: [string, string, number][]) => {
+      const [room] = await store.addRooms(1, { jackpot: 0 })
+      const id = await newRound(1, room.id)
+      for (const [player, ball, amount] of bets) await bet(player, id, ball, amount, room.id)
+      const staked = bets.reduce((s, [, , amount]) => s + amount, 0)
+      await sql`update race_rooms set best_time_ms = 20000, best_ball = 'sol', jackpot = ${pool - Math.floor(staked * 0.04)} where id = ${room.id}`
+      await store.markPhase(id, ['betting'], 'closed')
+      await store.markPhase(id, ['closed'], 'racing')
+      const live = { id: room.id, round: null }
+      const round = { id, number: 1, phase: 'racing', order: room.course, rules: { ...roundRules(DEFAULT_RULES, {}, room.track as never), jackpot_base: jackpotBase }, result: ORDER, timesByPlace: [19_000], settlement: null as any }
+      await (engine as any).settle(live, round)
+      const credited = (await sql`select player_id, amount from race_ledger where round_id = ${id} and reason = 'jackpot' order by amount`).map((r) => [r.player_id, r.amount])
+      return { id, jp: round.settlement.jackpot, credited, left: (await store.room(room.id))!.jackpot, paid: (await store.round(id))!.jackpot_paid }
+    }
+    const bets: [string, string, number][] = [[a, 'ember', 1000], [b, 'ember', 2000], [a, 'moss', 1000], [c, 'ember-riptide', 5000]]
+    const r = await play(20_000, 5000, bets)
+    expect(r.jp).toEqual({ paid: 19_999, pool: 20_000, total: 3000, backers: 2, time_ms: 19_000, prev_ms: 20_000 })
+    expect(r).toMatchObject({ credited: [[a, 6666], [b, 13_333]], paid: 19_999, left: 5000 + 1 })
+    // a player's own share, worked out from what is published, is what they got
+    expect([1000, 2000].map((stake) => jackpotShare(r.jp.pool, stake, r.jp.total))).toEqual([6666, 13_333])
+    // nobody backed the winner, or the jackpot is empty: it rolls over
+    const rolled = { paid: 0, time_ms: 19_000, prev_ms: 20_000 }
+    const none = await play(20_000, 5000, [[a, 'moss', 1000], [c, 'ember-riptide', 5000]])
+    expect(none).toMatchObject({ jp: { ...rolled, rolled: 20_000 }, credited: [], paid: 0, left: 20_000 })
+    const empty = await play(1, 0, [[a, 'ember', 10], [b, 'ember', 10]])
+    expect(empty).toMatchObject({ jp: { ...rolled, rolled: 1 }, credited: [], paid: 0, left: 1 })
   })
 
   it('a record is not saved once the room runs another course, even when that changes while the round settles', async () => {
@@ -186,7 +243,7 @@ describe('correct result bets', () => {
     const round = await newRound(21)
     for (const ball of ['ember', 'ember-riptide', 'riptide-ember', 'ember-riptide-moss-sol-jam-obsidian-aurora']) await bet(a.id, round, ball, 1000)
     await bet(b.id, round, 'ember-riptide', 1000)
-    const totals = await settle(round, 21, { jackpotShare: 500, jackpotWinner: 'ember' })
+    const totals = await settle(round, 21, { jackpotPool: 500, jackpotWinner: 'ember' })
     expect(totals).toMatchObject({ returned: 3000 + 20_000 + 0 + 4_000_000 + 20_000, jackpotPaid: 500, bets: 5 })
     expect(await balance(a.id)).toBe(100_000 - 4000 + 3000 + 20_000 + 4_000_000 + 500)
     expect(await balance(b.id)).toBe(100_000 - 1000 + 20_000)

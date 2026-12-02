@@ -6,6 +6,7 @@
 //   - after settlement: payouts, ledger-consistent balance, jackpot grew by 4% of the stakes, hash verifies
 // Usage: node tools/server-test.mjs [server]
 import crypto from 'node:crypto';
+import { jackpotShare } from '../server/bets.ts';
 const B = process.argv[2] || 'http://localhost:8787';
 let fails = 0;
 const check = (name, ok, got) => { console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${ok ? '' : ' — got ' + JSON.stringify(got)}`); if (!ok) fails++; };
@@ -69,9 +70,9 @@ for (let i = 0; i < 200 && !settled; i++) { const r = (await api(`/api/game/room
 const mine = (await api(`/api/game/rounds/${round.id}/mine`, { token: p1.token })).json;
 const ret = mine.bets.reduce((s, b) => s + b.payout, 0);
 const jp = settled.settlement?.jackpot;
-const jackpotShare = jp?.share && mine.bets.some(b => b.ball === closed.result[0]) ? jp.share : 0;
+const share = jp?.paid ? jackpotShare(jp.pool, mine.bets.find(b => b.ball === closed.result[0]).amount, jp.total) : 0;   // by stake
 check('bets on 1st/2nd/3rd paid x3/x1.5/x1.1, others lost', ret === 3000 + 1500 + 1100 && mine.bets.filter(b => b.status === 'won').length === 3, mine.bets);
-check('balance after settlement', mine.player.balance === 100000 - 7000 + 5600 + jackpotShare, { balance: mine.player.balance, jackpotShare });
+check('balance after settlement', mine.player.balance === 100000 - 7000 + 5600 + share, { balance: mine.player.balance, share });
 check('official times in finishing order', settled.settlement.times_ms.every((t, i, a) => i === 0 || t === null || t >= a[i - 1]), settled.settlement.times_ms);
 check('round staked total counts both players', settled.settlement.staked === 7000, settled.settlement.staked);
 

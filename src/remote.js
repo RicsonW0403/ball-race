@@ -11,7 +11,7 @@ import { TRACKS } from './sim/core.js';
 const trackLabel = id => TRACKS[id]?.name ?? '';
 const trackSeconds = id => TRACKS[id] ? `${TRACKS[id].seconds[0]}–${TRACKS[id].seconds[1]}s` : '';
 import { decodeRecording } from './sim/recording.js';
-import { picksOf } from '../server/bets.ts';
+import { jackpotShare, picksOf } from '../server/bets.ts';
 import { race, slip, marblesOf, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
   renderResults as drawResults, hideResults, setNextIn, flashBalance, wireChrome } from './app.js';
 
@@ -347,13 +347,15 @@ async function maybeShowResults() {
   let mine = { bets: [], player };
   try { mine = await api(`/api/game/rounds/${r.id}/mine`); } catch { /* show without payouts */ }
   player = mine.player;
-  const bets = stakesOf(mine.bets.filter(b => b.status !== 'refunded'));
+  const placed = mine.bets.filter(b => b.status !== 'refunded');
+  const bets = stakesOf(placed);
   const staked = sum(bets);
   const returned = mine.bets.reduce((a, b) => a + b.payout, 0) / 100;
   const J = S.jackpot;
-  const myShare = J?.share && bets[S.order[0]] ? J.share / 100 : 0;
+  const onWinner = placed.reduce((a, b) => a + (b.ball === S.order[0] ? b.amount : 0), 0);   // cents
+  const myShare = J?.paid ? jackpotShare(J.pool, onWinner, J.total) / 100 : 0;
   const jackpot = !J ? null : J.first ? { first: true, time: J.time_ms / 1000 }
-    : J.paid ? { paid: J.paid / 100, share: J.share / 100, backers: J.backers, mine: myShare, time: J.time_ms / 1000, prev: J.prev_ms / 1000 }
+    : J.paid ? { paid: J.paid / 100, backers: J.backers, mine: myShare, time: J.time_ms / 1000, prev: J.prev_ms / 1000 }
     : { rolled: J.rolled / 100, time: J.time_ms / 1000, prev: J.prev_ms / 1000 };
   const nextAt = performance.now() + rules.result_seconds * 1000;
   drawResults({ order: S.order, timeOf: Object.fromEntries(S.order.map((id, i) => [id, S.times_ms?.[i] != null ? S.times_ms[i] / 1000 : null])),

@@ -21,6 +21,7 @@ import { cpus } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { gzipSync } from 'node:zlib'
+import { jackpotSplit } from './bets.ts'
 import { roundRules, type RoundRules } from './rules.ts'
 import { SimPool, type SimResult } from './sim-pool.ts'
 import { sameCourse, type Room, type Store } from './store.ts'
@@ -432,31 +433,32 @@ export class RoomEngine {
     const winner = round.result[0]
     const t = round.timesByPlace?.[0] ?? null
 
-    // Best Run: a new fastest winning time in this room pays the jackpot, shared by everyone with a Single bet on the winner.
+    // Best Run: a new fastest winning time in this room pays the jackpot, shared by stake among the Single bets on the winner.
     // (Only on the room's track and course: a round that started before an admin changed them doesn't count.)
     let jp: Record<string, unknown> | null = null
-    let jackpotShare = 0
+    let jackpotPool = 0
     const best = { best_time_ms: dbRoom.best_time_ms, best_ball: dbRoom.best_ball, best_round_id: dbRoom.best_round_id }
     if (t !== null && rules.track === dbRoom.track && sameCourse(round.order, dbRoom.course) && (dbRoom.best_time_ms === null || t < dbRoom.best_time_ms)) {
       const prev = dbRoom.best_time_ms
       Object.assign(best, { best_time_ms: t, best_ball: winner, best_round_id: round.id })
       if (prev === null) jp = { first: true, time_ms: t }
       else {
-        const backers = new Set(bets.filter((b) => b.ball === winner).map((b) => b.player_id)).size
-        if (backers) {
-          jackpotShare = Math.floor(jackpot / backers)
-          jp = { paid: jackpotShare * backers, share: jackpotShare, backers, time_ms: t, prev_ms: prev }
-          jackpot = rules.jackpot_base + (jackpot - jackpotShare * backers) // any rounding remainder stays in the pool
+        const { paid, total, backers } = jackpotSplit(jackpot, bets, winner)
+        if (paid) {
+          jackpotPool = jackpot
+          jp = { paid, pool: jackpotPool, total, backers, time_ms: t, prev_ms: prev }
+          jackpot = rules.jackpot_base + (jackpotPool - paid) // the rounding remainder stays in the pool
         } else jp = { paid: 0, rolled: jackpot, time_ms: t, prev_ms: prev }
       }
     }
 
     const totals = await this.store.settleRound({
-      roundId: round.id, order: round.result, payoutsPct: rules.payouts_pct, exactPayoutsPct: rules.exact_payouts_pct, jackpotShare, jackpotWinner: winner,
+      roundId: round.id, order: round.result, payoutsPct: rules.payouts_pct, exactPayoutsPct: rules.exact_payouts_pct, jackpotPool, jackpotWinner: winner,
       staked, jackpotAdded: added,
       room: { id: room.id, jackpot, rounds_played: round.number, ...best, ran: { track: rules.track, course: round.order } },
     })
     if (!totals) return // someone else settled or voided it
+    if (jp?.paid) jp.paid = totals.jackpotPaid // what was really credited
     room.jackpot = jackpot
     room.bestTimeMs = totals.best_time_ms
     room.bestBall = totals.best_ball
