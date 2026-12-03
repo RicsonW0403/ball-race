@@ -229,6 +229,30 @@ export function createStore(sql: Sql) {
       })
     },
 
+    // ---------- games hosted as their own services (platform-api.ts) ----------
+
+    /** A one-time launch token for `game`, bound to the player; only its hash is kept. */
+    async createLaunch(playerId: string, game: string, ttlMs = 120_000): Promise<string> {
+      const token = randomBytes(24).toString('base64url')
+      await sql`delete from race_launch_tokens where expires_at < now() - interval '1 day'`
+      await sql`
+        insert into race_launch_tokens (token_hash, player_id, game, expires_at)
+        values (${hashToken(token)}, ${playerId}, ${game}, ${new Date(Date.now() + ttlMs)})`
+      return token
+    },
+
+    /** The player a launch token was made for, once: only by its own game, before it expires. */
+    async redeemLaunch(token: string, game: string): Promise<Player | null> {
+      if (!token || token.length > 100) return null
+      const [row] = await sql<{ player_id: string }[]>`
+        update race_launch_tokens set used_at = now()
+        where token_hash = ${hashToken(token)} and game = ${game} and used_at is null and expires_at > now()
+        returning player_id`
+      if (!row) return null
+      const [p] = await sql<Player[]>`select id, name, balance, created_at, last_seen_at from race_players where id = ${row.player_id}`
+      return p ?? null
+    },
+
     async touchPlayer(id: string) {
       await sql`update race_players set last_seen_at = now() where id = ${id} and last_seen_at < now() - interval '1 minute'`
     },

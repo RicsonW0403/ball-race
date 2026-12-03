@@ -181,6 +181,17 @@ export async function migrate(sql: Sql) {
         user_agent text
       )`
     await tx`create index if not exists race_admin_sessions_admin on race_admin_sessions (admin_id)`
+    // One-time links from the hub to a game hosted as its own service (platform-api.ts): the game
+    // redeems the token for the player who pressed PLAY.
+    await tx`
+      create table if not exists race_launch_tokens (
+        token_hash text primary key,
+        player_id uuid not null references race_players(id) on delete cascade,
+        game text not null,
+        created_at timestamptz not null default now(),
+        expires_at timestamptz not null,
+        used_at timestamptz
+      )`
     await tx`
       create table if not exists race_admin_log (
         id bigserial primary key,

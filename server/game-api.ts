@@ -278,6 +278,8 @@ export function createGameApi(opts: GameApiOptions) {
 
   return {
     handle,
+    /** The player making a request (guest token or Neon Auth bearer), for the platform's launch route. */
+    currentPlayer,
     close() {
       for (const s of streams) s.end()
       streams.clear()

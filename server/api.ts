@@ -13,6 +13,7 @@ import { neonAuth, type Auth } from './auth.ts'
 import { connect, migrate, type Sql } from './db.ts'
 import { startEngine, type RoomEngine } from './engine.ts'
 import { createGameApi } from './game-api.ts'
+import { createPlatformApi } from './platform-api.ts'
 import { HttpError, clientIp, send } from './http.ts'
 import { createStore } from './store.ts'
 import type { PlatformGame } from './platform.ts'
@@ -59,6 +60,7 @@ export function createApi(opts: ApiOptions): Api {
 
   let gameApi: ReturnType<typeof createGameApi> | null = null
   let adminApi: ReturnType<typeof createAdminApi> | null = null
+  let platformApi: ReturnType<typeof createPlatformApi> | null = null
 
   const ready = (async () => {
     if (!opts.databaseUrl) {
@@ -78,6 +80,7 @@ export function createApi(opts: ApiOptions): Api {
         log(`[admin] could not create the owner account from ADMIN_EMAIL: ${err instanceof Error ? err.message : err}`)
       }
       gameApi = createGameApi({ store: s, engine: () => engine, ipOf, auth, startBalance: async () => (await s.rules()).rules.start_balance })
+      platformApi = createPlatformApi({ store: s, games: opts.platformGames ?? [], currentPlayer: (req) => gameApi!.currentPlayer(req, true) })
       adminApi = createAdminApi({ store: s, admins, engine: () => engine, engineEnabled: opts.engine, ipOf, serviceKey: opts.adminServiceKey })
       if (opts.engine && !closed) {
         engine = await startEngine({ store: s, simDir: opts.simDir, initialRooms: opts.initialRooms, workers: opts.simWorkers, log: (m) => log(`[engine] ${m}`) })
@@ -109,6 +112,7 @@ export function createApi(opts: ApiOptions): Api {
       }
       store() // 503 until the database is up
       if (adminApi && (await adminApi.handle(req, res, url))) return true
+      if (platformApi && (await platformApi.handle(req, res, url.pathname))) return true
       if (gameApi && (await gameApi.handle(req, res, url.pathname))) return true
       return send(res, 404, { error: 'Not found' }), true
     } catch (err) {
