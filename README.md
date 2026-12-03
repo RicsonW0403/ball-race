@@ -116,6 +116,43 @@ For production, add the site's address to Neon Auth's trusted domains (`neon neo
 
 Players start as guests, as before. The 👤 button signs in or creates an account (email and password, via Neon Auth). The first time an account signs in, it takes over that browser's guest wallet, coins and history, and the guest token stops working. On any other device, signing in opens the same wallet (that device's own guest wallet is left alone, never merged). Signing out gives the browser a new guest wallet. A forgotten password is reset with a code Neon Auth emails. If Neon Auth ends the session mid-game, the game asks to sign in again (or play as a guest) instead of quietly switching wallets. Players don't need to verify their email.
 
+### Platform: launch and wallet API (`server/platform.ts`, `server/platform-api.ts`)
+
+Games can also run as their own services, with their own repo, server and database (Sword Forging is the first).
+This server is then their **platform**: it owns the hub, the players, accounts and the wallet, and the game
+moves coins only through the wallet API below, so a player has one balance across every game. Marble Derby
+itself still runs inside this server and uses the wallet directly.
+
+`PLATFORM_GAMES` names the hosted games (JSON). Unset or empty, every route here answers 404 and the hub
+shows such a game as Coming soon. Anything wrong in it (bad JSON, a duplicate id, a bad url, a key under 32
+characters) turns the whole list off with one `[platform]` warning in the log.
+
+```
+PLATFORM_GAMES='[{ "id": "sword-forging", "url": "https://sword.example.com", "key": "<openssl rand -hex 32>" }]'
+```
+
+| Route | Who | What |
+|---|---|---|
+| `POST /api/platform/launch` `{ game }` | the player (guest token or bearer, as `/api/game/*`) | `{ url }`: the game's address with `?launch=<token>`, a one-time token valid 2 minutes, for that game only |
+| `POST /api/wallet/launch/redeem` `{ token }` | the game's server | `{ player: { id, name }, balance }`; 404 `bad_launch` for a used, expired or other game's token |
+| `GET /api/wallet/players/:id` | the game's server | `{ player: { id, name }, balance }`; 404 `no_player` |
+| `POST /api/wallet/debit` `{ player_id, tx_id, amount, ref }` | the game's server | takes `amount` cents → `{ balance_after, duplicate }` |
+| `POST /api/wallet/credit` (the same body) | the game's server | pays `amount` cents → `{ balance_after, duplicate }` |
+
+- **Game requests** carry `x-game-id` and `x-game-key` (compared in constant time); a missing or wrong key is
+  401 `bad_game_key`. They skip the per-IP rate limit, since a game server makes every player's calls from one address.
+- **Idempotent:** a debit or credit is stored under (game, `tx_id`), one row in `race_wallet_tx`. Repeating it
+  with the same player, kind and amount answers as the first time with `duplicate: true` and moves nothing, even
+  when the repeats arrive at the same moment; different details under a used `tx_id` are 409 `tx_conflict`. A
+  game's tx ids are unique across all its players (Sword Forging uses `buy:<session>` and `cashout:<session>`), so
+  a game retries a call it lost the answer to with the same `tx_id`.
+- **Errors:** 400 `bad_request` (`amount` a whole number of cents from 1 to 10^12; `tx_id` 1–100 of letters, digits,
+  `:`, `_`, `-`; `ref` at most 100 characters); 400 `insufficient_balance`, which is not stored, so the same `tx_id`
+  can be tried again; 404 `no_player`.
+- **Ledger:** every movement is a `race_ledger` row with reason `game_debit` or `game_credit` and the note
+  `<game>: <ref>` (for example `sword-forging: session 42`), through the same `moveMoney` as bets.
+- `/api/status` lists the hosted games a player can launch in `games` (empty without a database).
+
 ### Admin accounts
 
 The game server has no admin pages. The team runs it from the **Medusa admin** dashboard, a separate project that calls this server's `/api/admin/*` (server to server). Team members sign in at the Medusa admin with a Medusa account that uses the same email as their entry on the team here. Roles:

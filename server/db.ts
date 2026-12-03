@@ -192,6 +192,22 @@ export async function migrate(sql: Sql) {
         expires_at timestamptz not null,
         used_at timestamptz
       )`
+    // Coins a hosted game moved through the wallet API: one row per (game, tx_id), so a retried
+    // request answers as before instead of moving money twice.
+    await tx`
+      create table if not exists race_wallet_tx (
+        id bigserial primary key,
+        game text not null,
+        tx_id text not null,
+        kind text not null,
+        player_id uuid not null references race_players(id) on delete cascade,
+        amount bigint not null,
+        ref text not null default '',
+        ledger_id bigint not null,
+        balance_after bigint not null,
+        created_at timestamptz not null default now(),
+        unique (game, tx_id)
+      )`
     await tx`
       create table if not exists race_admin_log (
         id bigserial primary key,

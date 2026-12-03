@@ -35,6 +35,9 @@ services:
       # Where /admin redirects to: the Medusa admin dashboard's address
       - key: ADMIN_PORTAL_URL
         sync: false
+      # Games hosted as their own services (JSON: id, url, key); see the README's Platform section
+      - key: PLATFORM_GAMES
+        sync: false
       # The public address (e.g. https://ball-race.onrender.com)
       - key: PUBLIC_URL
         sync: false

@@ -11,7 +11,8 @@ import { jackpotSplit, payoutPct, picksOf, placeOf } from './bets.ts'
 import { courseError, defaultCourse } from './courses.ts'
 import { DEFAULT_RULES, isTrack, storedOverrides, storedRules, trackForPosition, type GameRules, type RoomOverrides, type Track } from './rules.ts'
 
-export type LedgerReason = 'signup' | 'bet' | 'refund' | 'payout' | 'jackpot' | 'admin'
+/** game_debit / game_credit: coins moved by a game hosted as its own service (wallet API, platform-api.ts). */
+export type LedgerReason = 'signup' | 'bet' | 'refund' | 'payout' | 'jackpot' | 'admin' | 'game_debit' | 'game_credit'
 export type Phase = 'betting' | 'closed' | 'racing' | 'settled' | 'void'
 
 export interface Player {
@@ -132,6 +133,11 @@ export function createStore(sql: Sql) {
 
   /** Change a balance by `delta` cents and record it. Must run inside a transaction (`tx`). */
   async function moveMoney(tx: Tx, playerId: string, delta: number, reason: LedgerReason, refs: { roundId?: number; note?: string; adminId?: number } = {}): Promise<number> {
+    return (await moveMoneyRow(tx, playerId, delta, reason, refs)).balance
+  }
+
+  /** moveMoney that also returns the ledger row's id. */
+  async function moveMoneyRow(tx: Tx, playerId: string, delta: number, reason: LedgerReason, refs: { roundId?: number; note?: string; adminId?: number } = {}): Promise<{ balance: number; ledgerId: number }> {
     if (!Number.isInteger(delta)) throw new HttpError(400, 'Amounts are whole cents')
     const [row] = await tx<{ balance: number }[]>`
       update race_players set balance = balance + ${delta}
@@ -141,10 +147,11 @@ export function createStore(sql: Sql) {
       const [exists] = await tx`select 1 from race_players where id = ${playerId}`
       throw exists ? new HttpError(400, 'Insufficient balance') : new HttpError(404, 'No such player')
     }
-    await tx`
+    const [entry] = await tx<{ id: number }[]>`
       insert into race_ledger (player_id, amount, balance_after, reason, round_id, admin_id, note)
-      values (${playerId}, ${delta}, ${row.balance}, ${reason}, ${refs.roundId ?? null}, ${refs.adminId ?? null}, ${refs.note ?? null})`
-    return row.balance
+      values (${playerId}, ${delta}, ${row.balance}, ${reason}, ${refs.roundId ?? null}, ${refs.adminId ?? null}, ${refs.note ?? null})
+      returning id`
+    return { balance: row.balance, ledgerId: entry.id }
   }
 
   const checkLimit = (staked: number, max: number) => {
@@ -239,6 +246,37 @@ export function createStore(sql: Sql) {
         insert into race_launch_tokens (token_hash, player_id, game, expires_at)
         values (${hashToken(token)}, ${playerId}, ${game}, ${new Date(Date.now() + ttlMs)})`
       return token
+    },
+
+    /**
+     * Coins moved by a hosted game: a debit takes `amount` cents, a credit pays them. Idempotent on
+     * (game, txId): a repeat with the same player, kind and amount answers as the first did and moves
+     * nothing; anything else under that id is a 409. A refused debit isn't stored, so it can be retried.
+     */
+    async walletMove(m: { game: string; txId: string; playerId: string; kind: 'debit' | 'credit'; amount: number; ref: string }) {
+      return sql.begin(async (tx) => {
+        await tx`select pg_advisory_xact_lock(hashtext(${`wallet:${m.game}:${m.txId}`}))`
+        const [seen] = await tx<{ kind: string; player_id: string; amount: number; balance_after: number }[]>`
+          select kind, player_id, amount, balance_after from race_wallet_tx where game = ${m.game} and tx_id = ${m.txId}`
+        if (seen) {
+          if (seen.kind !== m.kind || seen.player_id !== m.playerId || seen.amount !== m.amount) {
+            throw new HttpError(409, `Transaction ${m.txId} was already made with different details`, 'tx_conflict')
+          }
+          return { balance_after: seen.balance_after, duplicate: true }
+        }
+        let moved: { balance: number; ledgerId: number }
+        try {
+          moved = await moveMoneyRow(tx, m.playerId, m.kind === 'debit' ? -m.amount : m.amount, m.kind === 'debit' ? 'game_debit' : 'game_credit', { note: `${m.game}: ${m.ref}` })
+        } catch (e) {
+          if (e instanceof HttpError && e.status === 400) throw new HttpError(400, 'Insufficient balance', 'insufficient_balance')
+          if (e instanceof HttpError && e.status === 404) throw new HttpError(404, 'No such player', 'no_player')
+          throw e
+        }
+        await tx`
+          insert into race_wallet_tx (game, tx_id, kind, player_id, amount, ref, ledger_id, balance_after)
+          values (${m.game}, ${m.txId}, ${m.kind}, ${m.playerId}, ${m.amount}, ${m.ref}, ${moved.ledgerId}, ${moved.balance})`
+        return { balance_after: moved.balance, duplicate: false }
+      })
     },
 
     /** The player a launch token was made for, once: only by its own game, before it expires. */
