@@ -1010,7 +1010,7 @@ function signMat(text) {
 // Speed zone strip: red and white bands with SLOW, or yellow chevrons pointing downhill on dark blue.
 function zoneTex(kind, w, l) {
   const px = 128, [c, g] = makeCanvas(Math.round(w * px), Math.round(l * px));
-  const W = c.width, H = c.height;   // canvas top = uphill end of the strip
+  const W = c.width, H = c.height;   // canvas top = downhill end of the strip (the way the marbles go)
   if (kind === 'slow') {
     for (let y = 0, i = 0; y < H; y += 40, i++) { g.fillStyle = i % 2 ? '#f4f1ea' : '#d8262f'; g.fillRect(0, y, W, 40); }
     g.fillStyle = 'rgba(216,38,47,.9)'; g.fillRect(W * 0.06, H * 0.36, W * 0.88, H * 0.28);
@@ -1021,7 +1021,8 @@ function zoneTex(kind, w, l) {
     g.fillStyle = '#ffd21f';
     for (let y = 20; y < H - 40; y += 70) {
       const cx = W / 2, hw = W * 0.3;
-      g.beginPath(); g.moveTo(cx - hw, y); g.lineTo(cx, y + 45); g.lineTo(cx + hw, y); g.lineTo(cx + hw, y + 22); g.lineTo(cx, y + 67); g.lineTo(cx - hw, y + 22); g.closePath(); g.fill();
+      // a chevron pointing to the top of the canvas: forward
+      g.beginPath(); g.moveTo(cx - hw, y + 67); g.lineTo(cx, y + 22); g.lineTo(cx + hw, y + 67); g.lineTo(cx + hw, y + 45); g.lineTo(cx, y); g.lineTo(cx - hw, y + 45); g.closePath(); g.fill();
     }
     g.fillStyle = '#ff7a1a'; g.fillRect(0, 0, 12, H); g.fillRect(W - 12, 0, 12, H);
   }
