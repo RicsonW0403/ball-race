@@ -515,11 +515,11 @@ export function createStore(sql: Sql) {
     // ---------- rooms ----------
 
     async rooms(): Promise<Room[]> {
-      return (await sql`select * from race_rooms order by position, id`).map(roomOf)
+      return (await sql`select ${roomCols} from race_rooms order by position, id`).map(roomOf)
     },
 
     async room(id: number): Promise<Room | null> {
-      const [r] = await sql`select * from race_rooms where id = ${id}`
+      const [r] = await sql`select ${roomCols} from race_rooms where id = ${id}`
       return r ? roomOf(r) : null
     },
 
@@ -601,7 +601,7 @@ export function createStore(sql: Sql) {
     async resetBestRun(id: number, jackpot: number) {
       const [r] = await sql`
         update race_rooms set jackpot = ${jackpot}, best_time_ms = null, best_ball = null, best_round_id = null, updated_at = now()
-        where id = ${id} returning *`
+        where id = ${id} returning ${roomCols}`
       return r ? roomOf(r) : null
     },
 
