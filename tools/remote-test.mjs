@@ -1,6 +1,6 @@
 // Server mode in the browser, against a running game server and client dev server:
 //   lobby lists the rooms; a Correct result bet through the panel survives a reload, ×2 doubles it once even
-//   when the panel was out of date, and Cancel bet refunds it; entering a room in its betting window and tapping a marble places a real bet;
+//   when the panel was out of date, and Cancel bet refunds it; a marble tapped while a sequence is on its way is ignored; entering a room in its betting window and tapping a marble places a real bet;
 //   the race plays back in step with the server's clock (checked against race_starts_at); a second
 //   browser that joins mid-race is at the same race time, even when the request for its bets never answers; after a
 //   reload mid-race the race screen shows the bets again; the results panel's balance matches the server.
@@ -54,6 +54,16 @@ await a.click('.ball[data-id="aurora"]');
 check('Cancel bet and ×2 wait for a tap still on its way', await a.$$eval('.act.cancel, .act.x2', els => els.every(e => e.disabled)), null);
 await until(() => __game.round.bets.aurora === 10);
 check('and then are back', await a.$$eval('.act.cancel, .act.x2', els => els.every(e => !e.disabled)), null);
+// while a sequence is on its way, tapping a marble does nothing (it can't add to the picks being bet); they clear once it is placed
+const slipState = () => a.evaluate(() => ({ picks: __game.slip.picks, inFlight: __game.round.inFlight, shown: [...document.querySelectorAll('#balls .pos')].map(e => e.closest('.ball').dataset.id + e.textContent) }));
+await a.click('#bet-method [data-m="exact"]');
+await a.click('.ball[data-id="sol"]'); await a.click('.ball[data-id="jam"]');
+await a.click('#slip .place');
+await a.click('.ball[data-id="moss"]');
+const midFlight = await slipState();
+check('a tap while a sequence is on its way is ignored', JSON.stringify(midFlight) === JSON.stringify({ picks: ['sol', 'jam'], inFlight: 1, shown: ['sol1st', 'jam2nd'] }), midFlight);
+await until(() => __game.round.bets['sol-jam'] === 30 && !__game.round.busy && !__game.round.inFlight);   // (20 already, from ×2)
+check('and once it is placed the picks are clear', JSON.stringify(await slipState()) === JSON.stringify({ picks: [], inFlight: 0, shown: [] }), await slipState());
 await a.unroute('**/bets');
 await a.click('.act.cancel');
 await until(() => !Object.keys(__game.round.bets).length);

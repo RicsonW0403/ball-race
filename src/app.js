@@ -110,6 +110,7 @@ export function renderBetPanel(v) {
   }).join('');
   $('#balls').querySelectorAll('.ball').forEach(b => b.onclick = () => {
     if (!exact) return v.onBet(b.dataset.id);
+    if (v.busy) return;   // a bet is on its way: these picks may be the ones being bet
     sfx.click(); slip.toggle(b.dataset.id); again();
   });
 
