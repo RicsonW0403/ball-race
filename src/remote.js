@@ -296,15 +296,17 @@ onTick(() => {
 // Bets from the server as { key: coins } (a key is a marble, or a sequence: see server/bets.ts).
 const stakesOf = bets => Object.fromEntries(bets.map(b => [b.ball, b.amount / 100]));
 
-// One change to this round's bets: the server answers with the new balance and bets.
+// One change to this round's bets: the server answers with the new balance and bets. True once it has.
 async function changeBets(method, path, body) {
   const r = view?.round, mine = rs;
-  if (!r || r.phase !== 'betting' || !mine) return;
+  if (!r || r.phase !== 'betting' || !mine) return false;
   mine.inFlight++; renderBetPanel();
+  let done = false;
   try {
     const res = await api(`/api/game/rooms/${view.id}/bets${path}`, { method, ...(body && { body: { ...body, round_id: r.id } }) });
     player.balance = res.balance;
     mine.bets = stakesOf(res.bets);
+    done = true;
   } catch (e) {
     flashBalance();
     showWait(e.message); setTimeout(() => showWait(null), 1500);
@@ -315,12 +317,13 @@ async function changeBets(method, path, body) {
   }
   mine.inFlight--;
   renderBetPanel(); renderTopBar();
+  return done;
 }
 
 async function placeBet(key) {
-  if (player.balance < chip * 100) { flashBalance(); return; }
+  if (player.balance < chip * 100) { flashBalance(); return false; }
   sfx.chip();
-  await changeBets('POST', '', { picks: picksOf(key), amount: chip });
+  return changeBets('POST', '', { picks: picksOf(key), amount: chip });
 }
 
 // The buttons act on every bet at once, so one at a time, and not while a tap is still on its way.
@@ -330,7 +333,11 @@ async function once(fn) {
   mine.busy = true; renderBetPanel();
   try { await fn(); } finally { mine.busy = false; renderBetPanel(); }
 }
-const placeExact = () => once(async () => { if (slip.key()) await placeBet(slip.key()); });
+// once the server has the sequence, the picks start again from 1st (a refused bet keeps them, to try again)
+const placeExact = () => once(async () => {
+  const mine = rs;
+  if (slip.key() && await placeBet(slip.key()) && rs === mine) slip.reset();
+});
 const doubleBets = () => once(async () => { sfx.chip(); await changeBets('POST', '/double', { staked: Math.round(sum(rs.bets) * 100) }); });
 const rebet = () => once(async () => { sfx.chip(); await changeBets('POST', '/repeat', {}); });
 const clearBets = () => once(async () => { sfx.click(); slip.reset(); await changeBets('DELETE', ''); });

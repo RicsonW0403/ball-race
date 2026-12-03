@@ -108,7 +108,13 @@ function take(bets) {
 
 // key: a marble, or a sequence (see server/bets.ts)
 const placeBet = (key, amount = chip) => Boolean(selectionKey(picksOf(String(key)), FIELD.map(d => d.id))) && take({ [key]: amount });
-const placeExact = () => Boolean(slip.key()) && take({ [slip.key()]: chip });
+// once the sequence is bet, the picks start again from 1st (a refused bet keeps them, to try again)
+const placeExact = () => {
+  if (!slip.key() || !take({ [slip.key()]: chip })) return false;
+  slip.reset();
+  renderBetPanel();
+  return true;
+};
 const doubleBets = () => sum(round.bets) > 0 && take({ ...round.bets });
 const rebet = () => !sum(round.bets) && sum(save.lastBets) > 0 && take(save.lastBets);
 

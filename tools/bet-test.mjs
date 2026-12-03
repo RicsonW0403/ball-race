@@ -75,8 +75,17 @@ same('picks are in tapping order', await page.evaluate(() => __game.slip.picks),
 await page.click('#chips .chip[data-c="50"]'); await page.click('#chips .chip[data-c="10"]');
 same('the picks survive a redraw', await page.$$eval('#balls .pos', els => els.map(e => e.closest('.ball').dataset.id + e.textContent)), ['moss2nd', 'sol1st', 'jam3rd']);
 check('the slip shows the numbers and the multiplier', (await page.textContent('#slip')).includes('4 - 3 - 5 · ×101'), await page.textContent('#slip'));
+const slipNow = () => page.evaluate(() => ({ picks: __game.slip.picks, bets: __game.bets, shown: [...document.querySelectorAll('#balls .pos')].map(e => e.closest('.ball').dataset.id + e.textContent),
+  hint: document.querySelector('#slip .line span').textContent }));
+await page.evaluate(() => { __game.save.balance = 5; });
 await page.click('#slip .place');
-await tap('jam'); await tap('sol'); await tap('sol');                       // now moss, sol
+same('a refused bet keeps the picks', await slipNow(), { picks: ['sol', 'moss', 'jam'], bets: {}, shown: ['moss2nd', 'sol1st', 'jam3rd'], hint: '4 - 3 - 5 · ×101' });
+await page.evaluate(() => { __game.save.balance = 1000; });
+await page.click('#slip .place');
+same('a placed bet clears the picks', await slipNow(), { picks: [], bets: { 'sol-moss-jam': 10 }, shown: [], hint: 'Tap 2 to 7 marbles in finishing order' });
+await tap('moss');
+same('and the next tap is 1st', (await slipNow()).shown, ['moss1st']);
+await tap('sol');
 await page.click('#slip .place');
 same('two sequences placed', await page.evaluate(() => ({ bets: __game.bets, bal: __game.save.balance })), { bets: { 'sol-moss-jam': 10, 'moss-sol': 10 }, bal: 980 });
 same('with bets: Cancel bet and ×2 are on', await buttons(), { cancel: false, rebet: true, x2: false });
