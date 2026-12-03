@@ -16,15 +16,14 @@ import { RARITY } from '../data.js';
 import { sfx } from '../sfx.js';
 import { wait } from '../anim.js';
 import { dotTexture } from '../textures.js';
+import { chaseOffset, introView, LEAD_CALLS_FROM, LeadCalls, StartPhase, startView } from './start.js';
 
 const params = new URLSearchParams(location.search);
 const TIME_SCALE = +(params.get('ts') || 1);   // debug: play the recording back faster
 const DEBUG = params.has('ts') || params.has('debug');
 const log = e => { if (DEBUG) (window.__stalls ||= []).push(e); };   // telemetry for headless tests
 const PACE = params.has('pace') ? +params.get('pace') : undefined;   // debug: ?pace=N cruising speed, 0 = governor off
-// How far the betting view and the countdown stand back from the starting grid, [portrait, 16:9 landscape]: far
-// enough that the row of seven marbles (3.7 across) fits the screen (and, betting, the room beside the panel).
-const INTRO_ZOOM = [2.1, 1.6];
+const START_EASE = 1.2;   // seconds the chase camera takes to go from the start view (whole row) to its usual framing
 
 export class RaceScene {
   constructor(renderer) {
@@ -198,9 +197,11 @@ export class RaceScene {
     this.finishOrder = [];
     this.captionQ = [];
     this.captionT = 0;
-    this.leaderId = null;
-    this.leaderSince = 0;
-    this.lastLeadCaption = -10;
+    // while the pack leaves the gate level: gate order in the standings, no lead calls, the whole row in view
+    this.start = new StartPhase();
+    this.leadCalls = new LeadCalls();
+    this.startW = 1;
+    this.startZoom = null;
     this.leaderSeg = -1;
     this.standT = 0;
     this.particles = [];
@@ -226,6 +227,8 @@ export class RaceScene {
       if (e.type === 'finish') { const m = this.byBody[e.i]; m.finished = true; this.finishOrder.push(m); }
     }
     this.pose(t);
+    for (const m of this.marbles) if (!m.finished) m.progress = this.course.progress(m.mesh.position);
+    this.startW = this.start.update(this.marbles) ? 1 : 0;
     this.caption(t > 1 ? 'Joining the race…' : 'And they\'re off!', 1.6, 3);
   }
 
@@ -335,6 +338,7 @@ export class RaceScene {
   playbackLogic(dt) {
     if (this.state !== 'racing') return;
     for (const m of this.marbles) if (!m.finished) m.progress = this.course.progress(m.mesh.position);
+    this.start.update(this.marbles);
 
     // replay the recorded event timeline
     const ev = this.sim.events;
@@ -350,9 +354,8 @@ export class RaceScene {
     const ranked = this.ranking();
     const lead = ranked[0];
     if (lead && !lead.finished) {
-      if (this.leaderId !== lead.def.id) { this.leaderId = lead.def.id; this.leaderSince = this.time; this.leadAnnounced = false; }
-      if (!this.leadAnnounced && this.time - this.leaderSince > 0.6 && this.time - this.lastLeadCaption > 2.8 && this.time > 2) {
-        this.leadAnnounced = true; this.lastLeadCaption = this.time;
+      // (none while the pack is level: its "leader" would only be ahead by millimetres)
+      if (this.leadCalls.update(this.time, lead.def.id, this.start.callsOpen(this.time))) {
         const lines = ['{n} takes the lead!', '{n} pulls ahead!', 'Overtake! {n} is in front!', '{n} — what a move!'];
         this.caption(lines[Math.floor(Math.random() * lines.length)].replace('{n}', lead.def.name), 1.8, 2);
       }
@@ -371,7 +374,9 @@ export class RaceScene {
     if (this.time >= this.sim.duration) this.endRace();
   }
 
+  // Standings: by how far each marble has got; while the pack is still level, in gate order (by number).
   ranking() {
+    if (this.start?.level) return [...this.marbles].sort((a, b) => a.def.no - b.def.no);
     return [...this.marbles].sort((a, b) => {
       if (a.finished && b.finished) return a.place - b.place;
       if (a.finished) return -1;
@@ -441,21 +446,12 @@ export class RaceScene {
 
   updateCamera(dt) {
     const C = this.course.funnel.center;
-    const target = new THREE.Vector3();
-    let offset;
+    let target = new THREE.Vector3(), offset;
     const aspect = this.camera.aspect;
     const back = aspect < 1 ? 1 : 0.8;
     if (this.state === 'intro' || this.state === 'countdown') {
-      // look back up at the starting grid from downhill, swaying slowly from side to side
-      // (high enough to see over the first obstacles; in portrait the aim drops so the grid sits above the betting sheet)
       this.introT += dt;
-      // (in landscape the aim shifts right so the grid sits left of the betting panel)
-      // (zoom: the whole view pulled back from the grid, so the row of seven fits across the screen)
-      const seg = this.course.startSeg, s = seg.origin, betting = this.state === 'intro', zoom = aspect < 1 ? INTRO_ZOOM[0] : INTRO_ZOOM[1] * Math.max(1, 16 / 9 / aspect);
-      const drop = (betting && aspect < 1 ? 1.75 : 0.2) * zoom, side = betting && aspect >= 1 ? -1.1 * INTRO_ZOOM[1] : 0, dist = (aspect < 1 ? 3.3 : 2.6) * zoom;
-      target.set(s.x, s.y + 0.1 - drop, s.z - 0.7).addScaledVector(seg.right, side);
-      const a = Math.sin(this.introT * 0.35) * 0.5;
-      offset = new THREE.Vector3(Math.sin(a) * dist, 2.3 * zoom + drop, -Math.cos(a) * dist);
+      ({ target, offset } = introView(this.course, aspect, this.state === 'intro', this.introT));
     } else {
       const ranked = this.ranking();
       const active = ranked.filter(m => !m.finished);
@@ -483,8 +479,21 @@ export class RaceScene {
         // stay near the track's centreline (follow only a quarter of the marble's sideways position), so the
         // track fills the frame and the neighbouring column stays outside it
         target.addScaledVector(focusLoc.right, -0.75 * focusLoc.x);
-        offset = new THREE.Vector3(0, 3.8 * back + 0.7, 0).addScaledVector(this.camFwd, -(3.5 * back + 0.5));
+        offset = chaseOffset(this.camFwd, aspect);
         target.addScaledVector(this.camFwd, 0.8);
+        // Off the gate: while the pack is level and still on the run-up (and the drift is fading in), aim at the
+        // middle of the row and stand back so all of it is in view (on a phone; in landscape it already is).
+        // Once it opens up, ease into the usual chase over START_EASE seconds.
+        // (the pull-back is kept from the last moment the pack was a level row)
+        const hold = this.start.level && this.time < LEAD_CALLS_FROM && Math.max(...active.map(m => m.progress)) < this.course.segments[1].startDist;
+        this.startW = hold ? 1 : Math.max(0, this.startW - dt / START_EASE);
+        if (this.startW > 0 && active.length) {
+          const w = this.startW * this.startW * (3 - 2 * this.startW);
+          const v = startView(this.course, active.map(m => m.mesh.position), this.camFwd, this.camera, hold ? null : this.startZoom ?? null);
+          if (hold) this.startZoom = v.zoom;
+          target.lerp(v.target, w);
+          offset.lerp(v.offset, w);
+        }
       }
     }
     const k = 1 - Math.exp(-dt * (this.state === 'intro' || this.state === 'countdown' ? 8 : 3.2));

@@ -1,0 +1,99 @@
+// How the start is shown while the pack is level: the chase camera frames the whole row on a phone, the
+// standings hold the gate order, and nobody is called the new leader over a few millimetres.
+
+import { expect, it } from 'vitest'
+// @ts-expect-error no types for three
+import * as THREE from 'three'
+import { TRACKS } from '../server/courses.ts'
+// @ts-expect-error plain JS module
+import { drawCourse, F, RaceSim, REC_DT } from '../src/sim/core.js'
+// @ts-expect-error plain JS module
+import { MARBLE_R } from '../src/track.js'
+// @ts-expect-error plain JS module
+import { rng } from '../src/rng.js'
+// @ts-expect-error plain JS module
+import { chaseOffset, introView, LeadCalls, StartPhase, startView } from '../src/scenes/start.js'
+
+/** Race a drawn course for `seconds` (or to the end) and return the course and the recorded frames. */
+async function race(track: string, seed: number, seconds = Infinity) {
+  const sim = new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track })
+  const keep = setInterval(() => {}, 1000) // (the sim yields through a MessageChannel that doesn't hold the process open)
+  await sim.run({ sliceMs: 0, shouldStop: () => sim.sim.frames.length * REC_DT > seconds })
+  clearInterval(keep)
+  const at = (f: Float32Array) => Array.from({ length: f.length / F }, (_, i) => new THREE.Vector3(f[i * F], f[i * F + 1], f[i * F + 2]))
+  return { course: sim.course, frames: (sim.sim.frames as Float32Array[]).map(at) }
+}
+
+/** Where every marble's sides land on screen (NDC x), seen from pos looking at target. */
+function onScreen(camera: any, pos: any, target: any, marbles: any[], right: any) {
+  camera.position.copy(pos)
+  camera.lookAt(target)
+  camera.updateMatrixWorld()
+  return marbles.flatMap((p) => [-1, 1].map((s) => p.clone().addScaledVector(right, s * MARBLE_R).project(camera)))
+}
+
+it('on a phone the chase camera shows the whole level row: every marble is on screen 1 s after GO', async () => {
+  for (const [w, h] of [[390, 844], [360, 640]]) {
+    const camera = new THREE.PerspectiveCamera(62, w / h, 0.05, 200) // the race camera in portrait
+    for (const track of Object.keys(TRACKS)) for (const seed of [1, 2]) {
+      const { course, frames } = await race(track, seed, 1.1)
+      const fwd = course.startSeg.fwd, right = course.startSeg.right
+      // the countdown view at GO, then eased toward the start view every frame, as the scene does
+      const intro = introView(course, camera.aspect, false, 2.5)
+      const camTarget = intro.target.clone(), camPos = intro.target.clone().add(intro.offset)
+      const k = 1 - Math.exp(-REC_DT * 3.2)
+      for (const marbles of frames.slice(1, 61)) {
+        const v = startView(course, marbles, fwd, camera)
+        camTarget.lerp(v.target, k)
+        camPos.lerp(v.target.clone().add(v.offset), k)
+      }
+      const marbles = frames[60]
+      for (const p of onScreen(camera, camPos, camTarget, marbles, right)) {
+        expect(Math.abs(p.x), `${w}x${h} ${track} seed ${seed}`).toBeLessThan(1)
+        expect(Math.abs(p.y)).toBeLessThan(1)
+        expect(p.z).toBeLessThan(1)
+      }
+      // (the plain chase framing, aimed at the centre of the row, does not fit it on a phone)
+      const plain = onScreen(camera, v0(marbles, course, fwd).add(chaseOffset(fwd, camera.aspect)), v0(marbles, course, fwd), marbles, right)
+      expect(plain.some((p: any) => Math.abs(p.x) > 1)).toBe(true)
+    }
+  }
+})
+const v0 = (marbles: any[], course: any, fwd: any) => startView(course, marbles, fwd, new THREE.PerspectiveCamera(62, 0.5, 0.05, 200)).target.clone()
+
+it('in landscape the start view is the plain chase view: the row already fits', async () => {
+  const { course, frames } = await race('short', 3, 1.1)
+  for (const [w, h] of [[844, 390], [1280, 800]]) {
+    const v = startView(course, frames[60], course.startSeg.fwd, new THREE.PerspectiveCamera(48, w / h, 0.05, 200))
+    expect(v.zoom).toBe(1)
+  }
+})
+
+/** Replay a race at 60 Hz as the scene does: progress per marble, the start phase, the standings and lead calls. */
+function commentary(course: any, frames: any[][]) {
+  const start = new StartPhase(), calls = new LeadCalls(), out: { t: number; level: boolean; order: number[]; call: boolean }[] = []
+  frames.forEach((ps, f) => {
+    const t = f * REC_DT
+    const marbles = ps.map((p, i) => ({ no: i + 1, progress: course.progress(p), finished: false }))
+    const level = start.update(marbles)
+    const order = level ? marbles.map((m) => m.no) : [...marbles].sort((a, b) => b.progress - a.progress).map((m) => m.no)
+    out.push({ t, level, order, call: calls.update(t, order[0], start.callsOpen(t)) })
+  })
+  return out
+}
+
+it('no lead-change call while the pack is level, and the standings hold the gate order until it spreads', async () => {
+  for (const track of Object.keys(TRACKS)) for (const seed of [1, 2, 3]) {
+    const { course, frames } = await race(track, seed, 6)
+    const log = commentary(course, frames)
+    expect(log.filter((e) => e.call && e.t < 3.5), `${track} seed ${seed}`).toEqual([])
+    for (const e of log.filter((e) => e.level)) expect(e.order).toEqual([1, 2, 3, 4, 5, 6, 7])
+    expect(log[Math.round(1.5 / REC_DT)].level).toBe(true) // level for the first seconds
+    expect(log.at(-1)!.level).toBe(false) // and spread by 6 s
+  }
+})
+
+it('lead changes are still called once the race has opened up', async () => {
+  const { course, frames } = await race('short', 4)
+  expect(commentary(course, frames).filter((e) => e.call).length).toBeGreaterThan(0)
+})
