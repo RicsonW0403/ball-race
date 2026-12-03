@@ -203,7 +203,7 @@ export class RaceSim {
       // is put back where it left, so nobody can win by skipping part of the course.
       const prog = course.progress(b.position);
       if (prog - s.progress > 3 && !course.bowlAt(b.position)) {   // (a bowl's own progress measure jumps on entry)
-        log({ i, t: +t.toFixed(1), kind: 'SHORTCUT', ...course.where(b.position) });
+        log({ i, t: +t.toFixed(1), ...course.where(b.position), kind: 'SHORTCUT' });   // (after where(), whose kind is the piece's)
         b.position.copy(s.lastSafe); b.position.y += 0.3; b.velocity.copy(s.lastSafeFwd.scale(0.5)); b.angularVelocity.setZero();
         s.progress = course.progress(b.position);
         return;
@@ -298,7 +298,7 @@ export class RaceSim {
         if (!loc.bowl && loc.y > 0.1 && loc.y < 0.35 && Math.abs(loc.x) < TRACK_W / 2 - 0.3) { s.lastSafe.copy(b.position); s.lastSafeFwd.set(loc.fwd.x, 0, loc.fwd.z); }
       }
       if (b.position.y < course.floorY + 0.6) {
-        log({ i, t: +t.toFixed(1), kind: 'RESPAWN', ...course.where(s.lastSafe) });
+        log({ i, t: +t.toFixed(1), ...course.where(s.lastSafe), kind: 'RESPAWN' });
         b.position.copy(s.lastSafe); b.position.y += 0.3; b.velocity.copy(s.lastSafeFwd.scale(0.5)); b.angularVelocity.setZero();
       }
     });
