@@ -110,7 +110,13 @@ await a.route(`**/api/game/rooms/${roomId}`, async r => {
 });
 await a.reload();
 await a.waitForSelector('.standings .st', { state: 'attached', timeout: 30000 });
-const screen = await a.evaluate(() => ({ cols: [...document.querySelectorAll('.seq-col')].map(c => [...c.querySelectorAll('span')].map(e => e.textContent).join(' ')), me: [...document.querySelectorAll('.st.me')].map(e => e.dataset.id) }));
+const screen = await a.evaluate(() => {
+  const rows = [...document.querySelectorAll('.standings .st')];
+  // each column's sequence, read back from the places beside the rows: the marbles' numbers, by place
+  const cols = [...document.querySelectorAll('.seq-col')].map(c => [...c.querySelectorAll('span')].map((cell, i) => [+cell.textContent, rows[i].querySelector('.no').textContent])
+    .filter(([place]) => place).sort((x, y) => x[0] - y[0]).map(([, no]) => no).join(' '));
+  return { cols, me: [...document.querySelectorAll('.st.me')].map(e => e.dataset.id) };
+});
 check('after a reload mid-race the sequence has its column and the Single bet its red row', JSON.stringify(screen) === JSON.stringify({ cols: ['4 5'], me: ['moss'] }), screen);
 await a.unroute(`**/api/game/rooms/${roomId}`);
 if (shots) await a.screenshot({ path: `${shots}_reload.png` });

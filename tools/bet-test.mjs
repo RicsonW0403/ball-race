@@ -3,7 +3,8 @@
 //   the Best Run jackpot paying out on a new record, history (1st counts, median place),
 //   and open bets being refunded when the page is reloaded mid-round; then, through the panel itself, the
 //   Correct result bet (picking a sequence, payout, no jackpot share), ×2, Rebet and Cancel bet; then the race
-//   screen: a labelled column for each sequence, level with the standings, and times with two decimals.
+//   screen: a labelled column for each sequence, with the place each marble was picked for beside its row (following
+//   the marble as the standings change), and times with two decimals.
 // Usage: node tools/bet-test.mjs   (expects `npm run dev -- --port 5199`)
 import { chromium } from 'playwright';
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
@@ -137,8 +138,9 @@ await page.setViewportSize({ width: 390, height: 800 });
 await page.goto(`http://localhost:5199/ball-race?mode=local&ts=1&bettime=999&result=${order}`);
 await page.waitForFunction(() => window.__game);
 const frames = n => page.evaluate(n => new Promise(done => { const f = () => (n-- ? requestAnimationFrame(f) : done()); f(); }), n);
-const raceWith = async bets => {
-  await page.evaluate(async bets => { const g = __game; g.newRound(); g.save.balance = 1000; for (const [key, stake] of bets) g.placeBet(key, stake); await g.prepared; g.closeBets(); }, bets);
+// (fresh = false: bet in the round open now, the one ?result= fixed after the page loaded)
+const raceWith = async (bets, fresh = true) => {
+  await page.evaluate(async ([bets, fresh]) => { const g = __game; if (fresh) g.newRound(); g.save.balance = 1000; for (const [key, stake] of bets) g.placeBet(key, stake); await g.prepared; g.closeBets(); }, [bets, fresh]);
   await page.waitForFunction(() => __game.race.state === 'countdown' && __game.race.time === 0, null, { timeout: 30000, polling: 'raf' });
   await frames(3);
 };
@@ -146,7 +148,22 @@ const underWay = () => page.waitForFunction(() => { const r = __game.race; if (r
 const goTo = async t => { await page.evaluate(t => { __game.race.time = t; }, t); await frames(8); };   // (the standings are drawn again every few frames)
 const finishOf = place => page.evaluate(place => __game.race.sim.st.map(s => s.time).sort((a, b) => a - b)[place - 1] + 0.001, place);
 const timer = () => page.$eval('.race-timer', e => e.textContent);
-const columns = () => page.$$eval('.seq-col', els => els.map(c => [...c.querySelectorAll('span')].map(e => e.textContent).join(' ')));
+// each column's sequence, read back from the screen: the numbers of the marbles whose rows have a place beside them, by place
+const columns = () => page.$$eval('.seq-col', els => els.map(c => {
+  const rows = [...document.querySelectorAll('.standings .st')];
+  return [...c.querySelectorAll('span')].map((cell, i) => [+cell.textContent, rows[i].querySelector('.no').textContent]).filter(([place]) => place)
+    .sort((a, b) => a[0] - b[0]).map(([, no]) => no).join(' ');
+}));
+// the cells that are not what they should be: beside each row, the place its marble has in that column's sequence, or nothing
+const misplaced = seqs => page.evaluate(seqs => {
+  const rows = [...document.querySelectorAll('.standings .st')].map(r => r.dataset.id), out = [];
+  document.querySelectorAll('.seq-col').forEach((c, k) => {
+    const cells = [...c.querySelectorAll('span')].map(e => e.textContent);
+    if (cells.length !== rows.length) out.push(`B${k + 1}: ${cells.length} cells for ${rows.length} rows`);
+    rows.forEach((id, i) => { const want = String(seqs[k].indexOf(id) + 1 || ''); if (cells[i] !== want) out.push(`B${k + 1} beside ${id}: "${cells[i]}", not "${want}"`); });
+  });
+  return out;
+}, seqs);
 const headers = () => page.$$eval('.seq-col', els => els.map(c => `${c.querySelector('b')?.textContent}, ${c.title}`));
 const labels = n => [1, 2, 3].slice(0, n).map(i => `B${i}, Correct result bet ${i}`);
 const meRows = () => page.$$eval('.standings .st.me', els => els.map(e => e.dataset.id));
@@ -168,7 +185,7 @@ const faults = () => page.evaluate(() => {
     if (!head) { out.push('no header'); continue; }
     for (const e of [...rows, ...tops, document.getElementById('topbar'), ...c.querySelectorAll('span')]) if (crosses(box(head), box(e))) out.push(`header over ${e.id || e.className || 'a cell'}`);
     if (box(head).bottom > box(rows[0]).top || box(head).height < 8) out.push('header not above rank 1');
-    if (getComputedStyle(head).backgroundColor === getComputedStyle(c.querySelector('span')).backgroundColor) out.push('header as red as a pick');
+    if (getComputedStyle(head).backgroundColor === getComputedStyle(c.querySelector('span:not(:empty)')).backgroundColor) out.push('header as red as a pick');
     const at = document.elementFromPoint(box(head).left + box(head).width / 2, box(head).top + box(head).height / 2);
     if (c.contains(at)) out.push('header takes taps');
   }
@@ -180,36 +197,49 @@ const faults = () => page.evaluate(() => {
   return out;
 });
 
-await raceWith([['moss', 10]]);
-same('no sequences: no column', { cols: await columns(), me: await meRows() }, { cols: [], me: ['moss'] });
-await underWay();
-
-await raceWith([['moss-sol', 10], ['sol-moss-jam', 20], ['moss', 10]]);
+await raceWith([['moss-sol', 10], ['sol-moss-jam', 20], ['moss', 10]], false);   // finishing sol, moss, jam, ...
 check('the timer starts at 0.00s', (await timer()) === '0.00s', await timer());
 same('a column for each sequence, biggest stake first', await columns(), ['4 3 5', '3 4']);
 same('each column has its header', await headers(), labels(2));
+const SEQS = [['sol', 'moss', 'jam'], ['moss', 'sol']];
+same('beside each marble, the place it was picked for', await misplaced(SEQS), []);
 same("only the Single bet's row is red", await meRows(), ['moss']);
-const reds = await page.evaluate(() => [...document.querySelectorAll('.seq-col span, .standings .st.me')].map(e => getComputedStyle(e).backgroundColor));
+const reds = await page.evaluate(() => [...document.querySelectorAll('.seq-col span:not(:empty), .standings .st.me')].map(e => getComputedStyle(e).backgroundColor));
 check("the cells are as red as a Single bet's row", reds.length === 6 && new Set(reds).size === 1, reds);
+const blanks = await page.evaluate(() => [...document.querySelectorAll('.seq-col span:empty')].map(e => getComputedStyle(e).backgroundColor));
+check('and a marble not in the bet has an empty cell, not red', blanks.length === 2 * 7 - 5 && blanks.every(c => c === 'rgba(0, 0, 0, 0)'), blanks);
 same('the columns are between the standings and the timer', await faults(), []);
 same('the camera button follows the Single bet', await page.evaluate(() => { document.querySelector('.cam-btn').click(); return __game.race.followId; }), 'moss');
 await underWay();
 const times = [];
-for (const t of [0.5, 5, 12.346]) { await goTo(t); times.push(await timer()); }
+const moved = [], orders = new Set();
+for (const t of [0.5, 5, 12.346]) {
+  await goTo(t); times.push(await timer());
+  moved.push(...await misplaced(SEQS)); orders.add((await page.$$eval('.standings .st', els => els.map(e => e.dataset.id))).join());
+}
 check('the timer has two decimals while racing', JSON.stringify(times) === JSON.stringify(['0.50s', '5.00s', '12.35s']), times);
+check('the places follow their marbles as the standings change', !moved.length && orders.size > 1, { moved, orders: [...orders] });
 await goTo(await finishOf(3));
+same("sol, moss, jam finished: Sol's row reads 1 and 2, Moss's 2 and 1, Jam's 3 and nothing", await page.$$eval('.seq-col', els => els.map(c => [...c.querySelectorAll('span')].slice(0, 3).map(e => e.textContent))), [['1', '2', '3'], ['2', '1', '']]);
+same('and every other cell is beside its marble too', await misplaced(SEQS), []);
 const finished = await page.$$eval('.standings .st.fin .t', els => els.map(e => e.textContent));
 check("so do the finished rows' times", finished.length >= 3 && finished.every(t => TWO.test(t)), finished);
+
+await raceWith([['moss', 10]]);
+same('no sequences: no column', { cols: await columns(), me: await meRows() }, { cols: [], me: ['moss'] });
+await underWay();
 
 // the most the screen has to hold: the longest name bet on and followed, every row with its time, three columns
 const long = 'sol-moss-jam-ember-riptide-obsidian-aurora', back = 'aurora-obsidian-riptide-ember-jam-moss-sol';
 await raceWith([['obsidian', 10], ['sol-jam', 10], [back, 50], ['moss-sol', 10], [long, 50]]);
 same('the three biggest stakes; equal stakes in the order bet', await columns(), ['7 6 2 1 5 3 4', '4 3 5 1 2 6 7', '4 5']);
 same('with their headers', await headers(), labels(3));
+same('beside their marbles', await misplaced([back, long, 'sol-jam'].map(k => k.split('-'))), []);
 await page.evaluate(() => document.querySelector('.cam-btn').click());
 await underWay();
 for (const place of [0, 3, 7]) {
   if (place) await goTo(await finishOf(place));
+  same(`${place} finished: still beside their marbles`, await misplaced([back, long, 'sol-jam'].map(k => k.split('-'))), []);
   for (const [width, height] of [[390, 800], [360, 640], [844, 390], [1280, 800]]) {
     await page.setViewportSize({ width, height });
     await frames(3);

@@ -61,7 +61,7 @@ a.icon-btn { text-decoration: none; }
 .race-row { position: absolute; top: 58px; left: 8px; right: 10px; display: flex; align-items: flex-start; gap: 3px; }
 .standings { min-width: 0; }
 .standings, .seq-col { display: flex; flex-direction: column; gap: 3px; }
-/* (the same height, so that a sequence's nth cell is level with rank n) */
+/* (the same height, so that each cell is level with its row: the place that row's marble was picked for in that bet) */
 .st, .seq-col span { height: 26px; }
 .st { display: flex; align-items: center; gap: 5px; background: rgba(20,12,30,.6); color: #fff; border-radius: 10px; padding: 2px 8px 2px 3px; font-size: 12px; font-weight: 800; min-width: 112px; transition: all .2s; }
 .st img { width: 22px; height: 22px; }
@@ -75,6 +75,7 @@ a.icon-btn { text-decoration: none; }
 .seq-col b { height: 13px; display: grid; place-items: center; border-radius: 5px; background: rgba(20,12,30,.6); color: #fff; font-size: 9px; font-weight: 800; }
 .race-row.labelled .standings { margin-top: 16px; }
 .seq-col span { width: 18px; display: grid; place-items: center; border-radius: 6px; color: #fff; font-size: 12px; font-weight: 1000; }
+.seq-col span:empty { background: none; }   /* beside a marble that isn't in that bet */
 .st.fin .pos::after { content: ""; }
 /* tap a row to watch that ball */
 #race-hud .st { pointer-events: auto; cursor: pointer; -webkit-tap-highlight-color: transparent; }

@@ -142,7 +142,8 @@ export class RaceScene {
   // ---------- 3. playback ----------
   // picks: ids of the marbles the player has a Single bet on (red rows, stars, tags).
   // follow: id of the marble the camera button jumps to, if the player has a bet.
-  // sequences: the player's Correct result bets, ids in order, biggest stake first (a labelled column each beside the standings).
+  // sequences: the player's Correct result bets, ids in order, biggest stake first (a labelled column each beside the standings,
+  // with the place each marble was picked for beside its row).
   // goAt: performance.now() time the gate should open (the server's race start); the countdown is timed to
   // end then. If it's already past, the countdown is skipped and playback jumps to the right moment.
   play({ picks = [], follow = null, sequences = [], onDone, goAt = null }) {
@@ -150,11 +151,11 @@ export class RaceScene {
     this.mine = follow;
     for (const m of this.marbles) m.isPick = picks.includes(m.def.id);
 
-    const no = Object.fromEntries(this.lineup.map(d => [d.id, d.no]));
+    this.sequences = sequences;
     this.hud.innerHTML = `
       <div class="race-row ${sequences.length ? 'labelled' : ''}">
         <div class="standings"></div>
-        ${sequences.map((ids, i) => `<div class="seq-col" title="Correct result bet ${i + 1}"><b>B${i + 1}</b>${ids.map(id => `<span>${no[id]}</span>`).join('')}</div>`).join('')}
+        ${sequences.map((ids, i) => `<div class="seq-col" title="Correct result bet ${i + 1}"><b>B${i + 1}</b></div>`).join('')}
         <div class="race-top"><span class="race-timer">0.00s</span><button class="cam-btn"></button></div>
       </div>
       <div class="countdown"></div>
@@ -162,6 +163,7 @@ export class RaceScene {
       <div class="tags"></div>`;
     this.hud.hidden = false;
     this.$standings = this.hud.querySelector('.standings');
+    this.$seqCols = [...this.hud.querySelectorAll('.seq-col')];
     this.$timer = this.hud.querySelector('.race-timer');
     this.$count = this.hud.querySelector('.countdown');
     this.$caption = this.hud.querySelector('.caption');
@@ -413,6 +415,10 @@ export class RaceScene {
         <span class="pos">${i + 1}</span><img src="${marbleThumb(m.def)}"><span class="no">${m.def.no}</span><span class="nm">${m.isPick ? '★ ' : ''}${m.def.name}</span>
         ${m.finished ? `<span class="t">${m.time.toFixed(2)}s</span>` : ''}
       </div>`).join('');
+    // beside each row, the place its marble was picked for in each Correct result bet (empty if it isn't in that bet)
+    this.$seqCols.forEach((col, k) => {
+      col.innerHTML = `<b>B${k + 1}</b>` + ranked.map(m => `<span>${this.sequences[k].indexOf(m.def.id) + 1 || ''}</span>`).join('');
+    });
   }
 
   updateTags() {
