@@ -22,6 +22,9 @@ const TIME_SCALE = +(params.get('ts') || 1);   // debug: play the recording back
 const DEBUG = params.has('ts') || params.has('debug');
 const log = e => { if (DEBUG) (window.__stalls ||= []).push(e); };   // telemetry for headless tests
 const PACE = params.has('pace') ? +params.get('pace') : undefined;   // debug: ?pace=N cruising speed, 0 = governor off
+// How far the betting view and the countdown stand back from the starting grid, [portrait, 16:9 landscape]: far
+// enough that the row of seven marbles (3.7 across) fits the screen (and, betting, the room beside the panel).
+const INTRO_ZOOM = [2.1, 1.6];
 
 export class RaceScene {
   constructor(renderer) {
@@ -447,11 +450,12 @@ export class RaceScene {
       // (high enough to see over the first obstacles; in portrait the aim drops so the grid sits above the betting sheet)
       this.introT += dt;
       // (in landscape the aim shifts right so the grid sits left of the betting panel)
-      const seg = this.course.startSeg, s = seg.origin, betting = this.state === 'intro';
-      const drop = betting && aspect < 1 ? 1.75 : 0.2, side = betting && aspect >= 1 ? -1.1 : 0, dist = aspect < 1 ? 3.3 : 2.6;
+      // (zoom: the whole view pulled back from the grid, so the row of seven fits across the screen)
+      const seg = this.course.startSeg, s = seg.origin, betting = this.state === 'intro', zoom = aspect < 1 ? INTRO_ZOOM[0] : INTRO_ZOOM[1] * Math.max(1, 16 / 9 / aspect);
+      const drop = (betting && aspect < 1 ? 1.75 : 0.2) * zoom, side = betting && aspect >= 1 ? -1.1 * INTRO_ZOOM[1] : 0, dist = (aspect < 1 ? 3.3 : 2.6) * zoom;
       target.set(s.x, s.y + 0.1 - drop, s.z - 0.7).addScaledVector(seg.right, side);
       const a = Math.sin(this.introT * 0.35) * 0.5;
-      offset = new THREE.Vector3(Math.sin(a) * dist, 2.3 + drop, -Math.cos(a) * dist);
+      offset = new THREE.Vector3(Math.sin(a) * dist, 2.3 * zoom + drop, -Math.cos(a) * dist);
     } else {
       const ranked = this.ranking();
       const active = ranked.filter(m => !m.finished);
