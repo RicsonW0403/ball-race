@@ -240,7 +240,8 @@ function renderRecord(v) {
 // ---------- chrome ----------
 // history(): returns (or resolves to) the history view-model. Server mode also has the player's bet record:
 // record(before?) resolves to a page of it, { rounds, more } as renderRecord takes them (`before`: a round's id), and
-// inRoom() says whether there is a room to show the stats of.
+// inRoom() says whether there is a room to show the stats of. Returns closeHistory(), which closes the dialog
+// as its own close button does (what it was still loading is dropped).
 export function wireChrome({ history, record, inRoom }) {
   const muteBtn = $('#mute-btn');
   muteBtn.textContent = isMuted() ? '🔇' : '🔊';
@@ -279,4 +280,5 @@ export function wireChrome({ history, record, inRoom }) {
   $('#hist-btn').onclick = () => { sfx.click(); $('#history').hidden = false; open(record ? 'bets' : 'stats'); };
   $('#history .close').onclick = () => { sfx.click(); close(); };
   $('#history').onclick = e => { if (e.target.id === 'history') close(); };
+  return { closeHistory: close };
 }

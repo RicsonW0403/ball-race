@@ -23,6 +23,7 @@ let authClient = null;       // Neon Auth client, when the server has accounts
 let account = null;          // { email, name } while signed in
 let jwt = null, jwtExp = 0;  // Neon Auth token for the API (valid 15 minutes)
 let sessionJwtOf = null;     // from auth-client.ts, loaded with the client
+let closeHistory = () => {}; // from wireChrome
 let offset = 0;              // server clock - local clock (ms)
 const serverNow = () => Date.now() + offset;
 const toPerf = serverMs => performance.now() + (serverMs - serverNow());   // a server time on the performance clock
@@ -172,6 +173,7 @@ function showAccount(mode = account ? 'me' : 'signin', note = '') {
 async function signOut() {
   await authClient.signOut().catch(() => {});
   account = null; jwt = null;
+  closeHistory();               // it may show the account's bets
   await ensureGuest();          // back to this browser's guest wallet (a new one if it moved to the account)
   renderAccountBtn(); renderTopBar();
   $('#account').hidden = true;
@@ -428,7 +430,7 @@ async function loadRecord(before) {
 
 export async function startRemote(server) {
   SERVER = server.replace(/\/$/, '');
-  wireChrome({ history: () => loadHistory(view.id), record: loadRecord, inRoom: () => Boolean(view) });
+  ({ closeHistory } = wireChrome({ history: () => loadHistory(view.id), record: loadRecord, inRoom: () => Boolean(view) }));
   // Accounts: only when the server has Neon Auth (GET /api/status → auth). The client is loaded on demand.
   const status = await fetch(`${SERVER}/api/status`).then(r => r.json()).catch(() => null);
   if (status?.auth) {
