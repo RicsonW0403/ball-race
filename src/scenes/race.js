@@ -148,6 +148,9 @@ export class RaceScene {
   // end then. If it's already past, the countdown is skipped and playback jumps to the right moment.
   play({ picks = [], follow = null, sequences = [], onDone, goAt = null }) {
     this.onDone = onDone;
+    // the chase camera takes the direction of travel at once: someone joining mid-race may land on a level
+    // that runs the other way from the start
+    this.camSnap = true;
     this.mine = follow;
     for (const m of this.marbles) m.isPick = picks.includes(m.def.id);
 
@@ -399,6 +402,7 @@ export class RaceScene {
 
   // Point the camera at a ball (id), or back at the leader (null).
   follow(id, quiet = false) {
+    if (id !== this.followId) this.camSnap = true;   // a marble on another level may run the other way
     this.followId = id;
     const m = id && this.marbles.find(b => b.def.id === id);
     this.$camBtn.textContent = m ? `🎥 ${m.def.name} ✕` : '🎥 Leader';
@@ -465,7 +469,13 @@ export class RaceScene {
         if (chase && chase.distanceTo(target) < 5) target.lerp(chase, 0.3);
         // chase from behind along the direction of travel; it swings round smoothly through hairpins
         const fwd = focusLoc.fwd;
-        this.camFwd.lerp(fwd, 1 - Math.exp(-dt * 2.5)).normalize();
+        if (this.camSnap) { this.camFwd.copy(fwd); this.camSnap = false; }
+        // ease the heading (not the vector: a lerp between opposite vectors never turns), and at least half a turn a second
+        const a = Math.atan2(this.camFwd.x, this.camFwd.z);
+        let d = Math.atan2(fwd.x, fwd.z) - a;
+        d = Math.atan2(Math.sin(d), Math.cos(d));   // the shorter way round, -pi..pi
+        const step = Math.sign(d) * Math.min(Math.abs(d), Math.max(Math.abs(d) * (1 - Math.exp(-dt * 2.5)), Math.PI * dt));
+        this.camFwd.set(Math.sin(a + step), 0, Math.cos(a + step));
         // stay near the track's centreline (follow only a quarter of the marble's sideways position), so the
         // track fills the frame and the neighbouring column stays outside it
         target.addScaledVector(focusLoc.right, -0.75 * focusLoc.x);
