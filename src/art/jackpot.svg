@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 170" role="img" aria-label="Jackpot">
+  <!-- An original jackpot badge: a lit sign, a 777 reel window and gold coins. -->
+  <defs>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff3a6"/><stop offset=".45" stop-color="#ffcf2e"/><stop offset="1" stop-color="#c47a00"/>
+    </linearGradient>
+    <linearGradient id="goldText" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff7c2"/><stop offset=".5" stop-color="#ffd43b"/><stop offset="1" stop-color="#e08a00"/>
+    </linearGradient>
+    <radialGradient id="red" cx=".5" cy=".4" r=".7">
+      <stop offset="0" stop-color="#e8283c"/><stop offset="1" stop-color="#7d0614"/>
+    </radialGradient>
+    <linearGradient id="reel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#b9b9b9"/><stop offset=".25" stop-color="#ffffff"/><stop offset=".75" stop-color="#ffffff"/><stop offset="1" stop-color="#b9b9b9"/>
+    </linearGradient>
+    <radialGradient id="coin" cx=".4" cy=".35" r=".7">
+      <stop offset="0" stop-color="#fff6b0"/><stop offset=".6" stop-color="#ffc928"/><stop offset="1" stop-color="#b86f00"/>
+    </radialGradient>
+    <radialGradient id="bulb" cx=".4" cy=".4" r=".6">
+      <stop offset="0" stop-color="#ffffff"/><stop offset=".5" stop-color="#fff2a0"/><stop offset="1" stop-color="#ffb800"/>
+    </radialGradient>
+    <g id="coinSide">
+      <ellipse cx="0" cy="4" rx="22" ry="7" fill="#a86200"/>
+      <ellipse cx="0" cy="0" rx="22" ry="7" fill="url(#coin)" stroke="#8a5200" stroke-width="1"/>
+    </g>
+  </defs>
+
+  <!-- the sign -->
+  <rect x="6" y="14" width="228" height="92" rx="16" fill="url(#gold)" stroke="#8a5200" stroke-width="2"/>
+  <rect x="17" y="25" width="206" height="70" rx="9" fill="url(#red)" stroke="#5a0410" stroke-width="2"/>
+  <g fill="url(#bulb)">
+    <circle cx="30" cy="19.5" r="3.6"/><circle cx="54" cy="19.5" r="3.6"/><circle cx="78" cy="19.5" r="3.6"/><circle cx="102" cy="19.5" r="3.6"/>
+    <circle cx="138" cy="19.5" r="3.6"/><circle cx="162" cy="19.5" r="3.6"/><circle cx="186" cy="19.5" r="3.6"/><circle cx="210" cy="19.5" r="3.6"/>
+    <circle cx="11.5" cy="44" r="3.6"/><circle cx="11.5" cy="72" r="3.6"/><circle cx="228.5" cy="44" r="3.6"/><circle cx="228.5" cy="72" r="3.6"/>
+    <circle cx="30" cy="100.5" r="3.6"/><circle cx="210" cy="100.5" r="3.6"/>
+  </g>
+  <text x="120" y="70" text-anchor="middle" font-family="'Arial Black', 'Segoe UI Black', system-ui, sans-serif" font-weight="900" font-size="36"
+        fill="url(#goldText)" stroke="#6b2a00" stroke-width="3" paint-order="stroke fill" letter-spacing="1">JACKPOT</text>
+
+  <!-- the reel window -->
+  <rect x="62" y="88" width="116" height="56" rx="10" fill="url(#gold)" stroke="#8a5200" stroke-width="2"/>
+  <g>
+    <rect x="70" y="95" width="31" height="42" rx="4" fill="url(#reel)"/>
+    <rect x="104.5" y="95" width="31" height="42" rx="4" fill="url(#reel)"/>
+    <rect x="139" y="95" width="31" height="42" rx="4" fill="url(#reel)"/>
+  </g>
+  <g font-family="'Arial Black', 'Segoe UI Black', system-ui, sans-serif" font-weight="900" font-size="34" text-anchor="middle"
+     fill="#e3122c" stroke="#7d0614" stroke-width="1.5" paint-order="stroke fill">
+    <text x="85.5" y="128">7</text><text x="120" y="128">7</text><text x="154.5" y="128">7</text>
+  </g>
+  <!-- the lever -->
+  <rect x="180" y="104" width="6" height="26" rx="2" fill="url(#gold)" stroke="#8a5200"/>
+  <line x1="186" y1="112" x2="196" y2="84" stroke="#c9c9c9" stroke-width="3.5" stroke-linecap="round"/>
+  <circle cx="197" cy="80" r="7" fill="#e3122c" stroke="#7d0614" stroke-width="1.5"/>
+  <circle cx="195" cy="78" r="2" fill="#ff8a96"/>
+
+  <!-- coins -->
+  <g transform="translate(40 150)"><use href="#coinSide" y="0"/><use href="#coinSide" y="-8"/><use href="#coinSide" y="-16"/><use href="#coinSide" y="-24"/><use href="#coinSide" y="-32"/></g>
+  <g transform="translate(76 156)"><use href="#coinSide"/><use href="#coinSide" y="-8"/></g>
+  <g transform="translate(204 150) rotate(-18)"><circle r="14" fill="url(#coin)" stroke="#8a5200" stroke-width="1.5"/><circle r="9" fill="none" stroke="#c47a00" stroke-width="1.5"/></g>
+  <g transform="translate(28 10) rotate(20)"><circle r="9" fill="url(#coin)" stroke="#8a5200" stroke-width="1.2"/><circle r="5.5" fill="none" stroke="#c47a00" stroke-width="1.2"/></g>
+  <g transform="translate(214 8) rotate(-25)"><circle r="7" fill="url(#coin)" stroke="#8a5200" stroke-width="1.2"/></g>
+</svg>

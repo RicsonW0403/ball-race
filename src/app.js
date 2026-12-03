@@ -3,6 +3,7 @@
 // (src/local.js) and the server room (src/remote.js) can share it.
 import * as THREE from 'three';
 import { FIELD, fieldById } from './data.js';
+import jackpotArt from './art/jackpot.svg';
 import { marbleThumb } from './marbles.js';
 import { updateTweens } from './anim.js';
 import { sfx, toggleMute, isMuted } from './sfx.js';
@@ -44,6 +45,8 @@ export const coins = v => (Math.round(v * 100) / 100).toLocaleString(undefined, 
 export const sum = o => Object.values(o).reduce((a, b) => a + b, 0);
 export const ballLabel = d => `<span class="no" style="--c:${d.colors[0]}">${d.no}</span>`;
 const median = m => (m == null ? '–' : Number.isInteger(m) ? ordinal(m) : m.toFixed(1));
+// The jackpot badge (src/art/jackpot.svg); cls sets its size.
+export const jackpotIcon = (cls = '') => `<img class="jp-icon ${cls}" src="${jackpotArt}" alt="Jackpot">`;
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 // ---------- top bar ----------
@@ -92,9 +95,9 @@ export function renderBetPanel(v) {
   $('#odds').innerHTML = exact
     ? `Exact order: ${v.exactPayouts.map((m, i) => n === i + 2 ? `<b>${i + 2} ×${m}</b>` : `${i + 2} ×${m}`).join(' · ')}`
     : `Payout: ${v.payouts.map((m, i) => `<b>${ordinal(i + 1)} ×${m}</b>`).join(' · ')} · ${ordinal(v.payouts.length + 1)}–${ordinal(FIELD.length)} lose`;
-  $('#jackpot').innerHTML = `💰 Best Run jackpot <b>${coins(v.jackpot)}</b>` +
+  $('#jackpot').innerHTML = `${jackpotIcon('panel')}<span>Best Run jackpot <b>${coins(v.jackpot)}</b>` +
     (v.best ? ` · record <b>${v.best.time.toFixed(2)}s</b> (${fieldById[v.best.id]?.name ?? v.best.id})` : ' · first race sets the record') +
-    (exact ? `<div>Correct result bets don't win the Best Run jackpot</div>` : '');
+    (exact ? `<div>Correct result bets don't win the Best Run jackpot</div>` : '') + '</span>';
   const statsLine = id => {
     const s = v.stats[id];
     return s?.n ? `🥇 ${s.firsts} · median ${median(s.median)}` : 'no races yet';
@@ -158,7 +161,7 @@ export function renderResults(v) {
   const jackpotHtml = !J ? '' : J.first
     ? `<div class="jp">⏱️ First Best Run record: <b>${J.time.toFixed(2)}s</b></div>`
     : J.paid
-      ? `<div class="jp hit">💰 NEW BEST RUN ${J.time.toFixed(2)}s (was ${J.prev.toFixed(2)}s)!<br>` +
+      ? `<div class="jp hit">${jackpotIcon('big')}<br>NEW BEST RUN ${J.time.toFixed(2)}s (was ${J.prev.toFixed(2)}s)!<br>` +
         (J.mine ? `Jackpot <b>${coins(J.paid)}</b>: your share <b>${coins(J.mine)}</b> for backing ${w.name}`
                 : `Jackpot <b>${coins(J.paid)}</b> shared by stake among ${J.backers} backer${J.backers === 1 ? '' : 's'} of ${w.name}`) + '</div>'
       : `<div class="jp">⏱️ New Best Run ${J.time.toFixed(2)}s, but nobody backed ${w.name}: jackpot <b>${coins(J.rolled)}</b> rolls over</div>`;
@@ -208,7 +211,7 @@ export function renderHistory(v) {
     <h4>Recent rounds</h4>
     <div class="recent">${recent.length ? recent.map(r => `<div class="rc"><span>#${r.n}</span>${ballLabel(fieldById[r.winner])}
       <span class="nm">${fieldById[r.winner].name}</span><span>${r.time != null ? r.time.toFixed(2) + 's' : ''}</span>
-      <span class="${r.net > 0 ? 'up' : r.net < 0 ? 'down' : ''}">${r.staked ? (r.net >= 0 ? '+' : '−') + coins(Math.abs(r.net)) : ''}${r.jackpot ? ' 💰' : ''}</span></div>`).join('') : '<p>No rounds yet</p>'}</div>
+      <span class="${r.net > 0 ? 'up' : r.net < 0 ? 'down' : ''}">${r.staked ? (r.net >= 0 ? '+' : '−') + coins(Math.abs(r.net)) : ''}${r.jackpot ? ' ' + jackpotIcon('tiny') : ''}</span></div>`).join('') : '<p>No rounds yet</p>'}</div>
     ${v.onReset ? '<button class="btn small" id="reset-demo">Reset demo balance &amp; history</button>' : ''}`;
   if (v.onReset) $('#reset-demo').onclick = v.onReset;
 }
@@ -232,7 +235,7 @@ function renderRecord(v) {
   $('#history .body').innerHTML = !v.rounds.length ? '<p>No bets yet</p>' : v.rounds.map(r => `
     <div class="rec-round">
       <div class="rec-head"><span class="nm">${esc(r.room)} · #${esc(r.n)} · ${esc(new Date(r.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }))}</span>
-        ${r.jackpot ? `<span class="share">💰 +${coins(r.jackpot)}</span>` : ''}${result(r)}</div>
+        ${r.jackpot ? `<span class="share">${jackpotIcon('tiny')} +${coins(r.jackpot)}</span>` : ''}${result(r)}</div>
       ${r.bets.map(b => bet(r, b)).join('')}
     </div>`).join('') + (v.more ? '<button class="btn small" id="rec-more">Show more</button>' : '');
   if (v.more) $('#rec-more').onclick = e => v.onMore(e.currentTarget);

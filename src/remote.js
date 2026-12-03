@@ -13,7 +13,7 @@ const trackSeconds = id => TRACKS[id] ? `${TRACKS[id].seconds[0]}–${TRACKS[id]
 import { decodeRecording } from './sim/recording.js';
 import { jackpotShare, picksOf } from '../server/bets.ts';
 import { race, slip, marblesOf, singlesOf, sequencesOf, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
-  renderResults as drawResults, hideResults, setNextIn, flashBalance, wireChrome } from './app.js';
+  renderResults as drawResults, hideResults, setNextIn, flashBalance, wireChrome, jackpotIcon } from './app.js';
 
 const TOKEN_KEY = 'marble-derby-player';
 let SERVER = '';
@@ -197,7 +197,8 @@ async function showLobby() {
         return `<button class="room-card" data-id="${r.id}">
           <span class="rn">${r.name}${r.track ? ` <i class="trk ${r.track}">${trackLabel(r.track)} · ${trackSeconds(r.track)}</i>` : ''}</span>
           <span class="ph"><b class="${r.phase}">${label}</b> · round ${r.round}</span>
-          <small>👀 ${r.online} watching · 💰 ${(r.jackpot / 100).toLocaleString()}${r.best_time_ms ? ` · best ${(r.best_time_ms / 1000).toFixed(2)}s` : ''}</small>
+          <span class="card-jp">${jackpotIcon('card')}<b>${(r.jackpot / 100).toLocaleString()}</b></span>
+          <small>👀 ${r.online} watching${r.best_time_ms ? ` · best ${(r.best_time_ms / 1000).toFixed(2)}s` : ''}</small>
         </button>`;
       }).join('');
       $('#lobby-grid').querySelectorAll('.room-card').forEach(b => b.onclick = () => { sfx.click(); enterRoom(b.dataset.id); });
