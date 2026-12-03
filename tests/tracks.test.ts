@@ -193,3 +193,9 @@ it('a plain run-up after the gate: no zone or obstacle until the pack is under w
   }
 })
 
+it('a drawn Long course starts with an obstacle; Short and Medium courses start with a zone', () => {
+  const rand = rng(8)
+  const zone = (k: string) => k === 'slow' || k === 'boost'
+  for (let i = 0; i < 300; i++) expect(zone(drawCourse(rand, { track: 'long' })[0])).toBe(false)
+  for (const track of ['short', 'medium']) expect(zone(drawCourse(rand, { track })[0])).toBe(true)
+})

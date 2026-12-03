@@ -273,6 +273,16 @@ describe('room courses', () => {
     expect(rooms[0].course).not.toEqual(rooms[3].course) // the same track's next room runs another course
   })
 
+  it('a Long room whose saved course starts with a zone runs its default course, and keeps the saved one', async () => {
+    const room = await recordRoom('long')
+    const zoneFirst = ['slow', 'spiral', 'blocks', 'slalom', 'boost', 'pegs', 'boost']
+    expect(courseError(zoneFirst, 'long')).toBe('Long courses start with an obstacle')
+    await sql`update race_rooms set course = ${sql.json(zoneFirst)} where id = ${room.id}`
+    expect((await store.room(room.id))!.course).toEqual(defaultCourse('long', room.position))
+    expect(await stored(room.id)).toEqual(zoneFirst)
+    expect((await owner.post(`/api/admin/rooms/${room.id}`, { course: zoneFirst })).json.error).toBe('Long courses start with an obstacle')
+  })
+
   it('an admin sets a course', async () => {
     const room = await recordRoom('short')
     const course = other('short', room.course)

@@ -21,7 +21,19 @@ it('says what is wrong with a course', () => {
   expect(e(['slow', 'spiral', 'boost'])).toBe('Short takes 1 obstacle, none of them a Spiral Drop, 1 slow zone and 1 boost pad')
   expect(e(['bridge', 'boost', 'slalom', 'wedges', 'slow', 'jar', 'boost'], 'long')).toBe('Long takes 4 obstacles, one of them a Spiral Drop, 1 slow zone and 2 boost pads')
   expect(e(['boost', 'slalom', 'slow', 'rods', 'boost'], 'medium')).toBe('Too long for Medium: its races would run past 45 s. Use shorter obstacles or another order')
-  expect(e(['boost', 'spiral', 'boost', 'pegs', 'slow', 'wedges', 'bridge'], 'long')).toBe('Too short for Long: its races would finish before 45 s. Use longer obstacles or another order')
+  expect(e(['spiral', 'slow', 'blocks', 'slalom', 'boost', 'pegs', 'boost'], 'long')).toBe('Too short for Long: its races would finish before 45 s. Use longer obstacles or another order')
+})
+it('a Long course starts with an obstacle, not a zone', () => {
+  const long = (c: string[]) => courseError(c, 'long')
+  expect(long(['slow', 'spiral', 'blocks', 'slalom', 'boost', 'pegs', 'boost'])).toBe('Long courses start with an obstacle')
+  expect(long(['boost', 'spiral', 'blocks', 'slalom', 'slow', 'pegs', 'boost'])).toBe('Long courses start with an obstacle')
+  expect(long(['pegs', 'boost', 'wedges', 'boost', 'slalom', 'spiral', 'slow'])).toBeNull()
+  // the counts come first
+  expect(long(['slow', 'bridge', 'blocks', 'slalom', 'boost', 'pegs', 'boost'])).toBe('Long takes 4 obstacles, one of them a Spiral Drop, 1 slow zone and 2 boost pads')
+  for (const c of DEFAULT_COURSES.long) expect(['slow', 'boost']).not.toContain(c[0])
+  // Short and Medium courses can only start with a zone, and still do
+  expect(courseError(['slow', 'pegs', 'boost'], 'short')).toBeNull()
+  expect(courseError(['boost', 'pegs', 'slow', 'jar', 'boost'], 'medium')).toBeNull()
 })
 it('rotates defaults by position, for any position', () => {
   expect([1, 4, 7, 10].map((p) => defaultCourse('short', p))).toEqual([...DEFAULT_COURSES.short, DEFAULT_COURSES.short[0]])
