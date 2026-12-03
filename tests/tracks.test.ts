@@ -9,7 +9,7 @@ import { TRACKS as SERVER_TRACKS } from '../server/rules.ts'
 // @ts-expect-error plain JS module
 import { drawCourse, raceFits, raceMiss, RaceSim } from '../src/sim/core.js'
 // @ts-expect-error plain JS module
-import { TRACK_W, ZONE_W } from '../src/track.js'
+import { GATE_Z, MARBLE_R, START_RUN_UP, TRACK_W, ZONE_W } from '../src/track.js'
 // @ts-expect-error plain JS module
 import { rng } from '../src/rng.js'
 
@@ -136,3 +136,60 @@ it('every board meets the next one flush: no step down, no gap', () => {
   courses.push([['spiral', 'bridge', 'snake', 'rods', 'bridge', 'spiral'], null, 3])
   for (const [order, track, levels] of courses) expect(jointSteps(order, track, levels), order.join()).toEqual([])
 })
+
+// The start. Every marble leaves the gate on equal terms: one row side by side, the same pace for the first
+// seconds, and a plain run-up before the first piece, so nobody is behind at the gate or first onto a zone.
+it('the marbles line up in one row behind the gate, apart and inside the walls', () => {
+  for (let n = 2; n <= 7; n++) for (const seed of [1, 2, 3]) {
+    const sim = new RaceSim({ seed, order: ['slow', 'pegs', 'boost'], track: 'short', n })
+    const seg = sim.course.startSeg
+    const local = (sim.slots as any[]).map((p) => p.clone().sub(seg.origin).applyQuaternion(seg.inv))
+    expect(local).toHaveLength(n)
+    for (const p of local) {
+      expect(p.z).toBeCloseTo(local[0].z, 6) // the same distance along the track
+      expect(p.z).toBeGreaterThan(GATE_Z) // behind the gate
+      expect(Math.abs(p.x) + MARBLE_R).toBeLessThan(TRACK_W / 2) // inside the walls
+    }
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) expect(Math.abs(local[i].x - local[j].x)).toBeGreaterThan(2 * MARBLE_R + 0.1)
+  }
+})
+
+// Race a drawn course until `until(sim)`: every marble's distance along the course, and across the track.
+async function raceStart(track: string, seed: number, until: (sim: any) => boolean) {
+  const order = drawCourse(rng(seed), { track })
+  const sim = new RaceSim({ seed, order, track })
+  const keep = setInterval(() => {}, 1000) // (the sim yields through a MessageChannel that doesn't hold the process open)
+  await sim.run({ sliceMs: 0, shouldStop: () => until(sim) })
+  clearInterval(keep)
+  const c = sim.course
+  return { sim, along: (sim.bodies as any[]).map((b) => c.progress(b.position)), across: (sim.bodies as any[]).map((b) => c.locate(b.position).x) }
+}
+
+it('every marble leaves the gate at the same speed: the pack is level for the first seconds', async () => {
+  for (const track of Object.keys(TRACKS)) for (const seed of [1, 2, 3]) {
+    const { along } = await raceStart(track, seed, (sim) => sim.sim.frames.length > 1.6 * 60)
+    expect(Math.max(...along) - Math.min(...along), `${track} seed ${seed}`).toBeLessThan(0.1)
+    expect(Math.min(...along)).toBeGreaterThan(2) // and they are under way
+  }
+})
+
+it('a plain run-up after the gate: no zone or obstacle until the pack is under way, spread across the track', async () => {
+  expect(START_RUN_UP).toBeGreaterThanOrEqual(6)
+  const rand = rng(5)
+  for (const track of Object.keys(TRACKS)) {
+    for (let i = 0; i < 20; i++) {
+      const c = new RaceSim({ seed: i + 1, order: drawCourse(rand, { track }), track }).course
+      const gate = c.startSeg.startDist - GATE_Z
+      expect(c.segments[1].startDist - gate).toBeGreaterThanOrEqual(START_RUN_UP - 1e-9)
+      for (const z of c.paceZones as any[]) expect(z.seg.startDist - z.z0 - gate).toBeGreaterThanOrEqual(START_RUN_UP)
+    }
+    // when the leader reaches the first piece, the marbles are spread over most of the track's width
+    for (const seed of [1, 2]) {
+      const lead = (sim: any) => Math.max(...sim.bodies.map((b: any) => sim.course.progress(b.position)))
+      const { sim, across } = await raceStart(track, seed, (sim) => lead(sim) >= sim.course.segments[1].startDist)
+      expect(sim.sim.frames.length / 60, `${track} seed ${seed}: reached the first piece`).toBeGreaterThan(2)
+      expect(Math.max(...across) - Math.min(...across)).toBeGreaterThan(0.75 * (TRACK_W - 2 * MARBLE_R))
+    }
+  }
+})
+

@@ -47,8 +47,12 @@ const TURN_R = TRACK_W / 2 + 0.9;        // hairpin centreline radius (inner wal
 const TURN_DROP = 2.0 * TURN_R / 2.4,   // same descent rate as the original 2.4-radius hairpin
   TURN_BANK = THREE.MathUtils.degToRad(8);
 const PLAIN_SLOPE = 14;
-const GATE_Z = -1.2;
-const OBST_H = 0.42;                     // obstacle height: taller than a marble (0.4), so marbles can't hop them                     // the starting gate's position on the start board (room for two rows behind)
+export const GATE_Z = -1.2;              // the starting gate's position on the start board (the grid is just behind it)
+// The start board runs on past the gate as a plain run-up (DIMS.start), so the pack is under way before the
+// first piece: about 2.5 s from the gate, by when the pace drift (src/sim/core.js) is opening the race up.
+export const START_RUN_UP = DIMS.start[0] + GATE_Z;
+const GRID_GAP = 0.62;                   // centre to centre on the starting grid: 7 marbles fit side by side
+const OBST_H = 0.42;                     // obstacle height: taller than a marble (0.4), so marbles can't hop them
 // [start, end] of each speed zone's strip, in distance along its board
 const ZONE_STRIP = { slow: [1.5, 5.5], boost: [1.5, 6.5] };
 // Mid-course spiral bowl: entry board length, bowl radius, hole radius, cone tilt, hole-to-catch-floor drop
@@ -359,17 +363,14 @@ export class Course {
     this.startSeg = seg;
   }
 
-  // Grid positions behind the gate: one row if they fit across the track, else two staggered rows.
+  // Grid positions behind the gate: one row side by side, centred, so every marble starts the same distance
+  // down the track (7 span 3.7 of the 4.5 between the rails).
   startSlots(n) {
     const seg = this.startSeg, out = [];
-    const perRow = Math.floor((TRACK_W - 0.3) / 0.62);
-    const rows = n > perRow ? [Math.ceil(n / 2), Math.floor(n / 2)] : [n];
-    rows.forEach((m, r) => {
-      for (let i = 0; i < m; i++) {
-        const x = (i - (m - 1) / 2) * 0.62 + (this.rand() - 0.5) * 0.06;
-        out.push(new THREE.Vector3(x, MARBLE_R + 0.01, GATE_Z + 0.35 + r * 0.45).applyQuaternion(seg.quat).add(seg.origin));
-      }
-    });
+    for (let i = 0; i < n; i++) {
+      const x = (i - (n - 1) / 2) * GRID_GAP + (this.rand() - 0.5) * 0.06;
+      out.push(new THREE.Vector3(x, MARBLE_R + 0.01, GATE_Z + 0.35).applyQuaternion(seg.quat).add(seg.origin));
+    }
     return out;
   }
 

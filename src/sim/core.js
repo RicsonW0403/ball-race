@@ -29,6 +29,9 @@ const PHYS = { mass: 1, grip: 0.3, bounce: 0.3 };
 const PACE_GAIN = 0.1;                       // fraction of the speed gap closed per tick (60 Hz)
 const PACE_MAX_DV = 0.12;                    // max speed change per tick (caps the push at about 7 u/s²)
 const PACE_DRIFT = 0.12;                     // ± variation in each marble's target
+// Off the gate every marble gets the same target: the drift fades in over these seconds of the race (smoothly),
+// so the pack leaves level and opens up from about 2 s on, before it reaches the first piece (START_RUN_UP).
+const DRIFT_IN = [1, 3.5];
 const ZONE_GAIN = 0.35, ZONE_MAX_DV = 0.45;  // on a slow zone or boost pad: reach the new pace within a marble's length or so
 // Spiral governor (every spiral bowl): hold each marble near orbital speed for its radius and let it
 // creep inward at its own rate, so it laps the bowl and drops through at its own point.
@@ -195,6 +198,7 @@ export class RaceSim {
   logic(st, events, t) {
     const course = this.course, C = course.funnel.center, dt = REC_DT, rand = this.rand, log = this.log, PACE = this.pace;
     const clamp = (v, m) => Math.max(-m, Math.min(m, v));
+    const u = Math.min(1, Math.max(0, (t - DRIFT_IN[0]) / (DRIFT_IN[1] - DRIFT_IN[0]))), driftIn = u * u * (3 - 2 * u);
     this.unstack(st);
     this.bodies.forEach((b, i) => {
       const s = st[i];
@@ -221,7 +225,7 @@ export class RaceSim {
       if (PACE > 0 && !bowl && here.y > -1.2 && here.y < 0.6) {
         // (a slow zone halves it, a boost pad doubles it)
         const zone = course.paceAt(b.position);
-        let target = PACE * zone * (1 + PACE_DRIFT * Math.sin(t * s.paceF + s.paceP));
+        let target = PACE * zone * (1 + PACE_DRIFT * driftIn * Math.sin(t * s.paceF + s.paceP));
         const F = here.fwd, vf = b.velocity.x * F.x + b.velocity.z * F.z;
         // don't shove into the marble right in front: match its speed instead
         for (let j = 0; j < this.bodies.length; j++) {

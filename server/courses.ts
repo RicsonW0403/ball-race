@@ -29,9 +29,12 @@ export const PIECES: Piece[] = [
 /** Obstacles a course is drawn from. */
 export const OBSTACLES: string[] = PIECES.filter((p) => p.kind === 'obstacle').map((p) => p.id)
 
-/** [length along the board, slope in degrees] of each module ('buffer' and 'speed' only in older rounds). */
+/**
+ * [length along the board, slope in degrees] of each module ('buffer' and 'speed' only in older rounds). The start
+ * board carries the gate 1.2 in and a plain run-up after it (START_RUN_UP in src/track.js).
+ */
 export const DIMS: Record<string, [number, number]> = {
-  start: [4, 12], wedges: [9, 14], pegs: [8, 15], slalom: [10, 16], blocks: [8, 14],
+  start: [8, 12], wedges: [9, 14], pegs: [8, 15], slalom: [10, 16], blocks: [8, 14],
   buffer: [8, 14], speed: [9, 15.5], bridge: [7.5, 13], runin: [6.5, 13], snake: [10, 13], spiral: [8, 12],
   jar: [8, 14], rods: [13, 14.5], slow: [7, 13], boost: [8, 13],
 }
