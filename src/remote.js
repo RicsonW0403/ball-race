@@ -7,6 +7,7 @@ import { FIELD, fieldById } from './data.js';
 import { sfx } from './sfx.js';
 import { MODULE_INFO } from './track.js';
 import { TRACKS } from './sim/core.js';
+import { wallet, api, initWallet, onSignedOut, ensurePlayer, useAccount, signOutWallet, clearJwt } from './wallet.js';
 
 const trackLabel = id => TRACKS[id]?.name ?? '';
 const trackSeconds = id => TRACKS[id] ? `${TRACKS[id].seconds[0]}–${TRACKS[id].seconds[1]}s` : '';
@@ -15,114 +16,35 @@ import { jackpotShare, picksOf } from '../server/bets.ts';
 import { race, slip, marblesOf, singlesOf, sequencesOf, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
   renderResults as drawResults, hideResults, setNextIn, flashBalance, wireChrome, jackpotIcon } from './app.js';
 
-const TOKEN_KEY = 'marble-derby-player';
 let SERVER = '';
-let token = null;            // guest token
-let player = null;           // { id, name, balance (cents) }
-let authClient = null;       // Neon Auth client, when the server has accounts
-let account = null;          // { email, name } while signed in
-let jwt = null, jwtExp = 0;  // Neon Auth token for the API (valid 15 minutes)
-let sessionJwtOf = null;     // from auth-client.ts, loaded with the client
 let closeHistory = () => {}; // from wireChrome
 let offset = 0;              // server clock - local clock (ms)
 const serverNow = () => Date.now() + offset;
 const toPerf = serverMs => performance.now() + (serverMs - serverNow());   // a server time on the performance clock
 
-// The Neon Auth token for the API: the session's JWT (the SDK refetches the session when it expires).
-async function bearer(force = false) {
-  if (!force && jwt && Date.now() < jwtExp - 60_000) return jwt;
-  jwt = await sessionJwtOf(authClient);
-  jwtExp = jwt ? JSON.parse(atob(jwt.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).exp * 1000 : 0;
-  return jwt;
-}
-
-// Signed in, requests carry the account's token and never the guest token (except `withGuest`, used once
-// to move the guest wallet to the account). An expired token is refreshed and the request retried; if
-// Neon Auth no longer has the session, the error says so: it never falls back to the guest wallet.
-async function api(path, { method = 'GET', body, withGuest = false, asAccount = false, retried = false } = {}) {
-  const headers = { 'content-type': 'application/json' };
-  if (account || asAccount) {
-    const t = await bearer();
-    if (!t) {
-      // Neon Auth ended the session: ask to sign in again (or play as a guest) rather than switch wallets.
-      showAccount('signin', 'You were signed out. Sign in again to play with your account’s coins.');
-      throw Object.assign(new Error('You were signed out'), { status: 401, code: 'signed_out' });
-    }
-    headers.authorization = `Bearer ${t}`;
-  }
-  if (token && (!account || withGuest)) headers['x-player-token'] = token;
-  const r = await fetch(SERVER + path, { method, headers, body: body && JSON.stringify(body) });
-  const json = await r.json().catch(() => null);
-  if (r.status === 401 && (account || asAccount) && json?.code === 'auth_expired' && !retried) {
-    await bearer(true);
-    return api(path, { method, body, withGuest, asAccount, retried: true });
-  }
-  if (!r.ok) throw Object.assign(new Error(json?.error || json?.message || r.statusText), { status: r.status, code: json?.code });
-  return json;
-}
-
-async function ensureGuest() {
-  token = localStorage.getItem(TOKEN_KEY);
-  if (token) {
-    try { player = (await api('/api/game/me')).player; return; } catch (e) { if (e.status !== 401) throw e; }
-  }
-  const r = await api('/api/game/players', { method: 'POST', body: {} });
-  token = r.token; player = r.player;
-  localStorage.setItem(TOKEN_KEY, token);
-}
-
-// Open the wallet of the account Neon Auth is signed in to (`who`: { email, name }). The first time, it
-// takes over this browser's guest wallet, whose token then stops working, so it's dropped here. Only
-// once the wallet is open does the game switch to the account (no request can go out signed in but
-// without a wallet).
-async function useAccount(who) {
-  jwt = null;
-  const r = await api('/api/game/account', { method: 'POST', withGuest: true, asAccount: true });
-  player = r.player;
-  account = who;
-  if (r.linked === 'guest') { localStorage.removeItem(TOKEN_KEY); token = null; }
-  return r;
-}
-
-async function ensurePlayer() {
-  token = localStorage.getItem(TOKEN_KEY);
-  if (authClient) {
-    const s = await authClient.getSession().catch(() => null);
-    const u = s?.data?.user;
-    if (u) {
-      try { await useAccount({ email: u.email, name: u.name }); renderAccountBtn(); return; } catch (e) {
-        console.warn('[account] could not open the account wallet, playing as a guest:', e.message);
-        account = null; jwt = null;
-      }
-    }
-  }
-  await ensureGuest();
-  renderAccountBtn();
-}
-
 // ---------- account (Neon Auth) ----------
 const renderAccountBtn = () => {
   const b = $('#acct-btn');
-  b.hidden = !authClient;
-  b.classList.toggle('on', Boolean(account));
-  b.title = account ? `Signed in as ${account.email}` : 'Sign in to keep your coins';
+  b.hidden = !wallet.authClient;
+  b.classList.toggle('on', Boolean(wallet.account));
+  b.title = wallet.account ? `Signed in as ${wallet.account.email}` : 'Sign in to keep your coins';
 };
 
 const esc = v => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const authCall = async p => { const { data, error } = await p; if (error) throw new Error(error.message || 'Something went wrong'); return data; };
 
-function showAccount(mode = account ? 'me' : 'signin', note = '') {
+function showAccount(mode = wallet.account ? 'me' : 'signin', note = '') {
   const body = $('#account .body');
   $('#history').hidden = true;   // it may show this wallet's bets, and the wallet may be about to change
   $('#account').hidden = false;
   if (mode === 'me') {
-    body.innerHTML = `<p style="margin-top:8px">Signed in as <b>${esc(account.name || account.email)}</b> (${esc(account.email)}).</p>
+    body.innerHTML = `<p style="margin-top:8px">Signed in as <b>${esc(wallet.account.name || wallet.account.email)}</b> (${esc(wallet.account.email)}).</p>
       <p style="margin-top:6px">Your coins are saved to your account: sign in on any device to play with them.</p>
       <div class="acct-form"><button class="btn small" data-act="signout">Sign out</button></div>`;
     body.querySelector('[data-act=signout]').onclick = () => signOut();
     return;
   }
-  const coinsNow = (player?.balance ?? 0) / 100;
+  const coinsNow = (wallet.player?.balance ?? 0) / 100;
   const titles = { signin: 'Sign in', signup: 'Create account', forgot: 'Email me a code', reset: 'Set password and sign in' };
   body.innerHTML = `<form class="acct-form">
       <p>${mode === 'signup' || mode === 'signin' ? `Sign in to keep your coins on every device. Your <b>${coinsNow.toLocaleString()}</b> coins here move to your account the first time.`
@@ -134,7 +56,7 @@ function showAccount(mode = account ? 'me' : 'signin', note = '') {
       <p class="err" ${note ? '' : 'hidden'}>${esc(note)}</p>
       <button class="btn small primary" type="submit">${titles[mode]}</button>
       <p class="links">${mode === 'signin' ? '<a href="#" data-go="signup">Create an account</a> · <a href="#" data-go="forgot">Forgot password?</a>'
-        : '<a href="#" data-go="signin">I have an account</a>'}${account ? ' · <a href="#" data-guest>Play as a guest</a>' : ''}</p>
+        : '<a href="#" data-go="signin">I have an account</a>'}${wallet.account ? ' · <a href="#" data-guest>Play as a guest</a>' : ''}</p>
     </form>`;
   const form = body.querySelector('form');
   if (showAccount.email) form.email.value = showAccount.email;
@@ -143,25 +65,25 @@ function showAccount(mode = account ? 'me' : 'signin', note = '') {
   form.onsubmit = async e => {
     e.preventDefault();
     const btn = form.querySelector('button[type=submit]'), err = form.querySelector('.err');
-    const before = account;
+    const before = wallet.account;
     btn.disabled = true; err.hidden = true;
     const email = form.email.value.trim(), password = form.password?.value;
     showAccount.email = email;
     try {
-      if (mode === 'signup') await authCall(authClient.signUp.email({ email, password, name: form.name.value.trim() || email.split('@')[0] }));
-      else if (mode === 'signin') await authCall(authClient.signIn.email({ email, password }));
-      else if (mode === 'forgot') { await authCall(authClient.emailOtp.sendVerificationOtp({ email, type: 'forget-password' })); showAccount('reset'); return; }
+      if (mode === 'signup') await authCall(wallet.authClient.signUp.email({ email, password, name: form.name.value.trim() || email.split('@')[0] }));
+      else if (mode === 'signin') await authCall(wallet.authClient.signIn.email({ email, password }));
+      else if (mode === 'forgot') { await authCall(wallet.authClient.emailOtp.sendVerificationOtp({ email, type: 'forget-password' })); showAccount('reset'); return; }
       else {
-        await authCall(authClient.emailOtp.resetPassword({ email, otp: form.code.value.trim(), password }));
-        await authCall(authClient.signIn.email({ email, password }));
+        await authCall(wallet.authClient.emailOtp.resetPassword({ email, otp: form.code.value.trim(), password }));
+        await authCall(wallet.authClient.signIn.email({ email, password }));
       }
-      const s = await authCall(authClient.getSession());
+      const s = await authCall(wallet.authClient.getSession());
       const r = await useAccount({ email: s.user.email, name: s.user.name });
       renderAccountBtn(); renderTopBar();
       showAccount('me');
       $('#account .body').insertAdjacentHTML('afterbegin', `<p style="margin-top:8px"><b>${r.linked === 'guest' ? 'Your coins are now on your account.' : r.linked === 'new' ? 'Welcome! Your account has its starting coins.' : 'Welcome back!'}</b></p>`);
     } catch (ex) {
-      account = before; jwt = null;   // nothing changed: still whatever this browser was before
+      wallet.account = before; clearJwt();   // nothing changed: still whatever this browser was before
       const errNow = $('#account .err');
       if (errNow) { errNow.textContent = ex.message; errNow.hidden = false; }
     } finally {
@@ -171,10 +93,8 @@ function showAccount(mode = account ? 'me' : 'signin', note = '') {
 }
 
 async function signOut() {
-  await authClient.signOut().catch(() => {});
-  account = null; jwt = null;
   closeHistory();               // it may show the account's bets
-  await ensureGuest();          // back to this browser's guest wallet (a new one if it moved to the account)
+  await signOutWallet();        // back to this browser's guest wallet (a new one if it moved to the account)
   renderAccountBtn(); renderTopBar();
   $('#account').hidden = true;
 }
@@ -186,7 +106,7 @@ async function showLobby() {
   $('#lobby').classList.add('on');
   $('#back-btn').hidden = true;
   $('#home-btn').hidden = false;
-  drawTop({ balance: player.balance / 100, label: 'Lobby' });
+  drawTop({ balance: wallet.player.balance / 100, label: 'Lobby' });
   const draw = async () => {
     try {
       const { rooms, server_time } = await api('/api/game/rooms');
@@ -307,7 +227,7 @@ async function changeBets(method, path, body) {
   let done = false;
   try {
     const res = await api(`/api/game/rooms/${view.id}/bets${path}`, { method, ...(body && { body: { ...body, round_id: r.id } }) });
-    player.balance = res.balance;
+    wallet.player.balance = res.balance;
     mine.bets = stakesOf(res.bets);
     done = true;
   } catch (e) {
@@ -324,7 +244,7 @@ async function changeBets(method, path, body) {
 }
 
 async function placeBet(key) {
-  if (player.balance < chip * 100) { flashBalance(); return false; }
+  if (wallet.player.balance < chip * 100) { flashBalance(); return false; }
   sfx.chip();
   return changeBets('POST', '', { picks: picksOf(key), amount: chip });
 }
@@ -346,7 +266,7 @@ const rebet = () => once(async () => { sfx.chip(); await changeBets('POST', '/re
 const clearBets = () => once(async () => { sfx.click(); slip.reset(); await changeBets('DELETE', ''); });
 
 async function refreshMe() {
-  try { player = (await api('/api/game/me')).player; renderTopBar(); } catch { /* keep the last balance */ }
+  try { wallet.player = (await api('/api/game/me')).player; renderTopBar(); } catch { /* keep the last balance */ }
 }
 
 // Results appear once this client's playback has finished and the server has settled.
@@ -354,9 +274,9 @@ async function maybeShowResults() {
   if (!rs || rs.shown || !rs.raceDone || !rs.settlement) return;
   rs.shown = true;
   const S = rs.settlement, r = view.round, rules = r.rules;
-  let mine = { bets: [], player };
+  let mine = { bets: [], player: wallet.player };
   try { mine = await api(`/api/game/rounds/${r.id}/mine`); } catch { /* show without payouts */ }
-  player = mine.player;
+  wallet.player = mine.player;
   const placed = mine.bets.filter(b => b.status !== 'refunded');
   const bets = stakesOf(placed);
   const staked = sum(bets);
@@ -384,7 +304,7 @@ function logResult(v) {
     `  Course: ${r.order.map(m => MODULE_INFO[m].name).join(' → ')}`].join('\n'));
 }
 
-const renderTopBar = () => drawTop({ balance: player.balance / 100, label: view ? `${view.name} · ${trackLabel(view.track)} · #${view.round?.number ?? ''} · 👀 ${view.online}` : 'Lobby' });
+const renderTopBar = () => drawTop({ balance: wallet.player.balance / 100, label: view ? `${view.name} · ${trackLabel(view.track)} · #${view.round?.number ?? ''} · 👀 ${view.online}` : 'Lobby' });
 
 function renderBetPanel() {
   const r = view?.round;
@@ -392,7 +312,7 @@ function renderBetPanel() {
   const stats = renderBetPanel.stats?.roomId === view.id ? renderBetPanel.stats.balls : {};
   drawBetPanel({
     jackpot: view.jackpot / 100, best: view.best_time_ms ? { time: view.best_time_ms / 1000, id: view.best_ball } : null,
-    bets: rs.bets, stats, chips: r.rules.chips, chip, balance: player.balance / 100, payouts: r.rules.payouts_pct.map(p => p / 100), canTopUp: false,
+    bets: rs.bets, stats, chips: r.rules.chips, chip, balance: wallet.player.balance / 100, payouts: r.rules.payouts_pct.map(p => p / 100), canTopUp: false,
     exactPayouts: r.rules.exact_payouts_pct.map(p => p / 100), lastBets: rs.lastBets, maxBet: r.rules.max_bet_per_round / 100, busy: rs.busy || rs.inFlight > 0,
     onBet: id => placeBet(id), onExact: placeExact, onChip: c => { chip = c; renderBetPanel(); }, onCancel: clearBets, onRebet: rebet, onDouble: doubleBets,
   });
@@ -434,15 +354,13 @@ export async function startRemote(server) {
   ({ closeHistory } = wireChrome({ history: () => loadHistory(view.id), record: loadRecord, inRoom: () => Boolean(view) }));
   // Accounts: only when the server has Neon Auth (GET /api/status → auth). The client is loaded on demand.
   const status = await fetch(`${SERVER}/api/status`).then(r => r.json()).catch(() => null);
-  if (status?.auth) {
-    const m = await import('./auth-client.ts').catch(() => null);
-    if (m) { authClient = m.neonAuth(status.auth); sessionJwtOf = m.sessionJwt; }
-  }
+  await initWallet(SERVER, status);
+  onSignedOut(note => showAccount('signin', note));
   $('#acct-btn').onclick = () => { sfx.click(); showAccount(); };
   $('#account .close').onclick = () => { sfx.click(); $('#account').hidden = true; };
   $('#account').onclick = e => { if (e.target.id === 'account') $('#account').hidden = true; };
   $('#back-btn').onclick = () => { sfx.click(); history.replaceState(null, '', location.pathname + location.search); showLobby(); };
-  try { await ensurePlayer(); } catch (e) {
+  try { await ensurePlayer(); renderAccountBtn(); } catch (e) {
     $('#lobby').classList.add('on');
     $('#lobby-grid').innerHTML = `<p style="color:#fff">Can't reach the game server${SERVER ? ` at ${SERVER}` : ''} (${e.message}).</p>`;
     return;
@@ -451,7 +369,7 @@ export async function startRemote(server) {
   if (deep) enterRoom(deep[1]); else showLobby();
   window.__game = {
     mode: 'remote', race, enterRoom, showLobby, placeBet, placeExact, doubleBets, rebet, clearBets, slip,
-    showAccount, signOut, get account() { return account; }, me: () => api('/api/game/me'),
-    get player() { return player; }, get view() { return view; }, get round() { return rs; }, get offset() { return offset; },
+    showAccount, signOut, get account() { return wallet.account; }, me: () => api('/api/game/me'),
+    get player() { return wallet.player; }, get view() { return view; }, get round() { return rs; }, get offset() { return offset; },
   };
 }
