@@ -79,3 +79,5 @@ main { padding: 14px 10px max(24px, env(safe-area-inset-bottom)); max-width: 900
 .pop-btns button { min-width: 110px; padding: 11px 18px; border: 0; border-radius: 6px; font-size: 16px; font-weight: 600; }
 .pop-cancel { color: #fff; background: #222; box-shadow: 0 0 0 2px var(--gold); }
 .pop-go { color: #1a1400; background: var(--gold); }
+.pop-card p.pop-err { margin: -10px 0 18px; padding: 8px 10px; border-radius: 6px; background: #fdecea; color: #a12a1d; font-size: 14px; }
+.pop-btns button:disabled { opacity: .55; cursor: default; }
