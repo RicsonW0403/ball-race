@@ -74,6 +74,42 @@ if (token) {
   await p.close();
 }
 
+// 5. found in review: the grid doesn't wait for the server's status
+{
+  const p = await context.newPage();
+  p.on('pageerror', (e) => errors.push(e.message));
+  await p.route('**/api/status', async (r) => { await new Promise((res) => setTimeout(res, 6_000)); await r.continue(); });
+  await p.goto(base + '/', { waitUntil: 'domcontentloaded' });
+  await p.waitForTimeout(1_500);
+  const early = await p.evaluate(() => ({
+    derby: document.querySelector('.game[data-id="ball-race"] button.play')?.textContent ?? null,
+    sword: document.querySelector('.game[data-id="sword-forging"] button.play')?.textContent ?? null,
+  }));
+  check('a slow status still shows the games at once (Marble Derby playable)', early.derby === 'PLAY' && early.sword !== null, early);
+  await p.waitForFunction(() => document.querySelector('.game[data-id="sword-forging"] button.play')?.textContent === 'PLAY', null, { timeout: 15_000 }).catch(() => {});
+  const later = await p.textContent('.game[data-id="sword-forging"] button.play').catch(() => null);
+  check('and the launch tile turns playable when the status answers', later === 'PLAY', later);
+  await p.close();
+}
+
+// 6. found in review: coming back (Back, from the page cache) to a hub left on "Opening…" leaves it usable
+{
+  const p = await open();
+  await p.route('**/api/platform/launch', () => { /* never answers: the popup stays on "Opening…" */ });
+  await p.waitForFunction(() => document.querySelector('.game[data-id="sword-forging"] button.play')?.textContent === 'PLAY', null, { timeout: 10_000 }).catch(() => {});
+  try {
+    await p.click('.game[data-id="sword-forging"] button.play', { timeout: 5_000 });
+    await p.click('#pop-go', { timeout: 5_000 });
+    await p.waitForTimeout(800);
+  } catch { /* reported below */ }
+  const after = await p.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    return { open: !document.getElementById('enter-pop').hidden, go: document.getElementById('pop-go').disabled, cancel: document.getElementById('pop-cancel').disabled };
+  });
+  check('a hub restored from the page cache is usable again', !after.open && !after.go && !after.cancel, after);
+  await p.close();
+}
+
 check('no page errors', errors.length === 0, errors);
 await browser.close();
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');

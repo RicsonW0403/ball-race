@@ -260,6 +260,17 @@ describe('wallet', () => {
     expect((await ledger(id)).length).toBe(rows)
   })
 
+  it('an identical retry is a duplicate however the player id is cased', async () => {
+    const id = await guest()
+    const first = await move('debit', { player_id: id.toUpperCase(), tx_id: 'buy:case', amount: 100, ref: '' })
+    expect(first.json).toEqual({ balance_after: 99_900, duplicate: false })
+    const retry = await move('debit', { player_id: id.toUpperCase(), tx_id: 'buy:case', amount: 100, ref: '' })
+    expect([retry.status, retry.json]).toEqual([200, { balance_after: 99_900, duplicate: true }])
+    expect((await move('debit', { player_id: id, tx_id: 'buy:case', amount: 100, ref: '' })).json.duplicate).toBe(true)
+    const g = await client(srv.base).call('GET', `/api/wallet/players/${id.toUpperCase()}`, undefined, gameHeaders)
+    expect([g.status, g.json.player?.id]).toEqual([200, id])
+  })
+
   it('an unknown player is a 404', async () => {
     const ghost = crypto.randomUUID()
     const r = await move('debit', { player_id: ghost, tx_id: 'buy:g', amount: 100, ref: '' })

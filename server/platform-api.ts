@@ -72,7 +72,7 @@ export function createPlatformApi(opts: PlatformApiOptions) {
     let p: Record<string, string> | null
     if (method === 'GET' && (p = match('/api/wallet/players/:id', path))) {
       gameOf(req)
-      const player = UUID.test(p.id) ? await store.player(p.id) : null
+      const player = UUID.test(p.id) ? await store.player(p.id.toLowerCase()) : null
       if (!player) throw new HttpError(404, 'No such player', 'no_player')
       return send(res, 200, { player: publicPlayer(player), balance: player.balance }), true
     }
@@ -88,8 +88,9 @@ export function createPlatformApi(opts: PlatformApiOptions) {
       }
       const ref = body.ref ?? ''
       if (typeof ref !== 'string' || ref.length > 100) throw bad('ref must be text of at most 100 characters')
+      // Postgres keeps uuids in lowercase: compare retries in the same form, whatever case the game sent
       const r = await store.walletMove({
-        game: game.id, txId: body.tx_id, playerId: body.player_id, kind: path.endsWith('debit') ? 'debit' : 'credit', amount: body.amount, ref,
+        game: game.id, txId: body.tx_id, playerId: body.player_id.toLowerCase(), kind: path.endsWith('debit') ? 'debit' : 'credit', amount: body.amount, ref,
       })
       return send(res, 200, r), true
     }

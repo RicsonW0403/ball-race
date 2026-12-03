@@ -13,8 +13,12 @@ document.title = SITE.name.replace(/\b\w+/g, w => w[0] + w.slice(1).toLowerCase(
 $('#ticker').innerHTML = `<span>${esc(SITE.ticker)}</span><span>${esc(SITE.ticker)}</span>`;
 
 // A game hosted as its own service (`launch`) is playable once this server lists it (GET /api/status → games).
-const status = await fetch('/api/status').then(r => (r.ok ? r.json() : null)).catch(() => null);
+// The grid is drawn at once with such games as Coming soon, and they turn playable when the status answers.
+let status = null;
 const playable = g => Boolean(g.url || (g.launch && status?.games?.includes(g.launch)));
+const playButton = g => playable(g)
+  ? `<button type="button" class="play" data-id="${esc(g.id)}" aria-label="Play ${esc(g.title)}">PLAY</button>`
+  : '<button type="button" class="play" disabled>COMING SOON</button>';
 
 $('#games').innerHTML = GAMES.map(g => `
   <article class="game${playable(g) ? '' : ' soon'}" data-id="${esc(g.id)}">
@@ -24,10 +28,17 @@ $('#games').innerHTML = GAMES.map(g => `
       <span class="live" hidden></span>
       <span class="title">${esc(g.title)}</span>
     </div>
-    ${playable(g)
-      ? `<button type="button" class="play" data-id="${esc(g.id)}" aria-label="Play ${esc(g.title)}">PLAY</button>`
-      : '<button type="button" class="play" disabled>COMING SOON</button>'}
+    ${playButton(g)}
   </article>`).join('');
+
+fetch('/api/status').then(r => (r.ok ? r.json() : null)).catch(() => null).then(s => {
+  status = s;
+  for (const g of GAMES.filter(x => x.launch && playable(x))) {
+    const card = document.querySelector(`.game[data-id="${g.id}"]`);
+    card.classList.remove('soon');
+    card.querySelector('button.play').outerHTML = playButton(g);
+  }
+});
 
 // ---- the popup before a game opens ----
 const pop = $('#enter-pop');
@@ -88,6 +99,13 @@ async function launch(game) {
     showError(`Couldn't open ${game.title}: ${e.message}`);
   }
 }
+
+// Back from a game can restore this page from the browser's page cache, popup and all: start it fresh.
+addEventListener('pageshow', e => {
+  if (!e.persisted) return;
+  setBusy(false);
+  close();
+});
 
 $('#pop-go').addEventListener('click', () => {
   if (!pending || launching) return;
