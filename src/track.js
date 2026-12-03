@@ -124,10 +124,13 @@ export class Course {
   rnd(a, b) { return a + (b - a) * this.rand(); }
 
   // ---------- segment scaffolding ----------
-  addSegment(kind, L, slopeDeg, drop = 0.35, wallBottom = -BOARD_T) {
+  // Every board starts flush with where the one before ends (its `exit`: the end of its top, or for the
+  // Chopstick Bridge and the Spiral Drop the end of the catch floor their marbles roll on from), so there is
+  // no step to drop down and no slot under the joint. The meshes that reach a joint (seg.joinStart and
+  // seg.joinEnd) are cut to meet the neighbour's exactly once the course is built (see joinUp).
+  addSegment(kind, L, slopeDeg, wallBottom = -BOARD_T) {
     const prev = this.segments[this.segments.length - 1];
-    if (prev?.nextDrop) drop = prev.nextDrop;
-    const origin = prev ? prev.end.clone().add(new THREE.Vector3(0, -drop, 0)) : this.cursor.clone();
+    const origin = prev ? (prev.exit ?? prev.end).clone() : this.cursor.clone();
     const slope = THREE.MathUtils.degToRad(slopeDeg);
     const quat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.yaw)
       .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -slope));
@@ -144,7 +147,7 @@ export class Course {
       return b;
     };
     const seg = { kind, L, slope, origin, quat, inv: quat.clone().invert(), end, group, band: this.band, board: mk(GROUP.BOARD), obst: mk(GROUP.OBST),
-      index: this.segments.length, startDist: this.dist,
+      index: this.segments.length, startDist: this.dist, joinStart: [], joinEnd: [],
       fwd: new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)), right: new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw)) };
     this.segments.push(seg);
     this.dist += L;
@@ -153,16 +156,18 @@ export class Course {
     const fm = this.matBoard.clone(); fm.map = this.matBoard.map.clone(); fm.map.repeat.set(1, L / 3); fm.map.needsUpdate = true;
     // bridge and run-in build their own (partial) floors and rails
     const custom = ['bridge', 'runin', 'snake', 'spiral'].includes(kind);
-    if (!custom) this.box(seg, 0, -BOARD_T / 2, -L / 2, TRACK_W + WALL_T * 2, BOARD_T, L, { mat: fm, body: 'board' });
+    if (!custom) {
+      const floor = this.box(seg, 0, -BOARD_T / 2, -L / 2, TRACK_W + WALL_T * 2, BOARD_T, L, { mat: fm, body: 'board' });
+      seg.joinStart.push(floor); seg.joinEnd.push(floor);
+    }
     const wallH = WALL_H - wallBottom;
-    seg.rails = [];
     for (const s of [-1, 1]) {
       if ((kind === 'runin' && s > 0) || kind === 'snake' || kind === 'spiral') continue;
-      seg.rails.push(this.box(seg, s * (TRACK_W / 2 + WALL_T / 2), wallBottom + wallH / 2, -L / 2, WALL_T, wallH, L + 0.5, { mat: this.matRail, body: 'board' }));
+      // The colliders overhang each end by 0.25, so a marble running along a rail never meets a rail's end;
+      // the visible rail is cut to meet its neighbour's (see joinUp).
+      const rail = this.box(seg, s * (TRACK_W / 2 + WALL_T / 2), wallBottom + wallH / 2, -L / 2, WALL_T, wallH, L + 0.5, { mat: this.matRail, body: 'board' });
+      seg.joinStart.push(rail); seg.joinEnd.push(rail);
     }
-    // Rails overhang each end by 0.25 so they overlap the next board's rails, which start lower. Next to a
-    // hairpin they stop flush instead (the turn's curved walls overlap them), or the overhang juts into the curve.
-    if (prev?.turn) this.trimRails(seg, 0, -L - 0.25);
     // trestle legs down to the floor, like a workbench
     for (const z of kind === 'runin' ? [-0.4] : [-0.4, -L + 0.4]) for (const s of [-1, 1]) {
       this.legs.push({ p: new THREE.Vector3(s * (TRACK_W / 2 + 0.25), 0, z).applyQuaternion(quat).add(origin), band: this.band, seg: seg.index });
@@ -170,10 +175,44 @@ export class Course {
     return seg;
   }
 
-  // Set the visible span of a segment's straight rails to local z0..z1 (colliders are left as they are).
-  trimRails(seg, z0, z1) {
-    for (const m of seg.rails || []) { m.scale.z = (z0 - z1) / (seg.L + 0.5); m.position.z = (z0 + z1) / 2; }
-    seg.railSpan = [z0, z1];
+  // Make every joint seamless once all the pieces are in place. Two boards meet in a mitre: the plane
+  // that halves the angle between their directions, so where the slope changes, the end faces of both
+  // floors (and both rails) are cut alike and match exactly, leaving no wedge of a gap above or below.
+  // Next to a hairpin, whose cross-sections stand upright, the board is cut in the upright plane across
+  // the track (and the hairpin is made as deep as the board is there). Colliders keep their box ends: a
+  // marble only touches the tops, which meet flush.
+  joinUp() {
+    const dir = s => new THREE.Vector3(0, 0, -1).applyQuaternion(s.quat);
+    for (let k = 0; k + 1 < this.segments.length; k++) {
+      const a = this.segments[k], b = this.segments[k + 1];
+      const J = b.turn ? b.S : b.origin;
+      const n = a.turn || b.turn ? (a.turn ? b.fwd : a.fwd).clone() : dir(a).add(dir(b)).normalize();
+      if (!a.turn) this.cutTo(a, a.joinEnd, 'end', J, n);
+      if (!b.turn) this.cutTo(b, b.joinStart, 'start', J, n);
+    }
+    for (const s of this.segments) if (s.turn) this.turnVisuals(s);
+  }
+
+  // Slide the vertices at one end of each mesh ('start': its uphill end, 'end': its downhill end) along the
+  // board until they lie on the plane through J with normal n (world), give or take 2 mm: both sides reach
+  // that far past the plane, so the two meshes overlap a hair instead of leaving a crack the background
+  // shows through where rounding differs. The meshes sit unrotated in seg.group.
+  cutTo(seg, meshes, which, J, n) {
+    const past = J.clone().addScaledVector(n, which === 'end' ? 0.002 : -0.002);
+    const p = past.sub(seg.origin).applyQuaternion(seg.inv), m = n.clone().applyQuaternion(seg.inv);
+    for (const mesh of meshes) {
+      const pos = mesh.geometry.attributes.position, o = mesh.position;
+      let zEnd = which === 'start' ? -Infinity : Infinity;
+      for (let i = 0; i < pos.count; i++) zEnd = which === 'start' ? Math.max(zEnd, pos.getZ(i)) : Math.min(zEnd, pos.getZ(i));
+      for (let i = 0; i < pos.count; i++) {
+        if (Math.abs(pos.getZ(i) - zEnd) > 1e-3) continue;
+        const x = pos.getX(i) + o.x, y = pos.getY(i) + o.y;
+        pos.setZ(i, p.z - (m.x * (x - p.x) + m.y * (y - p.y)) / m.z - o.z);
+      }
+      pos.needsUpdate = true;
+      mesh.geometry.computeVertexNormals();
+      mesh.geometry.computeBoundingBox(); mesh.geometry.computeBoundingSphere();
+    }
   }
 
   // Box in segment-local coords; body: 'board' | 'obst' | a body from chunkBody() | null. mat: null = collider only.
@@ -231,6 +270,7 @@ export class Course {
     g.setIndex(ind); g.computeVertexNormals();
     const m = new THREE.Mesh(g, mat); m.castShadow = true; m.receiveShadow = true;
     seg.group.add(m);
+    return m;
   }
 
   cyl(seg, x, y, z, r, h, n, { mat, body = 'obst', rot = [0, 0, 0] } = {}) {
@@ -276,6 +316,7 @@ export class Course {
     this.band = 2 * (nLevels - 1);
     this.modRunIn();
     this.modFunnel();
+    this.joinUp();
     this.totalLen = this.runIn.startDist + this.runIn.L;
     this.funnelProgress = this.totalLen + 10;   // progress values past this are inside the bowl
     // The course starts at y=0 and runs downhill, so the floor goes in last, a little below the finish cup.
@@ -460,7 +501,8 @@ export class Course {
     const ss = u => { u = THREE.MathUtils.clamp(u, 0, 1); return u * u * (3 - 2 * u); };
     const env = d => ss(d / ramp) * ss((L - d) / ramp);
     const wig = d => A * env(d) * Math.sin(2 * Math.PI * (d - ramp * 0.5) / lambda);
-    this.box(seg, 0, -BOARD_T / 2, -L / 2, TRACK_W + WALL_T * 2, BOARD_T, L, { mat: this.matGroove, body: 'board' });
+    const floor = this.box(seg, 0, -BOARD_T / 2, -L / 2, TRACK_W + WALL_T * 2, BOARD_T, L, { mat: this.matGroove, body: 'board' });
+    seg.joinStart.push(floor); seg.joinEnd.push(floor);
     const chunks = [];
     const chunk = d => chunks[Math.floor(d / 2.5)] ||= this.chunkBody(seg, -(Math.floor(d / 2.5) + 0.5) * 2.5, this.slickMat);
     const wallMat = this.matStick.clone(); wallMat.side = THREE.DoubleSide;
@@ -474,7 +516,8 @@ export class Course {
         pts.push([x, -Math.min(d, d1)]);
       }
       if (pts[pts.length - 1][1] !== -d1) pts.push([outer ? xr : x0 + wig(d1), -d1]);
-      this.sweepWall(seg, pts, t, y0, y1, wallMat);
+      const wall = this.sweepWall(seg, pts, t, y0, y1, wallMat);
+      if (outer) { seg.joinStart.push(wall); seg.joinEnd.push(wall); }   // they take over from the rails
       for (let i = 0; i < pts.length - 1; i++) {
         const [xa, za] = pts[i], [xb, zb] = pts[i + 1], len = Math.hypot(xb - xa, zb - za);
         this.box(seg, (xa + xb) / 2, (y0 + y1) / 2, (za + zb) / 2, t, y1 - y0, len * 1.15,
@@ -502,20 +545,22 @@ export class Course {
 
     // entry board, rails, and the guide wall into the left lane
     const W = TRACK_W + WALL_T * 2;
-    this.box(seg, 0, -BOARD_T / 2, -entry / 2, W, BOARD_T, entry, { mat: this.matBoard, body: 'board' });
-    for (const s of [-1, 1]) this.box(seg, s * (TRACK_W / 2 + WALL_T / 2), WALL_H / 2 - BOARD_T / 2, -entry / 2, WALL_T, WALL_H + BOARD_T, entry + 0.25, { mat: this.matRail, body: 'board' });
+    seg.joinStart.push(this.box(seg, 0, -BOARD_T / 2, -entry / 2, W, BOARD_T, entry, { mat: this.matBoard, body: 'board' }));
+    for (const s of [-1, 1]) seg.joinStart.push(this.box(seg, s * (TRACK_W / 2 + WALL_T / 2), WALL_H / 2 - BOARD_T / 2, -entry / 2, WALL_T, WALL_H + BOARD_T, entry + 0.25, { mat: this.matRail, body: 'board' }));
     const xa = TRACK_W / 2, za = -0.1, xb = -0.15, zb = -entry;
     const glen = Math.hypot(xa - xb, za - zb), gang = Math.atan2(xb - xa, zb - za);
     this.box(seg, (xa + xb) / 2, 0.25, (za + zb) / 2, 0.12, 0.5, glen, { mat: this.matRail, body: 'board', rot: [0, gang, 0] });
 
-    // catch board below: full length under the bowl, low side walls under it, full rails after it
-    this.box(seg, 0, -drop - BOARD_T / 2, -(entry + L) / 2, W, BOARD_T, L - entry, { mat: this.matBoard, body: 'board' });
+    // catch board below: full length under the bowl, low side walls under it, full rails after it. It runs on
+    // until it is right under the end of the entry board's plane, and the next board starts flush with it there.
+    const exitZ = -L - drop * Math.tan(seg.slope);
+    seg.exit = new THREE.Vector3(0, -drop, exitZ).applyQuaternion(seg.quat).add(seg.origin);
+    seg.joinEnd.push(this.box(seg, 0, -drop - BOARD_T / 2, (exitZ - entry) / 2, W, BOARD_T, -exitZ - entry, { mat: this.matBoard, body: 'board' }));
     for (const s of [-1, 1]) {
       const x = s * (TRACK_W / 2 + WALL_T / 2);
       this.box(seg, x, -drop + 0.2, (-entry + farZ) / 2, WALL_T, 0.4 + BOARD_T * 2, -farZ - entry, { mat: this.matRail, body: 'board' });
-      this.box(seg, x, (WALL_H - drop - BOARD_T) / 2, (farZ - L) / 2, WALL_T, WALL_H + drop + BOARD_T, L + farZ + 0.25, { mat: this.matRail, body: 'board' });
+      seg.joinEnd.push(this.box(seg, x, (WALL_H - drop - BOARD_T) / 2, (farZ + exitZ) / 2, WALL_T, WALL_H + drop + BOARD_T, -exitZ + farZ + 0.25, { mat: this.matRail, body: 'board' }));
     }
-    seg.nextDrop = drop + 0.05;
 
     // the bowl: rim open along the whole near side between the rails. Lane marbles come in on the left;
     // the right is open too, so a stray that hops the guide wall rolls into the bowl instead of sitting there.
@@ -698,13 +743,17 @@ export class Course {
   mod_bridge() {
     // Board, then chopstick lanes over a gap (three on a 3-unit track, four on 4.5); fallers drop to a felt
     // catch-tray (slow) and rejoin.
-    const [L, sl] = DIMS.bridge, gapZ = -2.4, drop = 0.85;
-    const seg = this.addSegment('bridge', L, sl, 0.35, -drop - 0.1);
+    const [L, sl] = DIMS.bridge, gapZ = -2.4, drop = 0.85, trayY = -drop + 0.02;
+    // the rails reach down to the tray's underside
+    const seg = this.addSegment('bridge', L, sl, trayY - BOARD_T);
     const fm = this.matBoard;
-    this.box(seg, 0, -BOARD_T / 2, gapZ / 2, TRACK_W + WALL_T * 2, BOARD_T, -gapZ, { mat: fm, body: 'board' });
-    // catch tray under the gap
-    this.box(seg, 0, -drop + 0.02 - BOARD_T / 2, (gapZ - L) / 2, TRACK_W, BOARD_T, L + gapZ + 0.6, { mat: this.matFelt, body: 'board' });
-    this.dampZones.push({ seg, z0: gapZ, z1: -L - 0.3, yBelow: -0.35, damp: 0.9 });
+    seg.joinStart.push(this.box(seg, 0, -BOARD_T / 2, gapZ / 2, TRACK_W + WALL_T * 2, BOARD_T, -gapZ, { mat: fm, body: 'board' }));
+    // catch tray under the gap. It runs on until it is right under the end of the bridge's plane, and the
+    // next board starts flush with it there (lane riders drop onto that board, tray riders roll on).
+    const exitZ = -L + trayY * Math.tan(seg.slope);
+    seg.exit = new THREE.Vector3(0, trayY, exitZ).applyQuaternion(seg.quat).add(seg.origin);
+    seg.joinEnd.push(this.box(seg, 0, trayY - BOARD_T / 2, (gapZ + 0.3 + exitZ) / 2, TRACK_W, BOARD_T, gapZ + 0.3 - exitZ, { mat: this.matFelt, body: 'board' }));
+    this.dampZones.push({ seg, z0: gapZ, z1: exitZ, yBelow: -0.35, damp: 0.9 });
     // lanes with funnel guides
     const nl = Math.round(TRACK_W / 1.1), lanes = Array.from({ length: nl }, (_, i) => (i - (nl - 1) / 2) * 1.05);
     for (const xc of lanes) {
@@ -726,7 +775,6 @@ export class Course {
     }
     for (let i = 0; i < lanes.length - 1; i++) this.cyl(seg, (lanes[i] + lanes[i + 1]) / 2, 0.15, za, 0.07, 0.3, 10, { mat: this.matRail });
     this.bridgeDrop = drop;
-    seg.nextDrop = drop + 0.05;
   }
 
   mod_plain(L) {
@@ -738,16 +786,15 @@ export class Course {
   // Floor: a smooth trimesh (helicoid); walls: short boxes along both arcs.
   modTurn() {
     const prev = this.segments[this.segments.length - 1];
-    if (prev.rails) this.trimRails(prev, prev.railSpan?.[0] ?? 0.25, -prev.L);
-    const S = prev.end.clone(); S.y -= prev.nextDrop ?? 0.01;   // flush with the board before (a hair lower, so nothing catches)
+    const S = (prev.exit ?? prev.end).clone();   // flush with the board before; the board after starts flush with its end
     const f = prev.fwd.clone(), right = prev.right.clone(), R = TURN_R;
     const seg = { kind: 'turn', turn: true, S, origin: S.clone(), f, right, R, drop: TURN_DROP, bank: Math.tan(TURN_BANK),
-      center: S.clone().addScaledVector(right, R), L: Math.PI * R, index: this.segments.length, startDist: this.dist, slope: 0, band: this.band };
+      center: S.clone().addScaledVector(right, R), L: Math.PI * R, index: this.segments.length, startDist: this.dist, slope: 0, band: this.band,
+      inSlope: prev.slope };
     seg.end = this.turnPoint(seg, Math.PI, R);
     this.segments.push(seg);
     this.dist += seg.L;
     this.yaw += Math.PI;
-    seg.nextDrop = 0.01;   // the next board starts flush with the turn's end (rails meet without a step)
 
     const ri = R - TRACK_W / 2, ro = R + TRACK_W / 2, N = 42;   // walls on the same line as the straights' rails
     // physics floor
@@ -781,17 +828,23 @@ export class Course {
       this.world.addBody(body); this.bodies.push(body);
       this.world.addBody(walls); this.bodies.push(walls);
     }
+  }
 
-    // visuals: swept cross-sections (floor board + two rails)
-    // walls run a little past both ends (ext, radians) so they overlap the straights' rails with no seam
-    const sweep = (poly, mat, ext = 0) => {
+  // A hairpin's visuals (built once the board after it is known): swept cross-sections, floor board and two
+  // rails, open at both ends, where the boards' cut ends close them. A board cut upright is deeper than it is
+  // thick (1 / cos of its slope), so the hairpin's cross-section grows or shrinks along the turn to match the
+  // board at each end exactly.
+  turnVisuals(seg) {
+    const R = seg.R, ri = R - TRACK_W / 2, ro = R + TRACK_W / 2, N = 42;
+    const k0 = 1 / Math.cos(seg.inSlope), k1 = 1 / Math.cos(this.segments[seg.index + 1].slope);
+    const sweep = (poly, mat) => {
       const pos = [], uv = [], ind = [];
       for (let e = 0; e < poly.length; e++) {
         const [r0, h0] = poly[e], [r1, h1] = poly[(e + 1) % poly.length];
         const base = pos.length / 3;
         for (let i = 0; i <= N; i++) {
-          const phi = -ext + (Math.PI + 2 * ext) * i / N;
-          for (const [r, h] of [[r0, h0], [r1, h1]]) { const p = this.turnPoint(seg, phi, r); pos.push(p.x, p.y + h, p.z); }
+          const phi = Math.PI * i / N, k = k0 + (k1 - k0) * i / N;
+          for (const [r, h] of [[r0, h0], [r1, h1]]) { const p = this.turnPoint(seg, phi, r); pos.push(p.x, p.y + h * k, p.z); }
           uv.push(0, phi * R / 3, 1, phi * R / 3);
           if (i < N) { const a = base + i * 2; ind.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
         }
@@ -801,13 +854,13 @@ export class Course {
       g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
       g.setIndex(ind); g.computeVertexNormals();
       const m = new THREE.Mesh(g, mat); m.castShadow = true; m.receiveShadow = true;
-      this.addVis(m);
+      this.addVis(m, seg.index, seg.band);
     };
     const matFloor = this.matBoard.clone(); matFloor.side = THREE.DoubleSide;
     const matRail = this.matRail.clone(); matRail.side = THREE.DoubleSide;
     sweep([[ri, 0], [ro, 0], [ro, -BOARD_T], [ri, -BOARD_T]], matFloor);
-    sweep([[ro, -0.3], [ro, WALL_H], [ro + WALL_T, WALL_H], [ro + WALL_T, -0.3]], matRail, 0.06 / ro);
-    sweep([[ri - WALL_T, -0.3], [ri - WALL_T, WALL_H], [ri, WALL_H], [ri, -0.3]], matRail, 0.06 / ri);
+    sweep([[ro, -BOARD_T], [ro, WALL_H], [ro + WALL_T, WALL_H], [ro + WALL_T, -BOARD_T]], matRail);
+    sweep([[ri - WALL_T, -BOARD_T], [ri - WALL_T, WALL_H], [ri, WALL_H], [ri, -BOARD_T]], matRail);
   }
 
   // Point on a hairpin at angle phi (0..PI) and radius rho from its centre, on the floor surface.
@@ -832,10 +885,10 @@ export class Course {
     this.box(seg, laneWall, 0.3, (zb - L) / 2, 0.15, 0.6, L + zb + 0.2, { mat: this.matRail, body: 'board' });
     // full-width floor up to the diagonal, then only the lane continues out over the spiral bowl
     const W = TRACK_W + WALL_T * 2;
-    this.box(seg, 0, -BOARD_T / 2, zb / 2, W, BOARD_T, -zb, { mat: this.matBoard, body: 'board' });
+    seg.joinStart.push(this.box(seg, 0, -BOARD_T / 2, zb / 2, W, BOARD_T, -zb, { mat: this.matBoard, body: 'board' }));
     const laneW = TRACK_W / 2 + WALL_T + laneWall + 0.075;   // outer edge of left rail → right face of lane wall
     this.box(seg, -W / 2 + laneW / 2, -BOARD_T / 2, (zb - L) / 2, laneW, BOARD_T, L + zb, { mat: this.matBoard, body: 'board' });
-    this.box(seg, TRACK_W / 2 + WALL_T / 2, 0.3 - BOARD_T / 2, zb / 2 + 0.25, WALL_T, 0.6 + BOARD_T, -zb + 0.5, { mat: this.matRail, body: 'board' });
+    seg.joinStart.push(this.box(seg, TRACK_W / 2 + WALL_T / 2, 0.3 - BOARD_T / 2, zb / 2 + 0.25, WALL_T, 0.6 + BOARD_T, -zb + 0.5, { mat: this.matRail, body: 'board' }));
     this.runIn = seg;
   }
 

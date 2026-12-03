@@ -3,7 +3,8 @@
 import { expect, it } from 'vitest'
 // @ts-expect-error no types for three
 import * as THREE from 'three'
-import { courseRun, OBSTACLES, TRACKS } from '../server/courses.ts'
+import * as CANNON from 'cannon-es'
+import { courseRun, DEFAULT_COURSES, OBSTACLES, TRACKS } from '../server/courses.ts'
 import { TRACKS as SERVER_TRACKS } from '../server/rules.ts'
 // @ts-expect-error plain JS module
 import { drawCourse, raceFits, raceMiss, RaceSim } from '../src/sim/core.js'
@@ -90,4 +91,48 @@ it('the strip moves from round to round, and the same seed puts it in the same p
   const seen = new Set<number>()
   for (let seed = 1; seed <= 20; seed++) xs(seed).forEach((x) => seen.add(Math.round(x * 100)))
   expect(seen.size).toBeGreaterThan(10)
+})
+
+// Board joints: a marble rolls from one board onto the next with no step and no gap. Rays are cast straight
+// down a hair before and a hair after every joint (hairpins included), at three points across the track clear
+// of the bridge's chopsticks, and must land at the same height; for the next few tenths after a joint onto a
+// straight board they must land on that board's own top. A ray stops at the highest collider below it: the
+// surface a marble rolls on. The Chopstick Bridge and the Spiral Drop end over their catch floors, which is
+// where their marbles roll on from, so it is that floor that has to meet the next board.
+function jointSteps(order: string[], track: string | null, levels?: number) {
+  const sim = new RaceSim({ seed: 11, order, track, ...(levels ? { levels } : {}) })
+  const segs = sim.course.segments as any[], ray = new CANNON.RaycastResult()
+  const surface = (p: any) => {
+    ray.reset()
+    sim.world.raycastClosest(new CANNON.Vec3(p.x, p.y + 0.6, p.z), new CANNON.Vec3(p.x, p.y - 1.6, p.z), { collisionFilterMask: 1 }, ray)
+    return ray.hasHit ? ray.hitPointWorld.y : -Infinity
+  }
+  const steps: string[] = []
+  for (let k = 0; k + 1 < segs.length; k++) {
+    const a = segs[k], b = segs[k + 1]
+    const start = b.turn ? b.S : b.origin, fwd = b.turn ? b.f : b.fwd
+    for (const x of [-1.05, 0, 1.05]) {
+      const at = (d: number) => start.clone().addScaledVector(b.right, x).addScaledVector(fwd, d)
+      const step = surface(at(-0.0005)) - surface(at(0.0005))
+      if (!(Math.abs(step) < 1e-3)) steps.push(`${a.kind} > ${b.kind} at x ${x}: ${step.toFixed(3)}`)
+      if (b.turn) continue
+      const up = new THREE.Vector3(0, 1, 0).applyQuaternion(b.quat)
+      for (const d of [0.1, 0.2, 0.3, 0.4]) {
+        const p = at(d), y = surface(p)
+        const top = start.y - (up.x * (p.x - start.x) + up.z * (p.z - start.z)) / up.y   // b's top plane under p
+        if (!(Math.abs(y - top) < 1e-3)) steps.push(`${a.kind} > ${b.kind} at x ${x}, ${d} on: ${(y - top).toFixed(3)} off the board`)
+      }
+    }
+  }
+  return steps
+}
+
+it('every board meets the next one flush: no step down, no gap', () => {
+  const rand = rng(21)
+  const courses: [string[], string | null, number?][] = []
+  for (const [track, list] of Object.entries(DEFAULT_COURSES)) for (const c of list) courses.push([c, track])
+  for (const track of Object.keys(TRACKS)) for (let i = 0; i < 3; i++) courses.push([drawCourse(rand, { track }), track])
+  courses.push([[...OBSTACLES.filter((k) => k !== 'spiral'), 'spiral', 'slow', 'boost'], null, 3])
+  courses.push([['spiral', 'bridge', 'snake', 'rods', 'bridge', 'spiral'], null, 3])
+  for (const [order, track, levels] of courses) expect(jointSteps(order, track, levels), order.join()).toEqual([])
 })
