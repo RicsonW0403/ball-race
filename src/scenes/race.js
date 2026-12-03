@@ -377,8 +377,8 @@ export class RaceScene {
   onFinishCross(m) {
     sfx.finish();
     this.burst(m.mesh.position, new THREE.Color(RARITY[m.def.rarity].color), 50);
-    const ord = ['', 'WINS IT', 'takes 2nd', 'takes 3rd', 'takes 4th', 'takes 5th'][m.place];
-    this.caption(m.place === 1 ? `${m.def.name} wins it!!` : `${m.def.name} ${ord}`, m.place === 1 ? 2.5 : 1.4, m.place === 1 ? 6 : 4);
+    const ord = ['1st', '2nd', '3rd'][m.place - 1] ?? `${m.place}th`;   // any field size (7 marbles today)
+    this.caption(m.place === 1 ? `${m.def.name} wins it!!` : `${m.def.name} takes ${ord}`, m.place === 1 ? 2.5 : 1.4, m.place === 1 ? 6 : 4);
     this.renderStandings(this.ranking());
   }
 
