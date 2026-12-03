@@ -122,6 +122,12 @@ function roomOf(r: Record<string, unknown>): Room {
 export type Store = ReturnType<typeof createStore>
 
 export function createStore(sql: Sql) {
+  // The columns of a Room and of a Bet. Statements inside a transaction name their columns: postgres.js prepares
+  // statements, and once a later deploy adds a column, a prepared `select *` fails, which inside a transaction can't
+  // be retried.
+  const roomCols = sql`id, name, position, enabled, overrides, track, course, jackpot, best_time_ms, best_ball, best_round_id, rounds_played`
+  const betCols = sql`id, round_id, room_id, player_id, ball, amount, payout, place, status`
+
   // ---------- money ----------
 
   /** Change a balance by `delta` cents and record it. Must run inside a transaction (`tx`). */
@@ -150,7 +156,7 @@ export function createStore(sql: Sql) {
   const lockBettors = (tx: Tx, roundId: number) => tx`
     select 1 from race_players where id in (select player_id from race_bets where round_id = ${roundId} and status = 'open') order by id for update`
   const openBetsOf = (tx: Tx, roundId: number, playerId: string) =>
-    tx<Bet[]>`select * from race_bets where round_id = ${roundId} and player_id = ${playerId} and status = 'open' order by id`
+    tx<Bet[]>`select ${betCols} from race_bets where round_id = ${roundId} and player_id = ${playerId} and status = 'open' order by id`
   const lastBetsOf = (tx: Tx, playerId: string, roomId: number, beforeRoundId: number) =>
     tx<{ ball: string; amount: number }[]>`
       select ball, amount from race_bets
@@ -331,7 +337,7 @@ export function createStore(sql: Sql) {
       return sql.begin(async (tx) => {
         await lockPlayer(tx, playerId) // players before bets, here and everywhere else, so two operations can't deadlock
         const bets = await tx<Bet[]>`
-          delete from race_bets where round_id = ${roundId} and player_id = ${playerId} and status = 'open' returning *`
+          delete from race_bets where round_id = ${roundId} and player_id = ${playerId} and status = 'open' returning ${betCols}`
         let balance: number | null = null
         for (const b of bets) balance = await moveMoney(tx, playerId, b.amount, 'refund', { roundId })
         if (balance === null) [{ balance }] = await tx<{ balance: number }[]>`select balance from race_players where id = ${playerId}`
@@ -441,7 +447,7 @@ export function createStore(sql: Sql) {
         if (!claimed.length) return null
         await lockBettors(tx, input.roundId)
         const payouts = { payouts_pct: input.payoutsPct, exact_payouts_pct: input.exactPayoutsPct }
-        const bets = await tx<Bet[]>`select * from race_bets where round_id = ${input.roundId} and status = 'open' order by id for update`
+        const bets = await tx<Bet[]>`select ${betCols} from race_bets where round_id = ${input.roundId} and status = 'open' order by id for update`
         let returned = 0
         const { shares, paid: jackpotPaid } = jackpotSplit(input.jackpotPool, bets, input.jackpotWinner)
         for (const [player, share] of shares) if (share) await moveMoney(tx, player, share, 'jackpot', { roundId: input.roundId })
@@ -456,7 +462,7 @@ export function createStore(sql: Sql) {
             total_staked = ${input.staked}, jackpot_added = ${input.jackpotAdded}
           where id = ${input.roundId}`
         const r = input.room
-        const [row] = await tx`select * from race_rooms where id = ${r.id} for update`
+        const [row] = await tx`select ${roomCols} from race_rooms where id = ${r.id} for update`
         const now = row && roomOf(row)
         const best = !now || (now.track === r.ran.track && sameCourse(now.course, r.ran.course)) ? r : now
         await tx`
@@ -475,7 +481,7 @@ export function createStore(sql: Sql) {
         if (!claimed.length) return 0
         await lockBettors(tx, roundId)
         const bets = await tx<Bet[]>`
-          update race_bets set status = 'refunded' where round_id = ${roundId} and status = 'open' returning *`
+          update race_bets set status = 'refunded' where round_id = ${roundId} and status = 'open' returning ${betCols}`
         for (const b of bets) await moveMoney(tx, b.player_id, b.amount, 'refund', { roundId, note: 'round voided' })
         return bets.length
       })
@@ -530,7 +536,7 @@ export function createStore(sql: Sql) {
           enabled: opts.enabled ?? true,
           jackpot: opts.jackpot,
         }))
-        return (await tx`insert into race_rooms ${tx(rows)} returning *`).map(roomOf)
+        return (await tx`insert into race_rooms ${tx(rows)} returning ${roomCols}`).map(roomOf)
       })
     },
 
@@ -541,7 +547,7 @@ export function createStore(sql: Sql) {
      */
     async updateRoom(id: number, patch: { name?: string; enabled?: boolean; position?: number; overrides?: RoomOverrides; track?: Track; course?: string[] }) {
       return sql.begin(async (tx) => {
-        const [row] = await tx`select * from race_rooms where id = ${id} for update`
+        const [row] = await tx`select ${roomCols} from race_rooms where id = ${id} for update`
         if (!row) return null
         const room = roomOf(row)
         const track = patch.track ?? room.track
@@ -561,7 +567,7 @@ export function createStore(sql: Sql) {
             position = coalesce(${patch.position ?? null}, position),
             overrides = coalesce(${patch.overrides ? tx.json(patch.overrides as never) : null}, overrides),
             updated_at = now()
-          where id = ${id} returning *`
+          where id = ${id} returning ${roomCols}`
         return roomOf(r)
       })
     },
@@ -573,7 +579,7 @@ export function createStore(sql: Sql) {
     async clearOtherCourseRecords(): Promise<Room[]> {
       return sql.begin(async (tx) => {
         await tx`set local lock_timeout = '5s'` // fails rather than wait on a save that never ends
-        const rooms = (await tx`select * from race_rooms order by id for update`).map(roomOf)
+        const rooms = (await tx`select ${roomCols} from race_rooms order by id for update`).map(roomOf)
         // read after the locks, so it's the round of the record as it is now
         const rounds = await tx<{ id: number; course: unknown }[]>`
           select id, course from race_rounds where id in (select best_round_id from race_rooms)`

@@ -385,3 +385,55 @@ describe('Rebet', () => {
     expect(await balance(player.id)).toBe(6_000)
   })
 })
+
+describe('a column a later deploy adds', () => {
+  // postgres.js prepares statements; a column added while this version runs changes what `select *` returns, and
+  // inside a transaction the failed statement can't be retried, so a round would be voided instead of paid.
+  it('does not break the statements run inside transactions', async () => {
+    const own = connect(await freshDatabase(), { max: 1 }) // one connection: the second time, every statement is already prepared on it
+    try {
+      await migrate(own)
+      const s = createStore(own)
+      const [room] = await s.addRooms(1, { jackpot: 20_000 })
+      const { player } = await s.createGuest('Uma', 100_000)
+      const round = (number: number) => s.createRound({
+        room_id: room.id, number, seed: 1, course: room.course, result: ORDER, salt: 'x', result_hash: resultHash(ORDER, 'x'),
+        rules: roundRules(DEFAULT_RULES, {}, room.track) as never, opens_at: new Date(), closes_at: new Date(Date.now() + 15_000),
+      })
+      const place = (roundId: number, ball: string) => s.placeBet({ playerId: player.id, roundId, roomId: room.id, ball, amount: 1000, maxPerRound: LIMIT })
+      /** Every store operation that runs in a transaction, once; returns the ones that failed. */
+      const everyOperation = async (n: number) => {
+        const failed: Record<string, string> = {}
+        const run = async (name: string, fn: () => Promise<unknown>) => {
+          try { if ((await fn()) === null) throw new Error('returned null') } catch (e) { failed[name] = (e as Error).message }
+        }
+        await run('addRooms', () => s.addRooms(1, { jackpot: 0 }))
+        await run('updateRoom', () => s.updateRoom(room.id, { name: `Room ${n}` }))
+        await run('clearOtherCourseRecords', () => s.clearOtherCourseRecords())
+        const paid = await round(2 * n - 1)
+        await run('placeBet', () => place(paid, 'sol'))
+        await run('doubleBets', () => s.doubleBets({ playerId: player.id, roundId: paid, expected: 1000, maxPerRound: LIMIT }))
+        await run('clearBets', () => s.clearBets(player.id, paid))
+        await place(paid, 'ember').catch(() => {})
+        await s.markPhase(paid, ['betting'], 'closed')
+        await s.markPhase(paid, ['closed'], 'racing')
+        await run('settleRound', () => s.settleRound({
+          roundId: paid, order: ORDER, payoutsPct: [300, 150, 110], exactPayoutsPct: EXACT, jackpotPool: 0, jackpotWinner: null, staked: 1000, jackpotAdded: 40,
+          room: { id: room.id, jackpot: 20_040, rounds_played: n, best_time_ms: 19_000, best_ball: 'ember', best_round_id: paid, ran: room },
+        }))
+        const voided = await round(2 * n)
+        await run('repeatBets', () => s.repeatBets({ playerId: player.id, roundId: voided, roomId: room.id, maxPerRound: LIMIT }))
+        await run('voidRound', () => s.voidRound(voided))
+        return failed
+      }
+      expect(await everyOperation(1)).toEqual({})
+      await own`alter table race_rooms add column extra_test int`
+      await own`alter table race_bets add column extra_test int`
+      expect(await everyOperation(2)).toEqual({})
+      expect((await s.room(room.id))!).toMatchObject({ name: 'Room 2', rounds_played: 2, best_ball: 'ember' })
+      expect((await s.player(player.id))!.balance).toBe(100_000 + 2 * (3000 - 1000))
+    } finally {
+      await own.end()
+    }
+  })
+})
