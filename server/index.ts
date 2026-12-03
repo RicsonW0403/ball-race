@@ -7,6 +7,7 @@ import { createApi } from './api.ts'
 import { createApp, hardenServer } from './app.ts'
 import { serviceKeyWarning } from './admins.ts'
 import { databaseUrl } from './db.ts'
+import { parsePlatformGames } from './platform.ts'
 
 const root = resolve(import.meta.dirname, '..')
 const port = Number(process.env.PORT ?? 8787)
@@ -19,6 +20,8 @@ try {
 
 const keyWarning = serviceKeyWarning(process.env.ADMIN_SERVICE_KEY)
 if (keyWarning) console.warn(`[admin] ${keyWarning}`)
+const platform = parsePlatformGames(process.env.PLATFORM_GAMES)
+if (platform.warning) console.warn(`[platform] ${platform.warning}`)
 
 const api = createApi({
   databaseUrl: databaseUrl(),
@@ -26,6 +29,7 @@ const api = createApi({
   simDir: join(root, 'server', 'sim'),
   adminEmail: process.env.ADMIN_EMAIL || undefined,
   adminServiceKey: process.env.ADMIN_SERVICE_KEY || undefined,
+  platformGames: platform.games,
   // race simulation worker threads (default: CPU cores - 1, at most 4); 1 on small instances
   simWorkers: process.env.SIM_WORKERS ? Math.max(1, Number(process.env.SIM_WORKERS) || 1) : undefined,
   neonAuth: process.env.NEON_AUTH_BASE_URL ? { baseUrl: process.env.NEON_AUTH_BASE_URL, jwksUrl: process.env.NEON_AUTH_JWKS_URL } : undefined,
@@ -36,7 +40,7 @@ process.on('unhandledRejection', (err) => console.error('[unhandled]', err))
 
 const rateLimit = process.env.RATE_LIMIT_PER_MIN ? Number(process.env.RATE_LIMIT_PER_MIN) : undefined
 // Check request timeouts every second (Node's default is every 30 s).
-const server = createServer({ connectionsCheckingInterval: 1000 }, createApp(api, join(root, 'dist'), { rateLimitPerMinute: rateLimit, authUrl: process.env.NEON_AUTH_BASE_URL || undefined, adminServiceKey: process.env.ADMIN_SERVICE_KEY || undefined, adminPortalUrl: process.env.ADMIN_PORTAL_URL || undefined }))
+const server = createServer({ connectionsCheckingInterval: 1000 }, createApp(api, join(root, 'dist'), { rateLimitPerMinute: rateLimit, authUrl: process.env.NEON_AUTH_BASE_URL || undefined, adminServiceKey: process.env.ADMIN_SERVICE_KEY || undefined, platformGames: platform.games, adminPortalUrl: process.env.ADMIN_PORTAL_URL || undefined }))
 hardenServer(server)
 server.listen(port, () => console.log(`Marble Derby on http://localhost:${port}`))
 

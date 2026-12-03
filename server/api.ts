@@ -2,7 +2,7 @@
 // Opens the database, creates the tables, makes the first owner account and starts the room
 // engine. Without DATABASE_URL the game runs in the browser only and /api answers 503.
 //
-//   GET /api/status   { ok, database, engine, game, auth }   engine = off | starting | waiting | running | stopped | failed;
+//   GET /api/status   { ok, database, engine, game, auth, games }   engine = off | starting | waiting | running | stopped | failed;
 //                                                    game = rooms are (about to be) available;
 //                                                    auth = Neon Auth's URL for sign-in, or null
 
@@ -15,6 +15,7 @@ import { startEngine, type RoomEngine } from './engine.ts'
 import { createGameApi } from './game-api.ts'
 import { HttpError, clientIp, send } from './http.ts'
 import { createStore } from './store.ts'
+import type { PlatformGame } from './platform.ts'
 
 export interface ApiOptions {
   databaseUrl: string | undefined
@@ -28,6 +29,8 @@ export interface ApiOptions {
   adminServiceKey?: string
   /** Neon Auth (NEON_AUTH_BASE_URL, NEON_AUTH_JWKS_URL): player accounts. */
   neonAuth?: { baseUrl: string; jwksUrl?: string }
+  /** The games hosted as their own services (PLATFORM_GAMES, platform.ts). */
+  platformGames?: PlatformGame[]
   /** Tests: a stand-in for Neon Auth. */
   auth?: (sql: Sql) => Auth
   initialRooms?: number
@@ -100,7 +103,9 @@ export function createApi(opts: ApiOptions): Api {
         const state = engine?.state ?? 'off'
         // Rooms are (or are about to be) available: the client opens the lobby instead of the local room.
         const game = !error && Boolean(sql) && (state === 'starting' || state === 'waiting' || state === 'running')
-        return send(res, 200, { ok: !error, database: Boolean(sql) && !error, engine: state, game, auth: auth?.url ?? null }), true
+        // games = the hosted games a player can launch (they need the database: launches and wallets live there)
+        const games = sql && !error ? (opts.platformGames ?? []).map((g) => g.id) : []
+        return send(res, 200, { ok: !error, database: Boolean(sql) && !error, engine: state, game, auth: auth?.url ?? null, games }), true
       }
       store() // 503 until the database is up
       if (adminApi && (await adminApi.handle(req, res, url))) return true

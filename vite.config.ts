@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import { serviceKeyWarning } from './server/admins.ts'
 import { createApi } from './server/api.ts'
 import { databaseUrl } from './server/db.ts'
+import { parsePlatformGames } from './server/platform.ts'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 
@@ -14,12 +15,15 @@ function gameApi(env: Record<string, string>): Plugin {
     configureServer(server) {
       const keyWarning = serviceKeyWarning(env.ADMIN_SERVICE_KEY)
       if (keyWarning) console.warn(`[admin] ${keyWarning}`)
+      const platform = parsePlatformGames(env.PLATFORM_GAMES)
+      if (platform.warning) console.warn(`[platform] ${platform.warning}`)
       const api = createApi({
         databaseUrl: databaseUrl(env),
         engine: env.GAME_ENGINE !== 'off',
         simDir: resolve(root, 'server/sim'),
         adminEmail: env.ADMIN_EMAIL || undefined,
         adminServiceKey: env.ADMIN_SERVICE_KEY || undefined,
+        platformGames: platform.games,
         neonAuth: env.NEON_AUTH_BASE_URL ? { baseUrl: env.NEON_AUTH_BASE_URL, jwksUrl: env.NEON_AUTH_JWKS_URL } : undefined,
       })
       // A dev-server restart creates a new API; stop this one's rooms and database first.

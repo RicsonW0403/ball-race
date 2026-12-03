@@ -6,6 +6,7 @@ import type { IncomingMessage, ServerResponse, Server } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { extname, join, normalize, sep } from 'node:path'
 import { hasServiceKey } from './admins.ts'
+import { callingGame, type PlatformGame } from './platform.ts'
 import { clientIp, send } from './http.ts'
 import { createRateLimiter, type RateLimiter } from './ratelimit.ts'
 
@@ -24,6 +25,8 @@ export interface AppOptions {
   authUrl?: string
   /** ADMIN_SERVICE_KEY: a request carrying it (the Medusa admin, one shared address) isn't rate limited. */
   adminServiceKey?: string
+  /** PLATFORM_GAMES: a game server calling with its key (all its players from one address) isn't rate limited. */
+  platformGames?: PlatformGame[]
   /** ADMIN_PORTAL_URL: where /admin redirects to (the Medusa admin). Unset: a 404 saying it moved. */
   adminPortalUrl?: string
 }
@@ -87,7 +90,7 @@ export function createApp(api: ApiHandler, dist: string, opts: AppOptions = {}) 
     try {
       for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v)
       // Static files are cheap and cached by browsers; only the API is limited.
-      if (req.url?.startsWith('/api/') && !hasServiceKey(req, opts.adminServiceKey)) {
+      if (req.url?.startsWith('/api/') && !hasServiceKey(req, opts.adminServiceKey) && !callingGame(req, opts.platformGames ?? [])) {
         const rate = limiter.take(ipOf(req))
         if (!rate.ok) {
           send(res, 429, { error: 'Too many requests. Slow down and try again shortly.' }, { 'Retry-After': String(rate.retryAfterSec) })
