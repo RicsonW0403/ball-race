@@ -12,6 +12,8 @@
 1. "speed up the initial speed of the marbles by 2 times": decided: the launch off the gate only; race times stay in their windows.
 2. "玩家下注的时候加一个电梯给全部球上去初始跑道": while players bet, an elevator takes all the marbles up to the starting track. Reference video `.orca/drops/elevator.mp4`: an inclined stair-step lift, one ball per step, tipping the balls into the start area.
 3. "给全部球开始前的位子是像视频这样的，不要固定7个位子": before the start, the marbles sit as in the video, a loose cluster crowded behind the barrier, not 7 fixed spots.
+4. (Decided 2026-12-04 after Task 1's review) The pile is one tight clump as in the video (every marble touching another, 2–3 rows, well under half the track wide), and it fans out as the gate opens, like a pool break, so the pack is still spread across the track by the first piece.
+5. (Decided 2026-12-04) "slow and boost pad cannot be the first course": on every track a course starts with an obstacle. Short becomes 2 obstacles + 1 slow zone + 1 boost pad, Medium 3 obstacles + 1 slow zone + 2 boost pads (Long unchanged: 4 obstacles, one a Spiral Drop, + 1 slow + 2 boosts).
 
 ## Global Constraints
 
@@ -19,30 +21,31 @@
 - Server and client must build the same pile from the same seed: every random draw comes from the course's seeded streams, never `Math.random`.
 - The elevator has no physics bodies and doesn't change the recording; the race recording still starts at the gate opening.
 - Race-time windows unchanged: Short 15–30 s, Medium 30–45 s, Long 45–60 s. Every allowed course fits at least 4 of 8 seeds; every default at least 16 of 24; estimate average error at most 1.5 s per track.
-- Unchanged: the run-up (`START_RUN_UP`), drift `PACE_DRIFT = 0.12` fading in over `DRIFT_IN = [3.5, 6]`, lead calls from 6 s, zones, joints, course rules.
+- Unchanged: the run-up (`START_RUN_UP`), drift `PACE_DRIFT = 0.12` fading in over `DRIFT_IN = [3.5, 6]`, lead calls from 6 s, zones, joints; course rules except Task 3's.
+- Copy, verbatim: `A course starts with an obstacle` (replaces `Long courses start with an obstacle`).
 - Style: match the surrounding code (single quotes; `src/` uses semicolons, `server/` doesn't).
 - Never print or edit `.env`; never touch port 5173 (the user's dev server); browser checks use the throwaway setup the earlier plans used (`tools/bet-test.mjs` on port 5199, Chromium via `LD_LIBRARY_PATH`/`CHROME_PATH`).
 
 ## Review Focus
 
-1. A player joins or reloads in the middle of the betting window: the elevator is at the right point for the clock (marbles already delivered stay in the pile), not restarted from the bottom. (Task 4)
-2. A 5 s betting window and a 60 s one: every marble is in the pile at least 1 s before bets close, and in a long window the lift doesn't sit empty for most of it. (Task 4)
-3. The result arrives (marbles are cast) while marbles are still riding: they finish the ride and then take their places; nothing jumps. (Task 5)
-4. A room with fewer than 7 marbles in its field (2–6): the pile and the lift work. (Tasks 1, 4)
-5. A landscape phone and a desktop: the betting view shows the lift and the pile together, beside the betting panel. (Task 5)
+1. A player joins or reloads in the middle of the betting window: the elevator is at the right point for the clock (marbles already delivered stay in the pile), not restarted from the bottom. (Task 5)
+2. A 5 s betting window and a 60 s one: every marble is in the pile at least 1 s before bets close, and in a long window the lift doesn't sit empty for most of it. (Task 5)
+3. The result arrives (marbles are cast) while marbles are still riding: they finish the ride and then take their places; nothing jumps. (Task 6)
+4. A room with fewer than 7 marbles in its field (2–6): the pile and the lift work. (Tasks 1, 5)
+5. A landscape phone and a desktop: the betting view shows the lift and the pile together, beside the betting panel. (Task 6)
 
 ---
 
-### Task 1: The loose pile behind the gate
+### Task 1: The clump behind the gate, fanning out at GO
 
-**Files:** Modify `src/track.js` (`startSlots` → `pileSlots`, `modStart` pen if needed), `src/sim/core.js` (uses it), `src/scenes/race.js` (`stage` uses `raceSim.slots` as today); Test `tests/tracks.test.ts`, `tests/start.test.ts` (one-row tests replaced)
+**Files:** Modify `src/track.js` (`startSlots` → `pileSlots`, `startPen`), `src/sim/core.js` (uses it; the fan-out at the gate), `src/scenes/start.js`, `src/scenes/race.js`; Test `tests/tracks.test.ts`, `tests/start.test.ts`
 
-**Interfaces:** Produces `Course.pileSlots(n: number): THREE.Vector3[]` (replaces `startSlots`; `RaceSim.slots` keeps its name) and `Course.startPen(): { center: THREE.Vector3, halfWidth: number, depth: number }` (the area behind the gate the pile fills; Task 3 delivers into it).
+**Interfaces:** Produces `Course.pileSlots(n: number): THREE.Vector3[]` (replaces `startSlots`; computed once per course and cached, so repeated calls return the same slots; `RaceSim.slots` keeps its name) and `Course.startPen(): { center: THREE.Vector3, halfWidth: number, depth: number, mouth: THREE.Vector3 }` (`mouth`: where the elevator tips marbles in; the clump forms around it).
 
-Algorithm (the tests don't determine it): drop the marbles one at a time at a random x across the pen, each sliding straight down the start board toward the gate until it touches the gate or a marble already there, then nudged sideways if it would sit on top of one (no marble resting on another). Draws come from `this.rand`.
+Algorithm (the tests don't determine it): pick the clump's centre across the track from the seeded stream (anywhere it fits inside the walls); drop each marble in a band about three marble widths wide around it; each one slides down the start board toward the gate and, on meeting a marble, rolls round it downhill until it rests against two marbles, or a marble and the gate or a wall (a hexagonally packed clump; no marble resting on a single neighbour; 0.005 clearance; one rest height). The pen fits about three staggered rows. At the gate opening each marble gets its share of a fan: a sideways velocity proportional to its offset from the clump's centre plus a small seeded spread, so the pack opens out across the track during the run-up (a pool break), deterministic from the seed.
 
-- [ ] **Step 1: Failing tests** (`tests/tracks.test.ts`, for n = 2..7 and seeds 1..20 on every track): `the pile sits behind the gate, inside the walls` (every slot on the start board between the gate and the pen's back, `|x| + MARBLE_R <= TRACK_W / 2`); `no two marbles overlap` (distance ≥ `2 * MARBLE_R - 0.005`); `it is a pile, not a row` (for n = 7, the distance along the track varies by at least `1.5 * MARBLE_R` in most seeds: ≥ 18 of 20); `the front marbles touch the gate` (at least one slot within `MARBLE_R + 0.02` of the gate); `the same seed gives the same pile, other seeds other piles`. Remove the one-row tests.
-- [ ] **Step 2: Run** `npx vitest run tests/tracks.test.ts tests/start.test.ts` → FAIL. **Step 3: Implement.** **Step 4: Run** the suite → PASS (update only tests that pinned the one row). **Step 5: Commit** `Marbles wait in a loose pile behind the gate`
+- [ ] **Step 1: Failing tests** (`tests/tracks.test.ts`, n = 2..7, seeds 1..20, every track): `the clump sits behind the gate, inside the walls`; `no two marbles overlap` (distance ≥ `2 * MARBLE_R - 0.005`); `it is one tight clump like the video` (for n = 7: the touching graph, edges at distance ≤ `2 * MARBLE_R + 0.02`, has one component; the across-track span between centres ≤ 1.8; at most 4 marbles against the gate); `no marble rests on just one neighbour`; `the same seed gives the same clump, other seeds other clumps`, and `pileSlots` returns the same slots when called twice; `a gentle release` (first 0.5 s after the gate: max |vertical speed| ≤ 0.6, nothing leaves the board); `the pack fans out by the first piece` (keep the existing across-track spread test: spread ≥ 3.075 when the leader reaches the first piece); `the back rows aren't left behind` (at 1.6 s every marble has covered at least 70% of the distance the front marbles have covered from their own slots). `tests/start.test.ts`: the standings hold gate order (marble numbers) under the same condition as the camera's start hold (before 6 s and while the leader is on the run-up), the test's `commentary()` uses the scene's `standings()`, and an assertion that fails if the hold is removed. Remove the one-row tests and the "pile, not a row" test from the first attempt.
+- [ ] **Step 2: Run** `npx vitest run tests/tracks.test.ts tests/start.test.ts` → FAIL. **Step 3: Implement.** **Step 4: Run** the suite and `node tools/determinism-test.mjs` → PASS. **Step 5: Commit** `Marbles wait in a clump behind the gate and fan out at GO`
 
 ---
 
@@ -57,22 +60,34 @@ Algorithm (the tests don't determine it): drop the marbles one at a time at a ra
 
 ---
 
-### Task 3: Race times back in their windows
+### Task 3: Every course starts with an obstacle
+
+**Files:** Modify `server/courses.ts` (`TRACKS` counts, `courseError`, `DEFAULT_COURSES`), `src/sim/core.js` (`drawCourse`/`trackCourse` for random courses in single-player mode), `README.md`; Test `tests/courses.test.ts`, `tests/tracks.test.ts`
+
+**Interfaces:** `TRACKS.short.obstacles = 2`, `TRACKS.medium.obstacles = 3` (zones unchanged). `courseError` refuses a course whose first piece is a zone with `A course starts with an obstacle` (after the counts check), on every track. `drawCourse` draws only such courses.
+
+- [ ] **Step 1: Failing tests:** every default accepted by its own track and refused by the others; `courseError(['slow','pegs','boost','jar'], 'short')` is `A course starts with an obstacle`; `['pegs','slow','jar','boost']` on Short is accepted (length permitting); the counts message for Short reads `Short takes 2 obstacles, none of them a Spiral Drop, 1 slow zone and 1 boost pad`; 2000 `drawCourse` draws per track start with an obstacle and pass `courseError`.
+- [ ] **Step 2: Run** → FAIL. **Step 3: Implement**; pick provisional defaults (three per track, obstacle first, zones apart); Task 4 measures them and replaces any that don't fit. Rooms whose saved course becomes invalid run their track's default (existing `roomOf` fallback) and lose their Best Run record once at engine start (existing check): confirm with a test in `tests/admin.test.ts`. **Step 4: Run** the suite → PASS. **Step 5: Commit** `Every course starts with an obstacle; Short and Medium gain one`
+
+---
+
+### Task 4: Race times back in their windows
 
 **Files:** Create `tools/course-fits.mjs` (committed version of the scratch fit checker the earlier re-measurements used: worker pool, `--track`, `--seeds`, prints per-course fits and the share of races that fit); Modify `server/courses.ts` (`ESTIMATE` weights; `run` limits, track `pace` or `DEFAULT_COURSES` only if the numbers require it), `README.md`
 
-- [ ] **Step 1:** Measure with Tasks 1–2 in: every allowed Short (16) and Medium (119) course, Long ≥ 128 sampled, 8 seeds each; defaults with 24 seeds; stalls on the same races as the last report (baseline 33 / 130 / 137 stall nudges, 18 / 66 / 77 races with one).
-- [ ] **Step 2:** If anything is out of its window, change as little as possible (limits first, then pace), keeping every obstacle usable on every track; re-measure.
+- [ ] **Step 1:** Measure with Tasks 1–3 in: every allowed Short course, Medium ≥ 160 sampled (or all, if fewer), Long ≥ 128 sampled, 8 seeds each; defaults with 24 seeds; stalls on the same races as the last report (baseline 33 / 130 / 137 stall nudges, 18 / 66 / 77 races with one).
+- [ ] **Step 2:** If anything is out of its window, change as little as possible (the `run` limits first, including a Short limit if Short now needs one, then pace), keeping every obstacle usable on every track; replace any default that fits fewer than 16 of 24; re-measure.
 - [ ] **Step 3:** `node tools/course-estimate.mjs --fit`, put the weights in; default mode error ≤ 1.5 s per track.
 - [ ] **Step 4:** `npx vitest run`, `npx tsc --noEmit`, `npm run build` → PASS. README: the pile, the launch, any changed numbers. **Step 5: Commit** `Race times measured with the pile and the launch`
 
 ---
 
-### Task 4: The elevator
+### Task 5: The elevator
 
 **Files:** Modify `src/track.js` (the lift's model, built in `modStart` or a new `modElevator`, visual only); Create `src/scenes/elevator.js`; Test `tests/elevator.test.ts`
 
 **Interfaces:**
+- Consumes `Course.startPen().mouth` (Task 1).
 - Produces `Course.elevator: { bottom: THREE.Vector3, top: THREE.Vector3, steps: number }` (the lift's path) and, in `src/scenes/elevator.js`:
   - `liftTimes(betSeconds: number, n: number): { start: number, end: number }`: when, in seconds from the window opening, the first marble starts riding and the last one reaches the pile. `end = betSeconds - 1.5` (at least 1 s before the countdown), `start = max(0, end - min(12, 1.6 * n + 4))`, never below 0; a 5 s window simply runs faster.
   - `elevatorPose(course: Course, slots: THREE.Vector3[], i: number, t: number, betSeconds: number): THREE.Vector3`: marble i's position t seconds into the window. Before its turn it waits at the bottom (a tray at floor level beside the lift); it rides up on its own step (marble i boards i-th, so they arrive one by one); at the top it tips into the pen and rolls to `slots[i]`; after arriving it stays there.
@@ -83,7 +98,7 @@ Algorithm (the tests don't determine it): drop the marbles one at a time at a ra
 
 ---
 
-### Task 5: The betting view shows the ride
+### Task 6: The betting view shows the ride
 
 **Files:** Modify `src/scenes/race.js` (`stage`, the intro loop, `cast`), `src/scenes/start.js` (`introView` frames the lift and the pile), `src/remote.js` and `src/local.js` (pass the window: `betSeconds` and when it opened); Test `tools/bet-test.mjs`, `tools/remote-test.mjs`
 
@@ -96,8 +111,8 @@ Algorithm (the tests don't determine it): drop the marbles one at a time at a ra
 
 ---
 
-### Task 6: Docs
+### Task 7: Docs
 
-**Files:** Modify `README.md` (start: elevator, pile, launch; tools: `tools/course-fits.mjs`)
+**Files:** Modify `README.md` (start: elevator, clump and fan-out, launch; course rules; tools: `tools/course-fits.mjs`); in the admin repo `/home/pc/orca/projects/games-admin` (branch `elevator-start` from `master`), `apps/backend/src/admin/routes/game/courses/page.tsx`: add the rule line `A course starts with an obstacle`, and its README
 
 - [ ] **Step 1:** Update the text. **Step 2:** `npx vitest run`, `npm run build` → PASS. **Step 3: Commit** `Docs: elevator start`
