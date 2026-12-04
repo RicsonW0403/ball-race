@@ -3,7 +3,9 @@
 
 import { expect, it } from 'vitest'
 // @ts-expect-error plain JS module
-import { LAUNCH, RaceSim, REC_DT } from '../src/sim/core.js'
+import { drawCourse, LAUNCH, LAUNCH_TAPER, launchAt, RaceSim, REC_DT } from '../src/sim/core.js'
+// @ts-expect-error plain JS module
+import { rng } from '../src/rng.js'
 // @ts-expect-error plain JS module
 import { MARBLE_R } from '../src/track.js'
 // @ts-expect-error no types
@@ -94,3 +96,39 @@ it('the launch ends at the end of the start board', async () => {
     expect(fast, `seed ${seed}, ${past} past the start board's end at ${speed} u/s`).toBeCloseTo(plain, 9)
   }
 })
+
+it('the launch eases back to the pace over the start board\'s last LAUNCH_TAPER units', () => {
+  // (the paces and run limits in server/courses.ts were tuned with this taper)
+  expect(LAUNCH_TAPER).toBe(2.5)
+  const L = 8, at = (along: number, kind = 'start', launch = LAUNCH) => launchAt({ kind, seg: { L }, along }, launch)
+  expect(at(1.2)).toBe(2)                      // just past the gate
+  expect(at(L - 2.5)).toBe(2)                  // where the taper starts
+  expect(at(L - 2.5 / 2)).toBeCloseTo(1.5, 9)  // halfway down it (smoothstep)
+  expect(at(L - 0.5)).toBeCloseTo(1 + 0.2 * 0.2 * (3 - 0.4), 9)
+  expect(at(L)).toBe(1)                        // the board's end
+  expect(at(L + 0.2)).toBe(1)                  // the 0.3 past it that still counts as the start board
+  expect(at(3, 'pegs')).toBe(1)                // anywhere else
+  expect(at(3, 'start', 1)).toBe(1)            // no launch
+  for (let a = L - 2.5; a < L; a += 0.1) expect(at(a + 0.1)).toBeLessThanOrEqual(at(a))   // only ever easing
+})
+
+it('the pack meets the first obstacle at not much over the pace', async () => {
+  // Each marble's speed along the track as it reaches the first piece: the taper brings it from twice the pace to
+  // about 1.1-1.3 times it (without the taper, about 2 times; with the governor's gain on it at 0.1, about 1.5).
+  for (const track of ['short', 'medium', 'long']) for (const seed of [1, 2, 3]) {
+    const sim = new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track })
+    const c = sim.course, first = c.segments[1].startDist, entry: (number | null)[] = Array(7).fill(null)
+    const keep = setInterval(() => {}, 1000)
+    await sim.run({ sliceMs: 0, shouldStop: () => {
+      (sim.bodies as any[]).forEach((b, i) => {
+        if (entry[i] === null && c.progress(b.position) >= first) entry[i] = b.velocity.x * c.startSeg.fwd.x + b.velocity.z * c.startSeg.fwd.z
+      })
+      return entry.every((v) => v !== null) || sim.sim.frames.length * REC_DT > 4
+    } })
+    clearInterval(keep)
+    entry.forEach((v, i) => {
+      expect(v, `${track} seed ${seed} marble ${i} never reached the first piece`).not.toBeNull()
+      expect(v! / sim.pace, `${track} seed ${seed} marble ${i}: ${v!.toFixed(2)} u/s at pace ${sim.pace}`).toBeLessThanOrEqual(1.4)
+    })
+  }
+}, 120000)
