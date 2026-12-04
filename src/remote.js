@@ -276,7 +276,9 @@ function startRound(v) {
   slip.reset();
   hideResults();
   race.hud.hidden = true; race.hud.innerHTML = '';
-  race.stage({ lineup: FIELD.filter(d => r.rules.field.includes(d.id)), seed: r.seed, order: r.order, track: r.rules.track ?? null });
+  // the betting window on this page's clock (from the server's: the marbles ride the elevator on it)
+  const betSeconds = r.rules.bet_seconds, openedAt = toPerf(r.closes_at - betSeconds * 1000);
+  race.stage({ lineup: FIELD.filter(d => r.rules.field.includes(d.id)), seed: r.seed, order: r.order, track: r.rules.track ?? null, betSeconds, openedAt });
   if (!chip || !r.rules.chips.includes(chip)) chip = r.rules.chips[0];
   // pick up bets made before a reload (the race screen shows them, so it waits for them, for 1.5 s at most)
   const bets = api(`/api/game/rooms/${v.id}`).then(({ bets, last_bets }) => {

@@ -12,7 +12,9 @@ import { MARBLE_R } from '../src/track.js'
 // @ts-expect-error plain JS module
 import { rng } from '../src/rng.js'
 // @ts-expect-error plain JS module
-import { chaseOffset, introView, LEAD_CALLS_FROM, LeadCalls, StartPhase, standings, startView } from '../src/scenes/start.js'
+import { elevatorPose } from '../src/scenes/elevator.js'
+// @ts-expect-error plain JS module
+import { chaseOffset, followCamera, introView, LEAD_CALLS_FROM, LeadCalls, StartPhase, standings, startView } from '../src/scenes/start.js'
 
 /** Race a drawn course for `seconds` (or to the end) and return the course and the recorded frames. */
 async function race(track: string, seed: number, seconds = Infinity) {
@@ -32,33 +34,33 @@ function onScreen(camera: any, pos: any, target: any, marbles: any[], right: any
   return marbles.flatMap((p) => [-1, 1].map((s) => p.clone().addScaledVector(right, s * MARBLE_R).project(camera)))
 }
 
-it('on a phone the chase camera shows the whole pack: every marble is on screen from 1 s after GO to the first piece', async () => {
-  for (const [w, h] of [[390, 844], [360, 640]]) {
-    const camera = new THREE.PerspectiveCamera(62, w / h, 0.05, 200) // the race camera in portrait
-    for (const track of Object.keys(TRACKS)) for (const seed of [1, 2]) {
+it('the chase camera shows the whole pack from GO to the first piece: the countdown view swings round to it without losing a marble', async () => {
+  for (const [w, h, fov] of [[390, 844, 62], [360, 640, 62], [844, 390, 48], [1280, 800, 48]]) {
+    const camera = new THREE.PerspectiveCamera(fov, w / h, 0.05, 200) // the race camera (portrait: 62°, landscape: 48°)
+    for (const track of Object.keys(TRACKS)) for (const seed of [1, 2]) for (const sway of [0, 2.5, 4.5]) {
       const { course, frames } = await race(track, seed, 2)
       const fwd = course.startSeg.fwd, right = course.startSeg.right, runUp = course.segments[1].startDist
       // the countdown view at GO, then eased toward the start view every frame, as the scene does
-      const intro = introView(course, camera.aspect, false, 2.5)
-      const camTarget = intro.target.clone(), camPos = intro.target.clone().add(intro.offset)
+      const intro = introView(course, camera, false, sway)
+      const cam = { target: intro.target.clone(), pos: intro.target.clone().add(intro.offset) }
       const k = 1 - Math.exp(-REC_DT * 3.2)
       let f = 1, checked = 0
       for (; f < frames.length; f++) {
         const marbles = frames[f]
         const v = startView(course, marbles, fwd, camera)
-        camTarget.lerp(v.target, k)
-        camPos.lerp(v.target.clone().add(v.offset), k)
-        if (f < 60) continue
-        for (const p of onScreen(camera, camPos, camTarget, marbles, right)) {
-          expect(Math.abs(p.x), `${w}x${h} ${track} seed ${seed} at ${(f * REC_DT).toFixed(2)} s`).toBeLessThan(1)
-          expect(Math.abs(p.y)).toBeLessThan(1)
-          expect(p.z).toBeLessThan(1)
+        followCamera(cam, v.target, v.offset, k, true)
+        for (const p of onScreen(camera, cam.pos, cam.target, marbles, right)) {
+          const at = `${w}x${h} ${track} seed ${seed} sway ${sway} at ${(f * REC_DT).toFixed(2)} s`
+          expect(Math.abs(p.x), at).toBeLessThan(1)
+          expect(Math.abs(p.y), at).toBeLessThan(1)
+          expect(p.z, at).toBeLessThan(1)
         }
         checked++
         if (Math.max(...marbles.map((p: any) => course.progress(p))) >= runUp) break
       }
-      expect(checked, `${w}x${h} ${track} seed ${seed}`).toBeGreaterThan(10) // (the run-up lasts past 1 s)
-      // (at the first piece, where the fan has spread the pack, the plain chase framing aimed at its centre does not fit it)
+      expect(checked, `${w}x${h} ${track} seed ${seed}`).toBeGreaterThan(60) // (the run-up lasts past 1 s)
+      if (w > h) continue
+      // on a phone, at the first piece, where the fan has spread the pack, the plain chase framing aimed at its centre does not fit it
       const marbles = frames[f]
       const plain = onScreen(camera, v0(marbles, course, fwd).add(chaseOffset(fwd, camera.aspect)), v0(marbles, course, fwd), marbles, right)
       expect(plain.some((p: any) => Math.abs(p.x) > 1), `${w}x${h} ${track} seed ${seed}`).toBe(true)
@@ -122,4 +124,78 @@ it('marbles exactly level are listed by number, never in finishing order', () =>
 it('lead changes are still called once the race has opened up', async () => {
   const { course, frames } = await race('short', 4)
   expect(commentary(course, frames).filter((e) => e.call).length).toBeGreaterThan(0)
+})
+
+// Where the betting panel leaves the screen free (free, px: left, right, top, bottom; measured in the browser): above
+// the sheet on a phone (it is taller with Correct result picked), beside the panel in landscape, below the top bar;
+// and the least a marble's width on screen may be there (px).
+const BETTING = [
+  { w: 390, h: 844, fov: 62, free: [0, 390, 54, 344], px: 15 },
+  { w: 390, h: 844, fov: 62, free: [0, 390, 54, 279], px: 15 }, // (Correct result)
+  { w: 360, h: 640, fov: 62, free: [0, 360, 54, 205], px: 11 },
+  { w: 844, h: 390, fov: 48, free: [0, 506, 54, 390], px: 17 },
+  { w: 1280, h: 800, fov: 48, free: [0, 860, 54, 800], px: 30 },
+]
+const ndc = (w: number, h: number, [l, r, t, b]: number[]) => ({ left: (l / w) * 2 - 1, right: (r / w) * 2 - 1, top: 1 - (t / h) * 2, bottom: 1 - (b / h) * 2 })
+
+it('the betting view shows the ride: the tray, the lift, the chute and the pile together, in the part of the screen the panel leaves free', () => {
+  const BET = 15
+  for (const { w, h, fov, free, px } of BETTING) {
+    const camera = new THREE.PerspectiveCamera(fov, w / h, 0.05, 200)
+    const rect = ndc(w, h, free)
+    for (const track of Object.keys(TRACKS)) for (const seed of [1, 2]) for (const n of [2, 3, 7]) {
+      const sim = new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track, n })
+      const at = `${w}x${h} (free ${free}) ${track} seed ${seed} n ${n}`
+      let smallest = Infinity
+      // the window's clock and the view's sway run together here (the scene's sway starts when the round is staged)
+      for (let t = 0; t <= BET; t += 0.25) {
+        const v = introView(sim.course, camera, true, t, sim.slots, rect)
+        camera.position.copy(v.target).add(v.offset)
+        camera.lookAt(v.target)
+        camera.updateMatrixWorld()
+        const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0), up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1)
+        for (let i = 0; i < n; i++) {
+          const p = elevatorPose(sim.course, sim.slots, i, t, BET)
+          for (const [sx, sy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const q = p.clone().addScaledVector(right, sx * MARBLE_R).addScaledVector(up, sy * MARBLE_R).project(camera)
+            const where = `${at} marble ${i} at ${t} s: (${q.x.toFixed(3)}, ${q.y.toFixed(3)})`
+            expect(q.x, where).toBeGreaterThanOrEqual(rect.left)
+            expect(q.x, where).toBeLessThanOrEqual(rect.right)
+            expect(q.y, where).toBeGreaterThanOrEqual(rect.bottom)
+            expect(q.y, where).toBeLessThanOrEqual(rect.top)
+            expect(q.z, where).toBeLessThan(1)
+          }
+          const a = p.clone().addScaledVector(right, -MARBLE_R).project(camera), b = p.clone().addScaledVector(right, MARBLE_R).project(camera)
+          smallest = Math.min(smallest, ((b.x - a.x) / 2) * w)
+        }
+      }
+      // and big enough to tell the marbles apart
+      expect(smallest, `${at}: a marble's width on screen, px`).toBeGreaterThanOrEqual(px)
+    }
+  }
+})
+
+it('nothing of the course hides a marble on its ride from the betting view: not the board, its rails, the lift or its stand', () => {
+  const BET = 15, rays = new THREE.Raycaster()
+  for (const { w, h, fov, free } of BETTING) {
+    const camera = new THREE.PerspectiveCamera(fov, w / h, 0.05, 200)
+    for (const track of Object.keys(TRACKS)) for (const seed of [1, 2]) for (const n of [3, 7]) {
+      const sim = new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track, n })
+      sim.course.root.updateMatrixWorld(true)
+      const meshes: any[] = []
+      sim.course.root.traverse((o: any) => o.isMesh && meshes.push(o))
+      for (const sway of [0, 4.5, 13.5]) { // (the middle of the sway and both ends)
+        const v = introView(sim.course, camera, true, sway, sim.slots, ndc(w, h, free))
+        const eye = v.target.clone().add(v.offset)
+        for (const t of [0, 3, 5, 7, 9, 10, 11, 12, 13.5]) for (let i = 0; i < n; i++) {
+          const p = elevatorPose(sim.course, sim.slots, i, t, BET), d = p.distanceTo(eye)
+          rays.set(eye, p.clone().sub(eye).normalize())
+          rays.far = d
+          const hit = rays.intersectObjects(meshes, false)[0]
+          // (to its centre: up to half a marble's radius of it may be behind a rail it lies against)
+          expect(hit ? hit.distance : d, `${w}x${h} ${track} seed ${seed} n ${n} sway ${sway}: marble ${i} at ${t} s, behind ${hit?.object.name}`).toBeGreaterThan(d - MARBLE_R / 2)
+        }
+      }
+    }
+  }
 })

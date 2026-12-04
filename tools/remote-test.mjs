@@ -3,7 +3,8 @@
 //   when the panel was out of date, and Cancel bet refunds it; a marble tapped while a sequence is on its way is ignored; entering a room in its betting window and tapping a marble places a real bet;
 //   the race plays back in step with the server's clock (checked against race_starts_at); a second
 //   browser that joins mid-race is at the same race time, even when the request for its bets never answers; after a
-//   reload mid-race the race screen shows the bets again; the results panel's balance matches the server.
+//   reload mid-race the race screen shows the bets again; the results panel's balance matches the server; in the next
+//   round's betting window a player who joins mid-ride sees the elevator where a player there from the start does.
 // Needs a betting window of about 60 s (game rules), and a Long room: a Short race can be over before the second
 // headless browser has loaded.
 // Usage: node tools/remote-test.mjs [shotsPrefix]   (`npm run dev -- --port 5199` with DATABASE_URL set, so the dev server runs the rooms)
@@ -20,10 +21,10 @@ await a.waitForSelector('.room-card', { timeout: 20000 });
 const listed = await a.evaluate(async () => (await (await fetch('/api/game/rooms')).json()).rooms.length);
 check('lobby lists the rooms', listed > 0 && (await a.$$('.room-card')).length === listed, (await a.$$('.room-card')).length);
 if (shots) await a.screenshot({ path: `${shots}_lobby.png` });
-// a room with at least 9 s of betting left
+// a room with at least 35 s of betting left (the bets below take about 30 s)
 let roomId = null;
 for (let i = 0; i < 80 && !roomId; i++) {
-  roomId = await a.evaluate(async () => { const r = await (await fetch('/api/game/rooms')).json(); const x = r.rooms.find(x => x.phase === 'betting' && x.closes_at - r.server_time > 9000); return x?.id ?? null; });
+  roomId = await a.evaluate(async () => { const r = await (await fetch('/api/game/rooms')).json(); const x = r.rooms.find(x => x.phase === 'betting' && x.closes_at - r.server_time > 35000); return x?.id ?? null; });
   if (!roomId) await a.waitForTimeout(500);
 }
 await a.click(`.room-card[data-id="${roomId}"]`);
@@ -137,7 +138,38 @@ if (shots) await a.screenshot({ path: `${shots}_res.png` });
 const shown = await a.evaluate(() => __game.player.balance);
 const server = await a.evaluate(async () => (await (await fetch('/api/game/me', { headers: { 'x-player-token': localStorage.getItem('marble-derby-player') } })).json()).player.balance);
 check('results balance matches the server', shown === server, { shown, server });
-check('no page errors', !a.errs.length && !b.errs.length, [...a.errs, ...b.errs]);
+
+// the elevator runs on the server's clock: a player who joins in the middle of the next round's betting window sees
+// the ride where one who was there from the start sees it. Each page works out where its marbles are at the same
+// server time T (on its own clock, from its own reading of the server's) and shows them where its clock puts them.
+const first = await a.evaluate(() => __game.round.id);
+await a.waitForFunction(id => __game.round?.id !== id && __game.view.round.phase === 'betting' && __game.race.ride, first, { timeout: 60000, polling: 250 });
+const win = await a.evaluate(() => ({ bet: __game.view.round.rules.bet_seconds, n: __game.race.lineup.length }));
+const liftStart = Math.max(0, win.bet - 1.5 - Math.min(12, 1.6 * win.n + 4));   // (src/scenes/elevator.js liftTimes)
+const c = await open();   // (in the lobby: software rendering takes a while to load the page)
+await c.waitForSelector(`.room-card[data-id="${roomId}"]`, { timeout: 20000 });
+await a.waitForFunction(s => __game.race.rideClock() >= s, liftStart - 4, { timeout: 90000, polling: 100 });
+await c.click(`.room-card[data-id="${roomId}"]`);
+await c.waitForFunction(id => window.__game?.round?.id === id && __game.race.preview?.length, await a.evaluate(() => __game.round.id), { timeout: 30000, polling: 100 });
+// (at least 3 s into the ride, so some marbles are riding and some may be in the pile)
+const T = await a.evaluate(s => { const r = __game.view.round; return Math.max(Date.now() + __game.offset + 300, r.closes_at - r.rules.bet_seconds * 1000 + s * 1000); }, liftStart + 3);
+const at = (p, T) => p.evaluate(async T => {
+  const { elevatorPose } = await import('/src/scenes/elevator.js');
+  const r = __game.race, t = (performance.now() + (T - (Date.now() + __game.offset)) - r.ride.openedAt) / 1000;
+  const shown = r.preview.every(m => m.mesh.position.distanceTo(r.ridePose(r.preview.indexOf(m))) < 1e-6);
+  return { t, shown, pos: r.preview.map((_, i) => elevatorPose(r.course, r.raceSim.slots, i, t, r.ride.betSeconds).toArray()),
+    tray: r.preview.map((_, i) => elevatorPose(r.course, r.raceSim.slots, i, 0, r.ride.betSeconds).toArray()), slots: r.raceSim.slots.map(p => p.toArray()) };
+}, T);
+const [pa2, pc2] = await Promise.all([at(a, T), at(c, T)]);
+const gap = Math.max(...pa2.pos.map((p, i) => Math.hypot(...p.map((v, k) => v - pc2.pos[i][k]))));
+const moved = pa2.pos.filter((p, i) => Math.hypot(...p.map((v, k) => v - pa2.tray[i][k])) > 0.01).length;
+const home = pa2.pos.filter((p, i) => Math.hypot(...p.map((v, k) => v - pa2.slots[i][k])) < 1e-6).length;
+check(`a player joining mid-window sees the ride where one there from the start does (${pa2.t.toFixed(2)} s in: ${moved} of ${win.n} off the tray, ${home} in the pile; ${gap.toFixed(3)} apart)`,
+  gap < 0.3 && moved > 0 && home < win.n && Math.abs(pa2.t - pc2.t) < 0.3, { gap, moved, home, ta: pa2.t, tc: pc2.t });
+check('and both show their marbles where their clock puts them', pa2.shown && pc2.shown, { a: pa2.shown, c: pc2.shown });
+if (shots) await c.screenshot({ path: `${shots}_join.png` });
+await c.close();
+check('no page errors', !a.errs.length && !b.errs.length && !c.errs.length, [...a.errs, ...b.errs, ...c.errs]);
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');
 await browser.close();
 process.exit(fails ? 1 : 0);

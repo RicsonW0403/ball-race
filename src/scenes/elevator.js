@@ -30,6 +30,13 @@ function beat(betSeconds, n, steps) {
   return { start, beat: run / (n - 1 + steps - 1 + ROUTE + LEG) };
 }
 
+// When marble i of n drops into the pen at the mouth (it has come down the chute and along the back rail) and when
+// it reaches its slot, in seconds from the window opening.
+export function rideTimes(course, n, i, betSeconds) {
+  const steps = course.elevator.steps, { start, beat: b } = beat(betSeconds, n, steps), top = start + (i + steps - 1) * b;
+  return { mouth: top + ROUTE * b, slot: top + (ROUTE + LEG) * b };
+}
+
 export const HOP = 0.24;      // how far a marble is lifted off the line of the steps mid-lift, to clear the step above
 
 // How many steps the lift has gone up x beats in (a smooth lift, then a rest, every beat), and how far through the

@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import { DRIFT_IN } from '../sim/core.js';
 import { MARBLE_R } from '../track.js';
+import { HOP } from './elevator.js';
 
 // No lead-change calls before every marble's pace has its full drift.
 export const LEAD_CALLS_FROM = DRIFT_IN[1];
@@ -50,20 +51,100 @@ export class LeadCalls {
   }
 }
 
-// How far the betting view and the countdown stand back from the start, [portrait, 16:9 landscape]: far enough
-// that the clump (it can sit against either rail) fits the screen (and, betting, the room beside the panel).
+// How far the countdown stands back from the start, [portrait, 16:9 landscape]: far enough that the clump (it can sit
+// against either rail) fits the screen.
 const INTRO_ZOOM = [2.3, 1.75];
 
-// The betting view (betting = true) and the countdown: look back up at the clump from downhill, swaying
-// slowly from side to side (t: seconds of sway). High enough to see over the first obstacles; in portrait the aim
-// drops so the clump sits above the betting sheet, in landscape it shifts right so the clump sits left of the panel.
-// zoom: the whole view pulled back from the clump.
-export function introView(course, aspect, betting, t) {
-  const seg = course.startSeg, s = seg.origin, zoom = aspect < 1 ? INTRO_ZOOM[0] : INTRO_ZOOM[1] * Math.max(1, 16 / 9 / aspect);
-  const drop = (betting && aspect < 1 ? 1.75 : 0.2) * zoom, side = betting && aspect >= 1 ? -1.1 * INTRO_ZOOM[1] : 0, dist = (aspect < 1 ? 3.3 : 2.6) * zoom;
-  const target = new THREE.Vector3(s.x, s.y + 0.1 - drop, s.z - 0.7).addScaledVector(seg.right, side);
+// The betting view (betting = true; see rideView) and the countdown: the countdown looks back up at the clump from
+// downhill, swaying slowly from side to side (t: seconds of sway), high enough to see over the first obstacles.
+// zoom: the whole view pulled back from the clump. camera: the scene's camera (its fov and aspect are used).
+// slots: where the field waits behind the gate (RaceSim.slots); free: the part of the screen the betting panel leaves
+// free (NDC: { left, right, bottom, top }).
+export function introView(course, camera, betting, t, slots = null, free = FULL) {
+  if (betting && slots) return rideView(course, camera, t, slots, free);
+  const aspect = camera.aspect, seg = course.startSeg, s = seg.origin, zoom = aspect < 1 ? INTRO_ZOOM[0] : INTRO_ZOOM[1] * Math.max(1, 16 / 9 / aspect);
+  const drop = 0.2 * zoom, dist = (aspect < 1 ? 3.3 : 2.6) * zoom;
+  const target = new THREE.Vector3(s.x, s.y + 0.1 - drop, s.z - 0.7);
   const a = Math.sin(t * 0.35) * 0.5;
   return { target, offset: new THREE.Vector3(Math.sin(a) * dist, 2.3 * zoom + drop, -Math.cos(a) * dist) };
+}
+
+export const FULL = { left: -1, right: 1, bottom: -1, top: 1 };
+// The betting view's line of sight: from downhill, turned toward the lift's side of the board (turn, radians about
+// the vertical; the steps face downhill) and rise up from level, swaying by up to sway; what it shows fills fill of
+// the free part of the screen. (Turned further either way, or lower, the board's left rail hides the tray at the
+// lift's foot or the marbles in the pile against it: tests/start.test.ts checks every marble's ride is in plain view.)
+const RIDE = { turn: 0.15, rise: 0.9, sway: 0.12, fill: 0.9 };
+const ridePoints = new WeakMap();   // slots -> the points the betting view keeps in frame
+
+// The betting view: the whole ride the marbles take while bets are placed (src/scenes/elevator.js) and the clump they
+// make, in the free part of the screen: above the betting sheet on a phone, beside the panel in landscape. It is
+// aimed and pulled back so that, a marble's radius round each, the tray (a place for each marble), the lift (with
+// the marbles lifted off its steps), the chute, the mouth of the pen and every slot are inside it.
+function rideView(course, camera, t, slots, free) {
+  let pts = ridePoints.get(slots);
+  if (!pts) {
+    const E = course.elevator, n = slots.length, line = E.top.clone().sub(E.bottom).normalize();
+    const lifted = new THREE.Vector3(0, 1, 0).addScaledVector(line, -line.y).normalize().multiplyScalar(HOP);
+    pts = [...slots.map((_, k) => E.bottom.clone().addScaledVector(E.trayStep, k)), E.bottom.clone().add(lifted), E.top.clone().add(lifted), E.top,
+      ...E.chute, course.startPen(n).mouth, ...slots];
+    ridePoints.set(slots, pts);
+  }
+  const a = RIDE.turn + Math.sin(t * 0.35) * RIDE.sway, back = course.startSeg.fwd.clone().setY(0).normalize();
+  const dir = back.applyAxisAngle(UP, a).multiplyScalar(Math.cos(RIDE.rise)).setY(Math.sin(RIDE.rise));
+  probe.fov = camera.fov; probe.aspect = camera.aspect; probe.near = camera.near; probe.far = camera.far;
+  probe.updateProjectionMatrix();
+  const cx = (free.left + free.right) / 2, cy = (free.bottom + free.top) / 2;
+  const hw = (free.right - free.left) / 2 * RIDE.fill, hh = (free.top - free.bottom) / 2 * RIDE.fill;
+  const target = new THREE.Vector3();
+  for (const p of pts) target.add(p);
+  target.divideScalar(pts.length);
+  let dist = 10;
+  // aim and pull back until the points' extent on screen is centred in the free part and fills it (a few rounds:
+  // the extent depends on the distance)
+  for (let round = 0; round < 12; round++) {
+    const box = extent(pts, target, dir, dist);
+    const tan = Math.tan(THREE.MathUtils.degToRad(probe.fov / 2)) * dist;
+    target.addScaledVector(_right, ((box.left + box.right) / 2 - cx) * tan * probe.aspect).addScaledVector(_up, ((box.bottom + box.top) / 2 - cy) * tan);
+    dist *= Math.max((box.right - box.left) / 2 / hw, (box.top - box.bottom) / 2 / hh);
+  }
+  return { target, offset: dir.multiplyScalar(dist) };
+}
+
+// The extent on screen (NDC) of the points, a marble's radius round each, seen from target + dir * dist; leaves the
+// probe there and its right and up in _right and _up.
+const UP = new THREE.Vector3(0, 1, 0), _right = new THREE.Vector3(), _up = new THREE.Vector3(), _q = new THREE.Vector3();
+function extent(pts, target, dir, dist) {
+  probe.position.copy(target).addScaledVector(dir, dist);
+  probe.lookAt(target);
+  probe.updateMatrixWorld();
+  _right.setFromMatrixColumn(probe.matrixWorld, 0); _up.setFromMatrixColumn(probe.matrixWorld, 1);
+  const box = { left: Infinity, right: -Infinity, bottom: Infinity, top: -Infinity };
+  for (const p of pts) for (const [x, y] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    _q.copy(p).addScaledVector(_right, x * MARBLE_R).addScaledVector(_up, y * MARBLE_R).project(probe);
+    box.left = Math.min(box.left, _q.x); box.right = Math.max(box.right, _q.x);
+    box.bottom = Math.min(box.bottom, _q.y); box.top = Math.max(box.top, _q.y);
+  }
+  return box;
+}
+
+// Move the camera (cam: { target, pos }, where it looks and where it is) a share k of the way toward looking at
+// target from target + offset. orbit: swing round what it looks at (the heading the shorter way round, the height
+// and the distance eased) rather than straight across: off the gate the countdown view (downhill, looking back up at
+// the clump) hands over to the chase (uphill, behind the pack), and a straight line between them passes so close
+// over the pack that the marbles fanning out leave the screen.
+const _a = new THREE.Spherical(), _b = new THREE.Spherical();
+export function followCamera(cam, target, offset, k, orbit = false) {
+  if (!orbit) {
+    cam.target.lerp(target, k);
+    cam.pos.lerp(target.clone().add(offset), k);
+    return;
+  }
+  _a.setFromVector3(cam.pos.clone().sub(cam.target));
+  _b.setFromVector3(offset);
+  const turn = Math.atan2(Math.sin(_b.theta - _a.theta), Math.cos(_b.theta - _a.theta));
+  cam.target.lerp(target, k);
+  cam.pos.setFromSphericalCoords(_a.radius + (_b.radius - _a.radius) * k, _a.phi + (_b.phi - _a.phi) * k, _a.theta + turn * k).add(cam.target);
 }
 
 // The chase camera's offset from what it looks at: behind (along -fwd) and above.

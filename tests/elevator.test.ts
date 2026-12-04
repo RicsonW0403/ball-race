@@ -13,7 +13,7 @@ import { Course, MARBLE_R } from '../src/track.js'
 // @ts-expect-error plain JS module
 import { rng } from '../src/rng.js'
 // @ts-expect-error plain JS module
-import { elevatorPose, HOP, liftTimes } from '../src/scenes/elevator.js'
+import { elevatorPose, HOP, liftTimes, rideTimes } from '../src/scenes/elevator.js'
 
 const WINDOWS = [5, 15, 60]
 const sim = (track: string, seed: number, n = 7) => new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track, n })
@@ -281,3 +281,20 @@ it('the lift is only a picture: no physics, no draws from the course stream, the
     clearInterval(keep)
   }
 }, 120_000)
+
+it('rideTimes says when each marble drops in at the mouth and when it is in its slot', () => {
+  for (const n of [2, 3, 7]) for (const bet of [5, 15, 60]) {
+    const sim = new RaceSim({ seed: 1, order: drawCourse(rng(1), { track: 'medium' }), track: 'medium', n })
+    const c = sim.course, mouth = c.startPen(n).mouth
+    for (let i = 0; i < n; i++) {
+      const { mouth: tm, slot: ts } = rideTimes(c, n, i, bet)
+      expect(ts).toBeGreaterThan(tm)
+      expect(elevatorPose(c, sim.slots, i, ts, bet).distanceTo(sim.slots[i])).toBeLessThan(1e-9)
+      expect(elevatorPose(c, sim.slots, i, ts - 0.02, bet).distanceTo(sim.slots[i])).toBeGreaterThan(1e-4)
+      // at the mouth: above it (square to the board), off the back rail's edge
+      const local = (v: any) => v.clone().sub(c.startSeg.origin).applyQuaternion(c.startSeg.inv)
+      const p = local(elevatorPose(c, sim.slots, i, tm, bet)), m = local(mouth)
+      expect(Math.hypot(p.x - m.x, p.z - m.z), `n ${n} bet ${bet} marble ${i}`).toBeLessThan(1e-9)
+    }
+  }
+})

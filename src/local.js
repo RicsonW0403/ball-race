@@ -23,7 +23,7 @@ const ROOM = 'Room 1';
 const shuffle = a => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
 // phase: 'betting' (window open) -> 'starting' (bets locked, waiting for the race to be ready) -> 'racing' -> 'results'
-const round = { n: 0, phase: null, result: null, bets: {}, endsAt: 0, prepared: null, ready: false, settlement: null };
+const round = { n: 0, phase: null, result: null, bets: {}, openedAt: 0, endsAt: 0, prepared: null, ready: false, settlement: null };
 let chip = CHIPS[0];
 const urlResult = params.get('result')?.split(',').map(s => s.trim()).filter(id => fieldById[id]);
 
@@ -43,17 +43,18 @@ function newRound() {
   const forced = (params.get('course') || '').split(',');
   const track = params.get('modules') ? null : (TRACKS[params.get('track')] ? params.get('track') : 'long');
   const mine = round.n;
+  round.openedAt = performance.now();   // the betting window opens now: the marbles ride the elevator on its clock
   round.prepared = (async () => {
     for (let i = 0; ; i++) {
       const order = drawCourse(Math.random, { modules: +(params.get('modules') || RACE.modules), track }).map((k, j) => SHUFFLE_MODULES.includes(forced[j]) ? forced[j] : k);
-      const ok = await race.prepare({ lineup: FIELD, seed: (Math.random() * 2 ** 32) >>> 0, order, track });
+      const ok = await race.prepare({ lineup: FIELD, seed: (Math.random() * 2 ** 32) >>> 0, order, track, betSeconds: BET_SECONDS, openedAt: round.openedAt });
       if (!ok || round.n !== mine) return false;
       if (forced.some(k => SHUFFLE_MODULES.includes(k)) || i >= 7 || raceFits(race.sim.st.map(s => s.time), track)) return true;
     }
   })();
   round.prepared.then(ok => { if (ok) round.ready = true; });
   round.phase = 'betting';
-  round.endsAt = performance.now() + BET_SECONDS * 1000;
+  round.endsAt = round.openedAt + BET_SECONDS * 1000;
   race.hud.hidden = true; race.hud.innerHTML = '';
   hideResults();
   showBetPanel(true);

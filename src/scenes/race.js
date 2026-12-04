@@ -5,8 +5,9 @@
 //      k-th is given the look of the marble the result says finishes k-th. The result can arrive after the
 //      simulation is done (the game server only reveals it when bets close).
 //   3. play(): the recording is played back as the race, with camera, commentary and HUD.
-// Between prepare() and play() the scene previews the start (the betting window): the marbles wait in the clump
-// behind the gate in number order straight away; once the race is cast they hop to their real slots.
+// Between prepare() and play() the scene previews the start (the betting window): the marbles ride the elevator up
+// to the start (src/scenes/elevator.js, on the window's clock) and wait in the clump behind the gate in number order;
+// once the race is cast they hop to their real slots (a marble still riding rides on and takes its slot on arrival).
 // Physics is real, so the race looks natural, but the finishing order is always the given result.
 import * as THREE from 'three';
 import { MARBLE_R, MODULE_INFO } from '../track.js';
@@ -16,7 +17,8 @@ import { RARITY } from '../data.js';
 import { sfx } from '../sfx.js';
 import { wait } from '../anim.js';
 import { dotTexture } from '../textures.js';
-import { chaseOffset, introView, LeadCalls, StartPhase, standings, startView } from './start.js';
+import { chaseOffset, followCamera, FULL, introView, LeadCalls, StartPhase, standings, startView } from './start.js';
+import { elevatorPose, rideTimes } from './elevator.js';
 
 const params = new URLSearchParams(location.search);
 const TIME_SCALE = +(params.get('ts') || 1);   // debug: play the recording back faster
@@ -46,8 +48,7 @@ export class RaceScene {
     this.sun = sun;
 
     this.hud = document.getElementById('race-hud');
-    this.camTarget = new THREE.Vector3();
-    this.camPos = new THREE.Vector3();
+    this.cam = { target: new THREE.Vector3(), pos: new THREE.Vector3() };   // where the camera looks, where it is (eased)
     this.camFwd = new THREE.Vector3(0, 0, -1);
   }
 
@@ -56,7 +57,10 @@ export class RaceScene {
   // The recording then comes either from simulating here (prepare, local mode) or from the game server
   // (setRecording). `ready` resolves true once there is a recording.
   // track: the TRACKS key the course was drawn for (null for rounds from before there were tracks).
-  stage({ lineup, seed, order, track = null }) {
+  // betSeconds, openedAt: the betting window's length and when it opened (performance.now() time): the marbles ride
+  // the elevator to the clump on its clock, so a player joining or reloading mid-window sees what everyone else sees.
+  // Without them the marbles wait in the clump.
+  stage({ lineup, seed, order, track = null, betSeconds = null, openedAt = null }) {
     this.cleanup();
     const token = (this.token = {});
     this.lineup = lineup;
@@ -67,10 +71,13 @@ export class RaceScene {
     this.world = this.raceSim.world;
     this.state = 'intro';   // preview the clump while the race is simulated and bets are placed
     this.introT = 0;
-    // stand-ins in the clump in number order until the race is cast
+    this.ride = betSeconds && openedAt !== null ? { betSeconds, openedAt } : null;
+    this.rideT = this.rideClock();
+    this.castSlots = null;
+    // stand-ins, riding the elevator to the clump in number order until the race is cast
     this.preview = lineup.map((def, i) => {
       const mesh = makeMarble(def, MARBLE_R);
-      mesh.position.copy(this.raceSim.slots[i]);
+      mesh.position.copy(this.ridePose(i));
       this.scene.add(mesh);
       return { def, mesh };
     });
@@ -78,9 +85,18 @@ export class RaceScene {
     return token;
   }
 
+  // Seconds into the betting window (Infinity without one: the ride is over).
+  rideClock() { return this.ride ? (performance.now() - this.ride.openedAt) / 1000 : Infinity; }
+
+  // Where the marble that boards i-th is on the elevator rideT seconds into the window; slots: where it is bound
+  // (the clump in number order until the race is cast: RaceSim.slots).
+  ridePose(i, slots = this.raceSim.slots) {
+    return this.ride ? elevatorPose(this.course, slots, i, this.rideT, this.ride.betSeconds) : slots[i].clone();
+  }
+
   // Local mode: stage, then simulate the race here.
-  prepare({ lineup, seed, order, track = null }) {
-    const token = this.stage({ lineup, seed, order, track });
+  prepare({ lineup, seed, order, track = null, betSeconds = null, openedAt = null }) {
+    const token = this.stage({ lineup, seed, order, track, betSeconds, openedAt });
     this.raceSim.run({ shouldStop: () => token !== this.token }).then(sim => {
       if (sim && token === this.token) this.setRecording(sim);
       else if (token === this.token) this.resolveReady(false);
@@ -115,12 +131,17 @@ export class RaceScene {
     this.byBody = [];
     for (const m of this.marbles) this.byBody[m.bi] = m;
     this.pose(0);
-    // each marble hops from its stand-in's spot to the slot the simulation used for it
+    for (const m of this.marbles) m.home = m.mesh.position.clone();
+    // the clump the ride now leads to: each stand-in's marble's own slot (the one the simulation used for it)
+    this.castSlots = this.lineup.map(def => this.marbles.find(m => m.def.id === def.id).home);
+    // each marble in the clump (or rolling to it) hops from its stand-in's spot to its own slot; one not yet in the
+    // pen rides on, the same way, and rolls to its own slot instead (over the marbles in theirs)
+    const n = this.lineup.length, t = this.rideClock();
     for (const m of this.marbles) {
-      const pv = this.preview.find(p => p.def.id === m.def.id);
-      m.home = m.mesh.position.clone();
+      const i = this.preview.findIndex(p => p.def.id === m.def.id), pv = this.preview[i];
+      m.ride = this.ride && pv && t < rideTimes(this.course, n, i, this.ride.betSeconds).mouth ? i : null;
       m.hopFrom = pv ? pv.mesh.position.clone() : m.home.clone();
-      m.hopT = pv && pv.mesh.position.distanceTo(m.home) > 0.05 ? 0 : 1;
+      m.hopT = m.ride === null && pv && pv.mesh.position.distanceTo(m.home) > 0.05 ? 0 : 1;
       m.hopDelay = Math.random() * 0.3;   // cosmetic only
       if (pv) { this.scene.remove(pv.mesh); m.mesh.position.copy(m.hopFrom); }
     }
@@ -150,6 +171,9 @@ export class RaceScene {
   // end then. If it's already past, the countdown is skipped and playback jumps to the right moment.
   play({ picks = [], follow = null, sequences = [], onDone, goAt = null }) {
     this.onDone = onDone;
+    // bets are closed: the ride is over (it ends 1.5 s before they close; only bets closed early, by the test tools,
+    // find a marble still riding, and it is put in its slot)
+    for (const m of this.marbles) if (m.ride !== null) { m.ride = null; m.hopT = 1; m.mesh.position.copy(m.home); }
     // the chase camera takes the direction of travel at once: someone joining mid-race may land on a level
     // that runs the other way from the start
     this.camSnap = true;
@@ -313,7 +337,16 @@ export class RaceScene {
     if (!this.course) return;
     dt = Math.min(dt, 0.05);
     this.course.update(dt * TIME_SCALE);
+    if (this.state === 'intro' && this.ride) {
+      this.rideT = this.rideClock();
+      this.preview.forEach((p, i) => p.mesh.position.copy(this.ridePose(i)));
+    }
     if (this.marbles && (this.state === 'intro' || this.state === 'countdown')) for (const m of this.marbles) {
+      if (m.ride !== null) {   // riding on to its own slot
+        if (this.rideT >= rideTimes(this.course, this.lineup.length, m.ride, this.ride.betSeconds).slot) m.ride = null;
+        m.mesh.position.copy(m.ride === null ? m.home : this.ridePose(m.ride, this.castSlots));
+        continue;
+      }
       if (m.hopT >= 1) continue;
       if ((m.hopDelay -= dt) > 0) continue;
       m.hopT = Math.min(1, m.hopT + dt * 1.8);
@@ -438,12 +471,13 @@ export class RaceScene {
 
   updateCamera(dt) {
     const C = this.course.funnel.center;
-    let target = new THREE.Vector3(), offset;
+    let target = new THREE.Vector3(), offset, orbit = false;
     const aspect = this.camera.aspect;
     const back = aspect < 1 ? 1 : 0.8;
     if (this.state === 'intro' || this.state === 'countdown') {
       this.introT += dt;
-      ({ target, offset } = introView(this.course, aspect, this.state === 'intro', this.introT));
+      const betting = this.state === 'intro';
+      ({ target, offset } = introView(this.course, this.camera, betting, this.introT, this.raceSim.slots, betting ? this.freeView() : FULL));
     } else {
       const ranked = this.ranking();
       const active = ranked.filter(m => !m.finished);
@@ -479,6 +513,7 @@ export class RaceScene {
         const hold = this.start.hold;
         this.startW = hold ? 1 : Math.max(0, this.startW - dt / START_EASE);
         if (this.startW > 0 && active.length) {
+          orbit = true;   // swing round the pack from the countdown view, not across it
           const w = this.startW * this.startW * (3 - 2 * this.startW);
           const v = startView(this.course, active.map(m => m.mesh.position), this.camFwd, this.camera, hold ? null : this.startZoom ?? null);
           if (hold) this.startZoom = v.zoom;
@@ -488,13 +523,26 @@ export class RaceScene {
       }
     }
     const k = 1 - Math.exp(-dt * (this.state === 'intro' || this.state === 'countdown' ? 8 : 3.2));
-    if (!this.camInit) { this.camTarget.copy(target); this.camPos.copy(target).add(offset); this.camInit = true; }
-    this.camTarget.lerp(target, k);
-    this.camPos.lerp(target.clone().add(offset), k);
-    this.camera.position.copy(this.camPos);
-    this.camera.lookAt(this.camTarget);
-    this.sun.position.copy(this.camTarget).add(new THREE.Vector3(4, 10, 3));
-    this.sun.target.position.copy(this.camTarget);
+    if (!this.camInit) { this.cam.target.copy(target); this.cam.pos.copy(target).add(offset); this.camInit = true; }
+    followCamera(this.cam, target, offset, k, orbit);
+    this.camera.position.copy(this.cam.pos);
+    this.camera.lookAt(this.cam.target);
+    this.sun.position.copy(this.cam.target).add(new THREE.Vector3(4, 10, 3));
+    this.sun.target.position.copy(this.cam.target);
+  }
+
+  // The part of the screen the betting panel and the top bar leave free, in NDC (the betting view frames the ride in
+  // it): above the sheet on a phone, beside it in landscape (whichever leaves more room); all of it below the top bar
+  // while the panel is away.
+  freeView() {
+    const W = innerWidth, H = innerHeight, panel = document.getElementById('bet-panel');
+    const top = document.getElementById('topbar')?.getBoundingClientRect().bottom ?? 0, r = { left: 0, right: W, top, bottom: H };
+    if (panel?.classList.contains('on')) {
+      const p = panel.getBoundingClientRect();
+      if (W * (p.top - top) >= p.left * (H - top)) r.bottom = p.top; else r.right = p.left;
+    }
+    if (r.right - r.left < 40 || r.bottom - r.top < 40) return FULL;   // (no room left: the whole screen)
+    return { left: r.left / W * 2 - 1, right: r.right / W * 2 - 1, top: 1 - r.top / H * 2, bottom: 1 - r.bottom / H * 2 };
   }
 
   resize(w, h) {

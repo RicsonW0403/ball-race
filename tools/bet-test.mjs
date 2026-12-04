@@ -255,6 +255,78 @@ same('a sequence alone: no red row, and the camera button follows its first marb
 const med = await page.evaluate(async () => { const m = await import('/src/save.js'); return [m.medianPlace([1, 0, 1]), m.medianPlace([0, 2, 1]), m.medianPlace([3, 0, 0, 0, 0, 0, 2])]; });
 check('median place', JSON.stringify(med) === JSON.stringify([2, 2, 1]), med);
 
+// the elevator: while bets are open the marbles ride up to the start, on the window's clock (bettime=15). The scene
+// keeps the window time of the last pose (race.rideT), so each check compares the marbles with where the clock puts them.
+await page.setViewportSize({ width: 390, height: 844 });
+await page.goto('http://localhost:5199/ball-race?mode=local&bettime=15');
+await page.waitForFunction(() => window.__game?.race?.preview?.length);
+// where the marbles are: each one's distance from its slot (race.raceSim.slots), whether it has set off up the lift
+// (on the line of its steps, off the bottom one), how far it is from where the clock puts it and from where it
+// started (its place in the tray)
+const ride = () => page.evaluate(async () => {
+  const { elevatorPose, HOP } = await import('/src/scenes/elevator.js');
+  const r = __game.race, E = r.course.elevator, slots = r.raceSim.slots, t = r.rideT, up = E.top.clone().sub(E.bottom);
+  return { t, marbles: r.preview.map((m, i) => {
+    const p = m.mesh.position, s = p.clone().sub(E.bottom).dot(up) / up.lengthSq();
+    const off = p.clone().sub(E.bottom).addScaledVector(up, -s).length();
+    return { pile: p.distanceTo(slots[i]), lift: s > 0.05 && s <= 1 && off < HOP + 0.01, clock: p.distanceTo(elevatorPose(r.course, slots, i, t, 15)),
+      start: p.distanceTo(elevatorPose(r.course, slots, i, 0, 15)) };
+  }) };
+});
+const frames2 = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+const rideAt = t => page.waitForFunction(t => __game.race.rideT >= t, t, { timeout: 30000, polling: 'raf' }).then(ride);
+const at2 = await rideAt(2);
+check('2 s into the window: no marble is in the pile yet', at2.marbles.every(m => m.pile > 0.01), at2);
+check('and one is on its way up the lift', at2.marbles.some(m => m.lift), at2);
+check('where the clock puts them', at2.marbles.every(m => m.clock < 1e-6), at2);
+const at14 = await rideAt(14);
+check('1 s before bets close every marble is in the pile, in its slot', at14.t < 15 && at14.marbles.every(m => m.pile < 1e-6), at14);
+// a reload mid-window: local mode starts a new round on a reload, so the clock is set back to 8 s and then 12 s in
+// as soon as the page is up; on the next frame the ride is where the clock puts it, not restarted from the tray
+await page.reload();
+await page.waitForFunction(() => window.__game?.race?.preview?.length);
+for (const back of [8, 12]) {
+  await page.evaluate(back => { __game.race.ride.openedAt = performance.now() - back * 1000; }, back);
+  await frames2();
+  const r = await ride();
+  const done = await page.evaluate(async () => { const { rideTimes } = await import('/src/scenes/elevator.js'); const r = __game.race; return r.preview.map((_, i) => rideTimes(r.course, r.preview.length, i, 15).slot <= r.rideT); });
+  check(`a reload ${back} s into the window: the marbles are where the clock puts them at once`, r.t >= back && r.marbles.every(m => m.clock < 1e-6), r);
+  check(`${back} s in: the ones already delivered are in the pile (${done.filter(Boolean).length} of them), the rest are not`, r.marbles.every((m, i) => (m.pile < 1e-6) === done[i]) && (back < 12 || done.some(Boolean)), { r, done });
+  check(`${back} s in: the first marble is over the top of the lift, not back in the tray`, r.marbles[0].start > 3, r);
+}
+
+// the result arrives while marbles are still riding (Review Focus 3): those in the pile, or rolling to it, hop to
+// their places; the others ride on and take theirs on arrival. Every frame: no jumps, and no marble riding into
+// one at rest; at the end each is in its place. (A 60 s window, set 55.5 s in, with the result cast at once: the lift
+// runs its last 12 s as in a 15 s window, and the page's own window is far from closing.)
+await page.goto('http://localhost:5199/ball-race?mode=local&bettime=60');
+await page.waitForFunction(() => window.__game?.race?.preview?.length);
+await page.evaluate(() => __game.prepared);
+await page.evaluate(() => { __game.race.ride.openedAt = performance.now() - 55.5 * 1000; });
+await frames2();
+const log = await page.evaluate(() => new Promise(done => {
+  const r = __game.race, out = [];
+  r.cast(__game.result);
+  const f = () => {
+    out.push({ t: r.rideT, now: performance.now(), state: r.state, m: r.marbles.map(m => ({ p: m.mesh.position.toArray(), home: m.home.toArray(), riding: m.ride !== null && m.ride !== undefined, rest: m.hopT >= 1 && (m.ride === null || m.ride === undefined) })) });
+    if (out.length > 2 && r.rideT > 58.6 && r.marbles.every(m => m.hopT >= 1 && (m.ride === null || m.ride === undefined))) done(out);
+    else if (r.state === 'intro') requestAnimationFrame(f); else done(out);
+  };
+  f();
+}));
+const D = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+let jump = 0, clash = Infinity, riders = 0;
+for (let k = 1; k < log.length; k++) {
+  const dt = Math.max((log[k].now - log[k - 1].now) / 1000, 0.05);
+  log[k].m.forEach((m, i) => { jump = Math.max(jump, D(m.p, log[k - 1].m[i].p) * 0.05 / dt); });
+  for (const a of log[k].m) if (a.riding) { riders++; for (const b of log[k].m) if (b !== a && b.rest) clash = Math.min(clash, D(a.p, b.p)); }
+}
+const last = log.at(-1);
+check('cast mid-ride: some marbles were still riding', log[0].m.some(m => m.riding) && riders > 0, log[0]);
+check('nothing jumps (under 0.6 in 0.05 s)', jump < 0.6, jump);
+check('a riding marble never runs into one at rest', clash >= 2 * 0.2 - 0.01, clash);
+check('and at the end each is in its place, bets still open', last.state === 'intro' && last.m.every(m => D(m.p, m.home) < 1e-6), last);
+
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed', errs.length ? errs : '');
 await browser.close();
 process.exit(fails ? 1 : 0);
