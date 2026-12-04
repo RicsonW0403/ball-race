@@ -49,7 +49,7 @@ const TURN_DROP = 2.0 * TURN_R / 2.4,   // same descent rate as the original 2.4
 const PLAIN_SLOPE = 14;
 export const GATE_Z = -1.2;              // the starting gate's position on the start board (the clump waits just behind it)
 // The start board runs on past the gate as a plain run-up (DIMS.start), so the pack is under way before the
-// first piece: about 2.5 s from the gate, and the pace drift (src/sim/core.js) only starts to fade in after that.
+// first piece: about 1.5-1.7 s from the gate with the launch, and the pace drift (src/sim/core.js) only starts to fade in after that (at 3.5 s).
 export const START_RUN_UP = DIMS.start[0] + GATE_Z;
 const GATE_T = 0.06;                     // half the gate collider's depth: its uphill face is at GATE_Z + GATE_T
 const PEN_BACK = 0.025;                  // the back rail's downhill face, the far end of the pen behind the gate
