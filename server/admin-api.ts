@@ -82,7 +82,7 @@ export function createAdminApi(opts: AdminApiOptions) {
       const live = engine?.rooms.get(r.id)
       return {
         id: String(r.id), name: r.name, position: r.position, enabled: r.enabled, overrides: r.overrides, track: r.track,
-        course: r.course, estimate: courseEstimate(r.course, r.track),
+        course: r.course, saved_course: r.saved_course, saved_course_error: r.saved_course_error, estimate: courseEstimate(r.course, r.track),
         jackpot: r.jackpot, best_time_ms: r.best_time_ms, best_ball: r.best_ball, rounds_played: r.rounds_played,
         phase: live?.round?.phase ?? null, round: live?.round?.number ?? null, online: live?.online ?? 0,
         closes_at: live?.round?.closesAt ?? null, ends_at: live?.round?.endsAt ?? null,

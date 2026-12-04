@@ -283,6 +283,19 @@ describe('room courses', () => {
     expect((await owner.post(`/api/admin/rooms/${room.id}`, { course: zoneFirst })).json.error).toBe('A course starts with an obstacle')
   })
 
+  it('the admin rooms say when a saved course is refused, and show the default as the course', async () => {
+    const room = await recordRoom('short')
+    const view = async () => (await owner.get('/api/admin/overview')).json.rooms.find((x: { id: string }) => x.id === String(room.id))
+    expect(await view()).toMatchObject({ saved_course: null, saved_course_error: null })
+    const old = ['boost', 'pegs', 'slow']
+    const reason = courseError(old, 'short')
+    expect(reason).not.toBeNull()
+    await sql`update race_rooms set course = ${sql.json(old)} where id = ${room.id}`
+    expect(await view()).toMatchObject({ course: defaultCourse('short', room.position), saved_course: old, saved_course_error: reason })
+    await sql`update race_rooms set course = ${sql.json(room.course)} where id = ${room.id}`
+    expect(await view()).toMatchObject({ course: room.course, saved_course: null, saved_course_error: null })
+  })
+
   it('an admin sets a course', async () => {
     const room = await recordRoom('short')
     const course = other('short', room.course)

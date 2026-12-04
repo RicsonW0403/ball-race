@@ -31,6 +31,9 @@ export interface Room {
   track: Track
   /** The pieces every round runs, in order (courses.ts). */
   course: string[]
+  /** The stored course when it can't be raced on the track (so `course` is the default instead), and why; else null. */
+  saved_course: string[] | null
+  saved_course_error: string | null
   jackpot: number
   best_time_ms: number | null
   best_ball: string | null
@@ -115,8 +118,10 @@ export const sameCourse = (a: string[], b: string[]) => a.length === b.length &&
 function roomOf(r: Record<string, unknown>): Room {
   const position = Number(r.position)
   const track = isTrack(r.track) ? r.track : trackForPosition(position)
-  const course = isPieceList(r.course) && courseError(r.course, track) === null ? r.course : defaultCourse(track, position)
-  return { ...(r as unknown as Room), overrides: storedOverrides(r.overrides), track, course }
+  const stored = isPieceList(r.course) ? r.course : null
+  const error = stored ? courseError(stored, track) : null
+  const course = stored && error === null ? stored : defaultCourse(track, position)
+  return { ...(r as unknown as Room), overrides: storedOverrides(r.overrides), track, course, saved_course: error === null ? null : stored, saved_course_error: error }
 }
 
 export type Store = ReturnType<typeof createStore>
