@@ -13,7 +13,7 @@ import { Course, MARBLE_R } from '../src/track.js'
 // @ts-expect-error plain JS module
 import { rng } from '../src/rng.js'
 // @ts-expect-error plain JS module
-import { elevatorPose, liftTimes } from '../src/scenes/elevator.js'
+import { elevatorPose, HOP, liftTimes } from '../src/scenes/elevator.js'
 
 const WINDOWS = [5, 15, 60]
 const sim = (track: string, seed: number, n = 7) => new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track, n })
@@ -42,10 +42,10 @@ function toSegment(p: any, a: any, b: any) {
 /** The lift's step pitch: the distance between two steps' marbles. */
 const pitch = (E: any) => E.bottom.distanceTo(E.top) / (E.steps - 1)
 /** Whether p is riding the lift: in the upright plane of its steps, by their line (lifted at most a little off it
- *  between steps). (The tray comes in from the side, and the chute leaves the top step sideways.) */
+ *  between steps, by up to HOP). (The tray comes in from the side, and the chute leaves the top step sideways.) */
 function riding(E: any, p: any) {
   const up = E.top.clone().sub(E.bottom), across = new THREE.Vector3(0, 1, 0).cross(up).normalize()
-  return Math.abs(p.clone().sub(E.bottom).dot(across)) < 1e-6 && toSegment(p, E.bottom, E.top) < 0.25
+  return Math.abs(p.clone().sub(E.bottom).dot(across)) < 1e-6 && toSegment(p, E.bottom, E.top) < HOP + 0.01
 }
 /** Sample times from 0 to the close of bets. */
 const times = (bet: number, dt: number) => Array.from({ length: Math.floor(bet / dt) + 1 }, (_, k) => k * dt)
@@ -141,23 +141,46 @@ it('no two marbles share a step: the ones riding are at least a step apart', () 
   }
 })
 
-it('a marble riding the lift never passes through its steps', () => {
-  for (const f of fields().filter((f) => f.seed === 1 && f.n === 7)) {
-    const E = f.course.elevator, parts: { inv: any; box: any }[] = []
+/** Sample times over the part of the window where the lift is running (and a little either side). */
+const running = (bet: number, n: number, dt: number) => {
+  const { start, end } = liftTimes(bet, n)
+  return times(bet, dt).filter((t) => t >= start - 0.1 && t <= end + 0.1)
+}
+
+it('no marble ever passes through the lift: its steps, sides, chute, tray or stand', () => {
+  for (const f of fields().filter((f) => f.seed === 1 && (f.n === 3 || f.n === 7))) {
+    const E = f.course.elevator, parts: { o: any; inv: any; box: any; world: any }[] = []
     f.course.root.updateMatrixWorld(true)
     E.group.traverse((o: any) => {
-      if (!o.isMesh || !/^(tread|riser)/.test(o.name)) return
+      if (!o.isMesh) return
       o.geometry.computeBoundingBox()
-      parts.push({ inv: o.matrixWorld.clone().invert(), box: o.geometry.boundingBox })
+      parts.push({ o, inv: o.matrixWorld.clone().invert(), box: o.geometry.boundingBox, world: new THREE.Box3().setFromObject(o, true) })
     })
-    expect(parts.length).toBe(2 * E.steps - 1)
-    let checked = 0
-    for (const bet of WINDOWS) for (const t of times(bet, 0.01)) for (const p of poses(f, t, bet)) {
-      if (!riding(E, p)) continue
-      checked++
-      for (const { inv, box } of parts) expect(box.distanceToPoint(p.clone().applyMatrix4(inv)), `${f.track} bet ${bet} at ${t.toFixed(2)}`).toBeGreaterThanOrEqual(MARBLE_R - 1e-3)
+    expect(parts.filter((q) => /chute/.test(q.o.name)).length).toBeGreaterThanOrEqual(2)
+    let moving = 0
+    for (const bet of WINDOWS) for (const t of running(bet, f.n, 0.01)) {
+      const before = poses(f, t - 0.01, bet)
+      poses(f, t, bet).forEach((p, i) => {
+        if (p.distanceTo(before[i]) > 1e-9) moving++
+        for (const { o, inv, box, world } of parts) {
+          if (world.distanceToPoint(p) > MARBLE_R) continue // (well clear)
+          expect(box.distanceToPoint(p.clone().applyMatrix4(inv)), `${f.track} n ${f.n} bet ${bet} at ${t.toFixed(2)}: ${i} in ${o.name}`).toBeGreaterThanOrEqual(MARBLE_R - 2e-3)
+        }
+      })
     }
-    expect(checked).toBeGreaterThan(100)
+    expect(moving).toBeGreaterThan(1000)
+  }
+})
+
+it('no two marbles ever pass through each other: on the lift, down the chute or in the pen', () => {
+  const TOL = 0.01 // 1 cm
+  for (const f of fields()) for (const bet of WINDOWS) {
+    for (const t of running(bet, f.n, bet === 5 ? 0.005 : 0.01)) {
+      const p = poses(f, t, bet)
+      for (let i = 0; i < f.n; i++) for (let j = i + 1; j < f.n; j++) {
+        expect(p[i].distanceTo(p[j]), `${f.track} ${f.seed} n ${f.n} bet ${bet} at ${t.toFixed(3)}: ${i} and ${j}`).toBeGreaterThanOrEqual(2 * MARBLE_R - TOL)
+      }
+    }
   }
 })
 

@@ -55,8 +55,9 @@ const GATE_T = 0.06;                     // half the gate collider's depth: its 
 const PEN_BACK = 0.025;                  // the back rail's downhill face, the far end of the pen behind the gate
 const CLUMP_ROOM = 0.8;                  // the clump's mouth stays this far inside the rails (a clump of 7 spans about 1.2-1.6)
 // The elevator (modElevator): steps from its foot to its top (a marble on each), their spacing along the lift, its
-// slope in degrees, how far left of the start board's centre line it stands and how high its foot is.
-const LIFT = { steps: 10, pitch: 0.5, rise: 60, x: -(TRACK_W / 2 + WALL_T + 0.75), foot: -2.3 };
+// slope in degrees, how far left of the start board's centre line it stands, how high its top step is (above the
+// start board's uphill end) and the spacing of the marbles waiting in the tray.
+const LIFT = { steps: 8, pitch: 0.5, rise: 60, x: -(TRACK_W / 2 + WALL_T + 0.75), top: 1.6, tray: 0.48 };
 const OBST_H = 0.42;                     // obstacle height: taller than a marble (0.4), so marbles can't hop them
 // [start, end] of each speed zone's strip, in distance along its board
 const ZONE_STRIP = { slow: [1.5, 5.5], boost: [1.5, 6.5] };
@@ -470,22 +471,31 @@ export class Course {
   // The elevator that carries the marbles up to the pen while bets are placed (see src/scenes/elevator.js): a step
   // lift like the video's, about 60° steep, on a stand just behind the start board's uphill end, off its left rail.
   // The marbles wait in a tray at its foot, ride up one per step (away from the betting camera, so it sees the
-  // steps), roll along a chute from the top forward past the rail's end, and drop over the back rail into the pen.
+  // steps), roll along a chute from the top forward past the rail's end, and drop onto the back rail's top edge,
+  // along which they run to the mouth and drop into the pen (src/scenes/elevator.js).
   // Only a picture: plain meshes, no colliders, no draws from the course's stream, built once the floor is known
   // (the stand's legs reach it). Everything stays left of the left rail (the hairpins below the start on Medium and
   // Long run from it to the right) or above the board, behind the back rail and clear of the START sign.
   modElevator() {
-    const seg = this.startSeg, R = MARBLE_R, { steps, pitch, x: LX, foot, rise } = LIFT;
+    const seg = this.startSeg, R = MARBLE_R, { steps, pitch, x: LX, rise } = LIFT;
     const back = seg.fwd.clone().negate(), up = new THREE.Vector3(0, 1, 0);
     // a point at x right of the start board's centre line, y up from its uphill end, b behind it
     const P = (x, y, b) => seg.origin.clone().addScaledVector(seg.right, x).addScaledVector(up, y).addScaledVector(back, b);
     const a = THREE.MathUtils.degToRad(rise), len = pitch * (steps - 1);
     const dir = up.clone().multiplyScalar(Math.sin(a)).addScaledVector(back, Math.cos(a));   // up the lift
     const under = up.clone().multiplyScalar(-Math.cos(a)).addScaledVector(back, Math.sin(a)); // its underside
-    const bottom = P(LX, foot, 0.6), top = bottom.clone().addScaledVector(dir, len);
-    const side = P(LX + 0.6, 0, 0).sub(P(LX, 0, 0)), turn = top.clone().add(side).addScaledVector(up, -0.08);
+    const bottom = P(LX, LIFT.top - len * Math.sin(a), 0.6), top = bottom.clone().addScaledVector(dir, len);
     const drop = P(-1.9, 1.15, 0.6);   // the chute's end: the marbles drop from here over the back rail
-    const trayStep = P(-0.42, 0.03, 0).sub(P(0, 0, 0));
+    const trayStep = seg.right.clone().multiplyScalar(-LIFT.tray).addScaledVector(up, 0.03);
+    // The chute's line (where a marble's centre runs): off the top step sideways, level until clear of it, then a
+    // smooth bend forward and down to its end.
+    const edge = top.clone().addScaledVector(seg.right, 0.33), bend = [edge, edge.clone().addScaledVector(seg.right, 0.45),
+      drop.clone().addScaledVector(back, 1.1).addScaledVector(up, 0.2), drop];
+    const chute = [top];
+    for (let k = 0; k <= 24; k++) {
+      const s = k / 24, r = 1 - s;
+      chute.push(bend[0].clone().multiplyScalar(r * r * r).addScaledVector(bend[1], 3 * r * r * s).addScaledVector(bend[2], 3 * r * s * s).addScaledVector(bend[3], s * s * s));
+    }
     const group = new THREE.Group();
     group.name = 'elevator';
     const add = (mesh, name) => { mesh.name = name; mesh.castShadow = true; mesh.receiveShadow = true; group.add(mesh); return mesh; };
@@ -517,18 +527,26 @@ export class Course {
     beam(along(pitch * 0.6, -0.33, 0.1), along(len + 0.2, -0.33, 0.1), 0.04, 0.5, this.matDark, 'side left');
     beam(along(-0.2, 0.33, 0.1), along(len - pitch * 1.6, 0.33, 0.1), 0.04, 0.5, this.matDark, 'side right');
     beam(along(-0.25, 0, 0.36), along(len + 0.25, 0, 0.36), 0.7, 0.06, this.matDark, 'backboard');
-    // the chute: across to the right, then forward and down over the end of the left rail
-    const gutter = (a, b, name) => {
-      const base = (p) => p.clone().addScaledVector(up, -R - 0.03);
-      beam(base(a), base(b), 0.5, 0.04, this.matRail, name);
-      const z = b.clone().sub(a).normalize(), x = new THREE.Vector3().crossVectors(up, z).normalize();
-      for (const s of [-1, 1]) beam(base(a).addScaledVector(x, s * 0.235).addScaledVector(up, 0.06), base(b).addScaledVector(x, s * 0.235).addScaledVector(up, 0.06), 0.03, 0.14, this.matRail, `${name} lip`);
+    // A gutter under a line of marble centres (pts): a plank under each piece, and a low wall each side, mitred at
+    // every bend (the walls' corners meet on the bisector), so a marble running along the line touches neither.
+    const gutter = (pts, name) => {
+      const base = pts.map(p => p.clone().addScaledVector(up, -R - 0.04));
+      const across = (a, b) => new THREE.Vector3().crossVectors(up, b.clone().sub(a)).normalize();
+      const wall = pts.map((p, k) => {
+        const n0 = across(pts[Math.max(0, k - 1)], pts[Math.max(1, k)]), n1 = across(pts[Math.min(k, pts.length - 2)], pts[Math.min(k + 1, pts.length - 1)]);
+        const n = n0.clone().add(n1).normalize();
+        return n.divideScalar(n.dot(n1));   // the bisector, long enough to keep the walls their width apart
+      });
+      for (let k = 0; k + 1 < pts.length; k++) {
+        beam(base[k], base[k + 1], 0.5, 0.04, this.matRail, name);
+        for (const s of [-1, 1]) beam(base[k].clone().addScaledVector(wall[k], s * 0.235).addScaledVector(up, 0.06),
+          base[k + 1].clone().addScaledVector(wall[k + 1], s * 0.235).addScaledVector(up, 0.06), 0.03, 0.14, this.matRail, `${name} wall`);
+      }
     };
-    gutter(top.clone().addScaledVector(side, 0.3), turn.clone().addScaledVector(side, 0.35), 'chute across');
-    gutter(turn, drop, 'chute down');
+    gutter(chute.slice(chute.findIndex(p => p.distanceTo(top) > 0.3)), 'chute');
     // the tray at the foot, sloping down to the bottom step
-    const trayEnd = bottom.clone().addScaledVector(trayStep, 6.6);
-    gutter(bottom.clone().addScaledVector(trayStep, 0.55), trayEnd, 'tray');
+    const trayEnd = bottom.clone().addScaledVector(trayStep, 6.5);
+    gutter([bottom.clone().addScaledVector(trayStep, 0.55), trayEnd], 'tray');
     // the stand: a deck under the foot and the tray, legs to the floor, posts under the top, a strut under the chute
     const deckY = bottom.y - R - 0.06 - 0.05, deck0 = P(LX + 0.4, 0, 0.6).setY(deckY), deck1 = trayEnd.clone().addScaledVector(trayStep, 0.6).setY(deckY);
     beam(deck0, deck1, 0.7, 0.1, this.matDark, 'deck');
@@ -542,7 +560,7 @@ export class Course {
     }
     beam(deck0.clone().addScaledVector(seg.right, -0.05), drop.clone().addScaledVector(up, -R - 0.06), 0.08, 0.08, this.matDark, 'strut');
     this.addVis(group, seg.index, 0);
-    this.elevator = { bottom, top, steps, pitch, trayStep, chute: [top, top.clone().addScaledVector(side, 0.55), turn, drop], group };
+    this.elevator = { bottom, top, steps, pitch, trayStep, chute, group };
   }
 
   // Physics and visuals are split: the pre-simulation drops the collider at t=0, playback lifts the stick at GO.
