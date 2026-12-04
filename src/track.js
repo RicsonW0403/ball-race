@@ -49,7 +49,7 @@ const TURN_DROP = 2.0 * TURN_R / 2.4,   // same descent rate as the original 2.4
 const PLAIN_SLOPE = 14;
 export const GATE_Z = -1.2;              // the starting gate's position on the start board (the grid is just behind it)
 // The start board runs on past the gate as a plain run-up (DIMS.start), so the pack is under way before the
-// first piece: about 2.5 s from the gate, by when the pace drift (src/sim/core.js) is opening the race up.
+// first piece: about 2.5 s from the gate, and the pace drift (src/sim/core.js) only starts to fade in after that.
 export const START_RUN_UP = DIMS.start[0] + GATE_Z;
 const GRID_GAP = 0.62;                   // centre to centre on the starting grid: 7 marbles fit side by side
 const OBST_H = 0.42;                     // obstacle height: taller than a marble (0.4), so marbles can't hop them

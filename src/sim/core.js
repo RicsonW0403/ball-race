@@ -28,10 +28,11 @@ const PHYS = { mass: 1, grip: 0.3, bounce: 0.3 };
 // a little over time so the pack doesn't move in lockstep and the lead still changes hands.
 const PACE_GAIN = 0.1;                       // fraction of the speed gap closed per tick (60 Hz)
 const PACE_MAX_DV = 0.12;                    // max speed change per tick (caps the push at about 7 u/s²)
-const PACE_DRIFT = 0.12;                     // ± variation in each marble's target
+const PACE_DRIFT = 0.05;                     // ± variation in each marble's target
 // Off the gate every marble gets the same target: the drift fades in over these seconds of the race (smoothly),
-// so the pack leaves level and opens up from about 2 s on, before it reaches the first piece (START_RUN_UP).
-export const DRIFT_IN = [1, 3.5];
+// starting only after the pack has reached the first piece (about 2.3-2.7 s, see START_RUN_UP), so nobody
+// speeds up or slows down for no visible reason on the run-up.
+export const DRIFT_IN = [3.5, 6];
 const ZONE_GAIN = 0.35, ZONE_MAX_DV = 0.45;  // on a slow zone or boost pad: reach the new pace within a marble's length or so
 // Spiral governor (every spiral bowl): hold each marble near orbital speed for its radius and let it
 // creep inward at its own rate, so it laps the bowl and drops through at its own point.

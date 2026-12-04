@@ -12,7 +12,7 @@ import { MARBLE_R } from '../src/track.js'
 // @ts-expect-error plain JS module
 import { rng } from '../src/rng.js'
 // @ts-expect-error plain JS module
-import { chaseOffset, introView, LeadCalls, StartPhase, startView } from '../src/scenes/start.js'
+import { chaseOffset, introView, LEAD_CALLS_FROM, LeadCalls, StartPhase, startView } from '../src/scenes/start.js'
 
 /** Race a drawn course for `seconds` (or to the end) and return the course and the recorded frames. */
 async function race(track: string, seed: number, seconds = Infinity) {
@@ -86,7 +86,7 @@ it('no lead-change call while the pack is level, and the standings hold the gate
   for (const track of Object.keys(TRACKS)) for (const seed of [1, 2, 3]) {
     const { course, frames } = await race(track, seed, 6)
     const log = commentary(course, frames)
-    expect(log.filter((e) => e.call && e.t < 3.5), `${track} seed ${seed}`).toEqual([])
+    expect(log.filter((e) => e.call && e.t < LEAD_CALLS_FROM), `${track} seed ${seed}`).toEqual([])
     for (const e of log.filter((e) => e.level)) expect(e.order).toEqual([1, 2, 3, 4, 5, 6, 7])
     expect(log[Math.round(1.5 / REC_DT)].level).toBe(true) // level for the first seconds
     expect(log.at(-1)!.level).toBe(false) // and spread by 6 s
