@@ -276,11 +276,11 @@ describe('room courses', () => {
   it('a Long room whose saved course starts with a zone runs its default course, and keeps the saved one', async () => {
     const room = await recordRoom('long')
     const zoneFirst = ['slow', 'spiral', 'blocks', 'slalom', 'boost', 'pegs', 'boost']
-    expect(courseError(zoneFirst, 'long')).toBe('Long courses start with an obstacle')
+    expect(courseError(zoneFirst, 'long')).toBe('A course starts with an obstacle')
     await sql`update race_rooms set course = ${sql.json(zoneFirst)} where id = ${room.id}`
     expect((await store.room(room.id))!.course).toEqual(defaultCourse('long', room.position))
     expect(await stored(room.id)).toEqual(zoneFirst)
-    expect((await owner.post(`/api/admin/rooms/${room.id}`, { course: zoneFirst })).json.error).toBe('Long courses start with an obstacle')
+    expect((await owner.post(`/api/admin/rooms/${room.id}`, { course: zoneFirst })).json.error).toBe('A course starts with an obstacle')
   })
 
   it('an admin sets a course', async () => {
@@ -289,7 +289,7 @@ describe('room courses', () => {
     const path = `/api/admin/rooms/${room.id}`
     const viewer = (await addAdmin('course-viewer@example.com', 'viewer')).c
     expect((await viewer.post(path, { course })).status).toBe(403)
-    for (const bad of [['slow', 'nope', 'boost'], ['slow', 'boost', 'pegs'], ['slow', 'pegs', 'jar', 'boost'], [], 'slow,pegs,boost', null, { 0: 'slow' }, [1, 2, 3], [{ toString: 1 }], DEFAULT_COURSES.long[0]]) {
+    for (const bad of [['slow', 'nope', 'boost'], ['slow', 'boost', 'pegs'], ['slow', 'pegs', 'boost'], [], 'slow,pegs,boost', null, { 0: 'slow' }, [1, 2, 3], [{ toString: 1 }], DEFAULT_COURSES.long[0]]) {
       const r = await owner.post(path, { course: bad, name: 'Refused' })
       expect(r.status, JSON.stringify(bad)).toBe(400)
       const listOfIds = Array.isArray(bad) && bad.every((id) => typeof id === 'string')
@@ -376,6 +376,21 @@ describe('room courses', () => {
     expect(await stored(room.id)).toEqual(defaultCourse(odd.track, -4))
   })
 
+  it('a room saved with a pre-start-rule Short or Medium default runs the new default and loses its record once', async () => {
+    for (const [track, old] of [['short', ['boost', 'pegs', 'slow']], ['medium', ['boost', 'wedges', 'slow', 'blocks', 'boost']]] as const) {
+      const room = await recordRoom(track)
+      expect(courseError(old, track)).not.toBeNull()
+      const roundId = await store.createRound({
+        room_id: room.id, number: 1, seed: 1, course: [...old], result: [], salt: 's', result_hash: 'h', rules: {}, opens_at: new Date(), closes_at: new Date(),
+      })
+      await sql`update race_rooms set course = ${sql.json([...old])}, best_round_id = ${roundId} where id = ${room.id}`
+      expect((await store.room(room.id))!.course, track).toEqual(defaultCourse(track, room.position))
+      expect((await store.clearOtherCourseRecords()).map((r) => r.id), track).toContain(room.id)
+      expect(await store.room(room.id), track).toMatchObject(NO_RECORD)
+      expect(await stored(room.id)).toEqual(old)
+    }
+  })
+
   it('a stored course that no longer fits reads as the default', async () => {
     const room = await recordRoom('short')
     const fallback = defaultCourse('short', room.position)
@@ -426,8 +441,8 @@ describe('room courses', () => {
     expect(r.json).toEqual({
       pieces: PIECES,
       tracks: [
-        { id: 'short', name: 'Short', seconds: [15, 30], obstacles: 1, spirals: 0, boosts: 1 },
-        { id: 'medium', name: 'Medium', seconds: [30, 45], obstacles: 2, spirals: 0, boosts: 2 },
+        { id: 'short', name: 'Short', seconds: [15, 30], obstacles: 2, spirals: 0, boosts: 1 },
+        { id: 'medium', name: 'Medium', seconds: [30, 45], obstacles: 3, spirals: 0, boosts: 2 },
         { id: 'long', name: 'Long', seconds: [45, 60], obstacles: 4, spirals: 1, boosts: 2 },
       ],
     })

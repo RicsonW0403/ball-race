@@ -81,8 +81,8 @@ export function raceMiss(times, track) {
 }
 
 // A random course order (module list) from a random source. With a track: its obstacles plus the slow zone
-// and boost pads at random places, always with an obstacle between two of them (so a course with few
-// obstacles may start or end with a zone; on a track with obstacleFirst it never starts with one).
+// and boost pads at random places, always with an obstacle between two of them (so a course may end
+// with a zone but never starts with one).
 // Without: the course used before there were tracks.
 export function drawCourse(rand = Math.random, { modules = RACE.modules, spirals = RACE.spirals, track = null } = {}) {
   const T = TRACKS[track];
@@ -92,7 +92,7 @@ export function drawCourse(rand = Math.random, { modules = RACE.modules, spirals
   let out;
   for (let tries = 0; tries < 200; tries++) {
     out = trackCourse(T, rand);
-    if (T.obstacleFirst && (out[0] === 'slow' || out[0] === 'boost')) continue;
+    if (out[0] === 'slow' || out[0] === 'boost') continue;
     if (!T.run || (courseRun(out, T.levels) >= T.run[0] && courseRun(out, T.levels) <= T.run[1])) break;
   }
   return out;

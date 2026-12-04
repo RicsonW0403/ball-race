@@ -71,20 +71,17 @@ export interface TrackShape {
   pace: number
   /** The course lengths allowed (see courseRun). */
   run?: [number, number]
-  /** Courses must start with an obstacle, not a slow zone or a boost pad. */
-  obstacleFirst?: boolean
 }
 
 /**
  * The three tracks a room can run. Each has one slow zone and one or two boost pads among its obstacles;
- * the shorter the race, the fewer obstacles. Short and Medium courses always start with a zone (an obstacle has
- * to separate two zones); Long ones start with an obstacle. Tuned so most allowed courses race inside the window;
+ * the shorter the race, the fewer obstacles. Every course starts with an obstacle. Tuned so most allowed courses race inside the window;
  * a race that doesn't (raceFits in src/sim/core.js) is never used.
  */
 export const TRACKS: Record<string, TrackShape> = {
-  short:  { name: 'Short',  seconds: [15, 30], obstacles: 1, spirals: 0, boosts: 1, levels: 1, pace: 2.7 },
-  medium: { name: 'Medium', seconds: [30, 45], obstacles: 2, spirals: 0, boosts: 2, levels: 3, pace: 3.3, run: [0, 70] },
-  long:   { name: 'Long',   seconds: [45, 60], obstacles: 4, spirals: 1, boosts: 2, levels: 3, pace: 3.0, run: [78, 86], obstacleFirst: true },
+  short:  { name: 'Short',  seconds: [15, 30], obstacles: 2, spirals: 0, boosts: 1, levels: 1, pace: 2.7 },
+  medium: { name: 'Medium', seconds: [30, 45], obstacles: 3, spirals: 0, boosts: 2, levels: 3, pace: 3.3, run: [0, 70] },
+  long:   { name: 'Long',   seconds: [45, 60], obstacles: 4, spirals: 1, boosts: 2, levels: 3, pace: 3.0, run: [78, 86] },
 }
 
 const isZone = (id: string) => id === 'slow' || id === 'boost'
@@ -102,7 +99,7 @@ export function courseError(course: unknown, track: string): string | null {
   if (obstacles.length !== T.obstacles || times('spiral') !== T.spirals || times('slow') !== 1 || times('boost') !== T.boosts) {
     return `${T.name} takes ${count(T.obstacles, 'obstacle')}, ${T.spirals ? 'one' : 'none'} of them a Spiral Drop, 1 slow zone and ${count(T.boosts, 'boost pad')}`
   }
-  if (T.obstacleFirst && isZone(course[0])) return `${T.name} courses start with an obstacle`
+  if (isZone(course[0])) return 'A course starts with an obstacle'
   const length = courseRun(course, T.levels)
   if (T.run && length > T.run[1]) return `Too long for ${T.name}: its races would run past ${T.seconds[1]} s. Use shorter obstacles or another order`
   if (T.run && length < T.run[0]) return `Too short for ${T.name}: its races would finish before ${T.seconds[0]} s. Use longer obstacles or another order`
@@ -112,14 +109,14 @@ export function courseError(course: unknown, track: string): string | null {
 /** The courses rooms start with: three for each track. */
 export const DEFAULT_COURSES: Record<string, string[][]> = {
   short: [
-    ['boost', 'pegs', 'slow'],
-    ['slow', 'jar', 'boost'],
-    ['slow', 'wedges', 'boost'],
+    ['pegs', 'slow', 'jar', 'boost'],
+    ['wedges', 'boost', 'blocks', 'slow'],
+    ['jar', 'slow', 'wedges', 'boost'],
   ],
   medium: [
-    ['boost', 'wedges', 'slow', 'blocks', 'boost'],
-    ['boost', 'pegs', 'boost', 'bridge', 'slow'],
-    ['slow', 'bridge', 'boost', 'jar', 'boost'],
+    ['bridge', 'slow', 'jar', 'boost', 'wedges', 'boost'],
+    ['blocks', 'slow', 'bridge', 'boost', 'jar', 'boost'],
+    ['bridge', 'boost', 'pegs', 'slow', 'blocks', 'boost'],
   ],
   long: [
     ['bridge', 'rods', 'boost', 'spiral', 'slow', 'blocks', 'boost'],

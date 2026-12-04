@@ -4,7 +4,7 @@ import { expect, it } from 'vitest'
 // @ts-expect-error no types for three
 import * as THREE from 'three'
 import * as CANNON from 'cannon-es'
-import { courseRun, DEFAULT_COURSES, OBSTACLES, TRACKS } from '../server/courses.ts'
+import { courseError, courseRun, DEFAULT_COURSES, OBSTACLES, TRACKS } from '../server/courses.ts'
 import { TRACKS as SERVER_TRACKS } from '../server/rules.ts'
 // @ts-expect-error plain JS module
 import { drawCourse, raceFits, raceMiss, RaceSim, REC_DT } from '../src/sim/core.js'
@@ -303,9 +303,11 @@ it('a plain run-up after the gate: no zone or obstacle until the pack is under w
   }
 })
 
-it('a drawn Long course starts with an obstacle; Short and Medium courses start with a zone', () => {
+it('every drawn course starts with an obstacle and is allowed on its track', () => {
   const rand = rng(8)
-  const zone = (k: string) => k === 'slow' || k === 'boost'
-  for (let i = 0; i < 300; i++) expect(zone(drawCourse(rand, { track: 'long' })[0])).toBe(false)
-  for (const track of ['short', 'medium']) expect(zone(drawCourse(rand, { track })[0])).toBe(true)
+  for (const track of Object.keys(TRACKS)) for (let i = 0; i < 2000; i++) {
+    const c: string[] = drawCourse(rand, { track })
+    expect(['slow', 'boost']).not.toContain(c[0])
+    expect(courseError(c, track), c.join()).toBeNull()
+  }
 })

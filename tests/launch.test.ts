@@ -3,15 +3,17 @@
 
 import { expect, it } from 'vitest'
 // @ts-expect-error plain JS module
-import { drawCourse, LAUNCH, RaceSim, REC_DT } from '../src/sim/core.js'
-// @ts-expect-error plain JS module
-import { rng } from '../src/rng.js'
+import { LAUNCH, RaceSim, REC_DT } from '../src/sim/core.js'
 
 const SEEDS = Array.from({ length: 10 }, (_, i) => i + 1)
 
+// These tests measure marbles' own speed off the gate, so they run a zone-first course (no longer a course a room
+// can have: an obstacle right after the run-up would slow them) rather than one drawn for the track.
+const PLAIN_START = ['boost', 'wedges', 'slow', 'blocks', 'boost']
+
 /** A Medium race from the gate, run until `until(sim, t)`, with the launch given (none = the game's own). */
 async function race(seed: number, until: (sim: any, t: number) => boolean, launch?: number) {
-  const sim = new RaceSim({ seed, order: drawCourse(rng(seed), { track: 'medium' }), track: 'medium', ...(launch === undefined ? {} : { launch }) })
+  const sim = new RaceSim({ seed, order: PLAIN_START, track: 'medium', ...(launch === undefined ? {} : { launch }) })
   const keep = setInterval(() => {}, 1000) // (the sim yields through a MessageChannel that doesn't hold the process open)
   await sim.run({ sliceMs: 0, shouldStop: () => until(sim, sim.sim.frames.length * REC_DT) })
   clearInterval(keep)
