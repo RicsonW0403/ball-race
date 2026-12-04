@@ -304,10 +304,20 @@ it('a plain run-up after the gate: no zone or obstacle until the pack is under w
 })
 
 it('every drawn course starts with an obstacle and is allowed on its track', () => {
-  const rand = rng(8)
-  for (const track of Object.keys(TRACKS)) for (let i = 0; i < 2000; i++) {
-    const c: string[] = drawCourse(rand, { track })
-    expect(['slow', 'boost']).not.toContain(c[0])
-    expect(courseError(c, track), c.join()).toBeNull()
+  for (const seed of [8, 9, 10, 11, 12]) {
+    const rand = rng(seed)
+    for (const track of Object.keys(TRACKS)) for (let i = 0; i < 20000; i++) {
+      const c: string[] = drawCourse(rand, { track })
+      if (courseError(c, track) !== null) throw new Error(`${track} seed ${seed} draw ${i}: ${c.join()}: ${courseError(c, track)}`)
+    }
   }
+})
+
+it('a draw that finds no course within the limits gives the track\'s default course', () => {
+  const run = TRACKS.medium.run
+  TRACKS.medium.run = [0, 1]
+  try {
+    const rand = rng(3)
+    for (let i = 0; i < 20; i++) expect(DEFAULT_COURSES.medium).toContainEqual(drawCourse(rand, { track: 'medium' }))
+  } finally { TRACKS.medium.run = run }
 })

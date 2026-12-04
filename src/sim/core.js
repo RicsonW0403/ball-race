@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { Course, MARBLE_R, GROUP, TRACK_W, randomCourse } from '../track.js';
 import { rng } from '../rng.js';
-import { courseRun, TRACKS } from '../../server/courses.ts';
+import { courseRun, defaultCourse, TRACKS } from '../../server/courses.ts';
 
 export { TRACKS };
 
@@ -82,29 +82,29 @@ export function raceMiss(times, track) {
 
 // A random course order (module list) from a random source. With a track: its obstacles plus the slow zone
 // and boost pads at random places, always with an obstacle between two of them (so a course may end
-// with a zone but never starts with one).
+// with a zone but never starts with one). If 200 draws don't fit the track's length limits: its default course.
 // Without: the course used before there were tracks.
 export function drawCourse(rand = Math.random, { modules = RACE.modules, spirals = RACE.spirals, track = null } = {}) {
   const T = TRACKS[track];
   if (!T) return randomCourse(modules, rand, spirals);
   // Obstacles differ in length, and every level is padded to its longest, so the draw is kept to courses
   // whose length (T.run) races in the track's time window.
-  let out;
   for (let tries = 0; tries < 200; tries++) {
-    out = trackCourse(T, rand);
-    if (out[0] === 'slow' || out[0] === 'boost') continue;
-    if (!T.run || (courseRun(out, T.levels) >= T.run[0] && courseRun(out, T.levels) <= T.run[1])) break;
+    const out = trackCourse(T, rand);
+    if (!T.run || (courseRun(out, T.levels) >= T.run[0] && courseRun(out, T.levels) <= T.run[1])) return out;
   }
-  return out;
+  // none of the draws fit the limits: the track's default course (one of its three, by the draw), never a course the
+  // track refuses
+  return defaultCourse(track, 1 + 3 * Math.floor(rand() * 3));
 }
 
 function trackCourse(T, rand) {
   const out = randomCourse(T.obstacles, rand, T.spirals);
   const zones = ['slow', ...Array(T.boosts).fill('boost')];
   for (let i = zones.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [zones[i], zones[j]] = [zones[j], zones[i]]; }
-  // one zone in each of zones.length different gaps around the obstacles (the ends count), so an obstacle always
-  // separates two zones
-  const gaps = Array.from({ length: out.length + 1 }, (_, g) => g);
+  // one zone in each of zones.length different gaps after the obstacles (the end counts, the start doesn't: a
+  // course starts with an obstacle), so an obstacle always separates two zones
+  const gaps = Array.from({ length: out.length }, (_, g) => g + 1);
   while (gaps.length > zones.length) gaps.splice(Math.floor(rand() * gaps.length), 1);
   for (let i = gaps.length - 1; i >= 0; i--) out.splice(gaps[i], 0, zones[i]);   // from the end, so earlier gaps keep their place
   return out;
