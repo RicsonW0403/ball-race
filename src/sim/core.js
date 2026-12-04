@@ -28,7 +28,7 @@ const PHYS = { mass: 1, grip: 0.3, bounce: 0.3 };
 // a little over time so the pack doesn't move in lockstep and the lead still changes hands.
 const PACE_GAIN = 0.1;                       // fraction of the speed gap closed per tick (60 Hz)
 const PACE_MAX_DV = 0.12;                    // max speed change per tick (caps the push at about 7 u/s²)
-const PACE_DRIFT = 0.05;                     // ± variation in each marble's target
+const PACE_DRIFT = 0.12;                     // ± variation in each marble's target
 // Off the gate every marble gets the same target: the drift fades in over these seconds of the race (smoothly),
 // starting only after the pack has reached the first piece (about 2.3-2.7 s, see START_RUN_UP), so nobody
 // speeds up or slows down for no visible reason on the run-up.
