@@ -41,8 +41,12 @@ function toSegment(p: any, a: any, b: any) {
 }
 /** The lift's step pitch: the distance between two steps' marbles. */
 const pitch = (E: any) => E.bottom.distanceTo(E.top) / (E.steps - 1)
-/** Whether p is on the lift, from its bottom step to its top one. */
-const riding = (E: any, p: any) => toSegment(p, E.bottom, E.top) < 1e-6
+/** Whether p is riding the lift: in the upright plane of its steps, by their line (lifted at most a little off it
+ *  between steps). (The tray comes in from the side, and the chute leaves the top step sideways.) */
+function riding(E: any, p: any) {
+  const up = E.top.clone().sub(E.bottom), across = new THREE.Vector3(0, 1, 0).cross(up).normalize()
+  return Math.abs(p.clone().sub(E.bottom).dot(across)) < 1e-6 && toSegment(p, E.bottom, E.top) < 0.25
+}
 /** Sample times from 0 to the close of bets. */
 const times = (bet: number, dt: number) => Array.from({ length: Math.floor(bet / dt) + 1 }, (_, k) => k * dt)
 
@@ -134,6 +138,26 @@ it('no two marbles share a step: the ones riding are at least a step apart', () 
       }
     }
     expect(seen, `${f.track} ${f.seed} n ${f.n} bet ${bet}`).toBeGreaterThan(0) // (they do ride together)
+  }
+})
+
+it('a marble riding the lift never passes through its steps', () => {
+  for (const f of fields().filter((f) => f.seed === 1 && f.n === 7)) {
+    const E = f.course.elevator, parts: { inv: any; box: any }[] = []
+    f.course.root.updateMatrixWorld(true)
+    E.group.traverse((o: any) => {
+      if (!o.isMesh || !/^(tread|riser)/.test(o.name)) return
+      o.geometry.computeBoundingBox()
+      parts.push({ inv: o.matrixWorld.clone().invert(), box: o.geometry.boundingBox })
+    })
+    expect(parts.length).toBe(2 * E.steps - 1)
+    let checked = 0
+    for (const bet of WINDOWS) for (const t of times(bet, 0.01)) for (const p of poses(f, t, bet)) {
+      if (!riding(E, p)) continue
+      checked++
+      for (const { inv, box } of parts) expect(box.distanceToPoint(p.clone().applyMatrix4(inv)), `${f.track} bet ${bet} at ${t.toFixed(2)}`).toBeGreaterThanOrEqual(MARBLE_R - 1e-3)
+    }
+    expect(checked).toBeGreaterThan(100)
   }
 })
 

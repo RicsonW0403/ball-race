@@ -28,18 +28,21 @@ function beat(betSeconds, n, steps) {
   return { start, tip, beat: (run - tip) / (n - 1 + steps - 1) };
 }
 
-// How many steps the lift has gone up x beats in: a smooth lift, then a rest, every beat.
+const HOP = 0.24;      // how far a marble is lifted off the line of the steps mid-lift, to clear the step above
+
+// How many steps the lift has gone up x beats in (a smooth lift, then a rest, every beat), and how far through the
+// lift of this beat it is (0..1; 0 at rest).
 function lifted(x) {
-  if (x <= 0) return 0;
+  if (x <= 0) return { steps: 0, stroke: 0 };
   const k = Math.floor(x), s = Math.min(1, (x - k) / STROKE);
-  return k + s * s * (3 - 2 * s);
+  return { steps: k + s * s * (3 - 2 * s), stroke: s < 1 ? s : 0 };
 }
 
 // Marble i's position t seconds into the betting window (betSeconds long); slots: where the field waits behind the
 // gate (RaceSim.slots, laid from the course's stream before this is ever asked). Before its turn it waits in the
-// tray at the lift's foot, moving up a place as each marble ahead boards; then it rides up a step a beat; at the
-// top it rolls down the chute into the back of the pen and on to its slot, over the marbles already there; from
-// then on it stays in its slot. A new vector.
+// tray at the lift's foot, moving up a place as each marble ahead boards; then it rides up a step a beat (lifted
+// over the edge of each); at the top it rolls down the chute into the back of the pen and on to its slot, over the
+// marbles already there; from then on it stays in its slot. A new vector.
 export function elevatorPose(course, slots, i, t, betSeconds) {
   const E = course.elevator, last = E.steps - 1;
   const { start, tip, beat: b } = beat(betSeconds, slots.length, E.steps);
@@ -48,9 +51,20 @@ export function elevatorPose(course, slots, i, t, betSeconds) {
     const k = (t - start - (i + last) * b) / tip;
     return k >= 1 ? slots[i].clone() : along(tipPath(course, slots, i), k);
   }
-  const m = lifted(x) - i;   // steps up the lift (below 0: places back in the tray)
-  return m >= 0 ? E.bottom.clone().lerp(E.top, m / last) : E.bottom.clone().addScaledVector(E.trayStep, -m);
+  const { steps, stroke } = lifted(x), m = steps - i;   // steps up the lift (below 0: places back in the tray)
+  if (m < 0) return E.bottom.clone().addScaledVector(E.trayStep, -m);
+  // from step to step it is lifted up and over the edge of the next one, off the line of the steps (toward the
+  // board, away from their underside), and set down on it
+  const p = E.bottom.clone().lerp(E.top, m / last);
+  if (stroke > 0) p.addScaledVector(off(E), HOP * Math.sin(Math.PI * stroke));
+  return p;
 }
+
+// Square to the line of the steps, up and away from their underside.
+const off = E => {
+  const dir = E.top.clone().sub(E.bottom).normalize();
+  return new THREE.Vector3(0, 1, 0).addScaledVector(dir, -dir.y).normalize();
+};
 
 const paths = new WeakMap();   // course -> slots -> [path per marble]
 
@@ -66,7 +80,7 @@ function tipPath(course, slots, i) {
 
   const seg = course.startSeg, E = course.elevator;
   const local = p => p.clone().sub(seg.origin).applyQuaternion(seg.inv), world = p => p.clone().applyQuaternion(seg.quat).add(seg.origin);
-  const [top, turn, drop] = E.chute.map(local), mouth = local(course.startPen(slots.length).mouth);
+  const [top, edge, turn, drop] = E.chute.map(local), mouth = local(course.startPen(slots.length).mouth);
   const goal = local(slots[i]), before = slots.slice(0, i).map(local);
   const land = new THREE.Vector3(drop.x, goal.y, mouth.z), over = new THREE.Vector3(drop.x, 0.8, land.z);
   const pts = [top];
@@ -74,6 +88,7 @@ function tipPath(course, slots, i) {
     const a = pts[pts.length - 1], k = Math.ceil(a.distanceTo(b) / 0.05);
     for (let j = 1; j <= k; j++) pts.push(a.clone().lerp(b, j / k));
   };
+  line(edge);   // off the top step sideways, level until clear of it
   line(turn);
   line(drop);
   // off the end of the chute: on forward over the back rail, falling ever faster, then straight down

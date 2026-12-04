@@ -520,9 +520,9 @@ export class Course {
     // the chute: across to the right, then forward and down over the end of the left rail
     const gutter = (a, b, name) => {
       const base = (p) => p.clone().addScaledVector(up, -R - 0.03);
-      beam(base(a), base(b), 0.4, 0.04, this.matRail, name);
+      beam(base(a), base(b), 0.5, 0.04, this.matRail, name);
       const z = b.clone().sub(a).normalize(), x = new THREE.Vector3().crossVectors(up, z).normalize();
-      for (const s of [-1, 1]) beam(base(a).addScaledVector(x, s * 0.2).addScaledVector(up, 0.06), base(b).addScaledVector(x, s * 0.2).addScaledVector(up, 0.06), 0.03, 0.14, this.matRail, `${name} lip`);
+      for (const s of [-1, 1]) beam(base(a).addScaledVector(x, s * 0.235).addScaledVector(up, 0.06), base(b).addScaledVector(x, s * 0.235).addScaledVector(up, 0.06), 0.03, 0.14, this.matRail, `${name} lip`);
     };
     gutter(top.clone().addScaledVector(side, 0.3), turn.clone().addScaledVector(side, 0.35), 'chute across');
     gutter(turn, drop, 'chute down');
@@ -542,7 +542,7 @@ export class Course {
     }
     beam(deck0.clone().addScaledVector(seg.right, -0.05), drop.clone().addScaledVector(up, -R - 0.06), 0.08, 0.08, this.matDark, 'strut');
     this.addVis(group, seg.index, 0);
-    this.elevator = { bottom, top, steps, pitch, trayStep, chute: [top, turn, drop], group };
+    this.elevator = { bottom, top, steps, pitch, trayStep, chute: [top, top.clone().addScaledVector(side, 0.55), turn, drop], group };
   }
 
   // Physics and visuals are split: the pre-simulation drops the collider at t=0, playback lifts the stick at GO.
