@@ -296,7 +296,7 @@ it('a plain run-up after the gate: no zone or obstacle until the pack is under w
     for (const seed of [1, 2]) {
       const lead = (sim: any) => Math.max(...sim.bodies.map((b: any) => sim.course.progress(b.position)))
       const { sim, across } = await raceStart(track, seed, (sim) => lead(sim) >= sim.course.segments[1].startDist)
-      // (the run-up takes about 1.45-1.6 s at the launch speed)
+      // (the run-up takes about 1.5-1.7 s at the launch speed)
       expect(sim.sim.frames.length / 60, `${track} seed ${seed}: reached the first piece`).toBeGreaterThan(1.25)
       expect(Math.max(...across) - Math.min(...across)).toBeGreaterThan(0.75 * (TRACK_W - 2 * MARBLE_R))
     }

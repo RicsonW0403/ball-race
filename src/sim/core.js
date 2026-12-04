@@ -30,12 +30,25 @@ const PACE_GAIN = 0.1;                       // fraction of the speed gap closed
 const PACE_MAX_DV = 0.12;                    // max speed change per tick (caps the push at about 7 u/s²)
 const PACE_DRIFT = 0.12;                     // ± variation in each marble's target
 // Off the gate every marble gets the same target: the drift fades in over these seconds of the race (smoothly),
-// starting only after the pack has reached the first piece (about 1.4-1.6 s with the launch, see START_RUN_UP),
+// starting only after the pack has reached the first piece (about 1.5-1.7 s with the launch, see START_RUN_UP),
 // so nobody speeds up or slows down for no visible reason on the run-up.
 export const DRIFT_IN = [3.5, 6];
 // The launch: while a marble is on the start board its target is this many times the pace, and so is its push per
-// tick, so the pack shoots off the gate; once it leaves the board the governor brings it back to the track's pace.
+// tick, so the pack shoots off the gate; over the board's last LAUNCH_TAPER units the target eases back to the pace
+// (so the pack doesn't hit the first obstacle at full launch speed), and off the board the governor holds the pace.
 export const LAUNCH = 2;
+export const LAUNCH_TAPER = 2;
+// On the taper the governor closes the gap to the falling target this much faster (braking at most LAUNCH × PACE_MAX_DV
+// a tick), so the pack meets the first piece at about 1.1-1.4 times the pace instead of still at about 2.
+const TAPER_GAIN = 0.35;
+// The launch's target multiple at a spot (locate()'s answer): LAUNCH on the start board, easing to 1 over its last
+// LAUNCH_TAPER units, and 1 everywhere else, including the 0.3 past the board's end that locate() still gives the
+// start board (so a marble knocked back off the first obstacle isn't launched again).
+export function launchAt(here, launch) {
+  if (here.kind !== 'start' || launch === 1) return 1;
+  const u = Math.min(1, Math.max(0, (here.seg.L - here.along) / LAUNCH_TAPER));
+  return 1 + (launch - 1) * u * u * (3 - 2 * u);
+}
 const ZONE_GAIN = 0.35, ZONE_MAX_DV = 0.45;  // on a slow zone or boost pad: reach the new pace within a marble's length or so
 // Spiral governor (every spiral bowl): hold each marble near orbital speed for its radius and let it
 // creep inward at its own rate, so it laps the bowl and drops through at its own point.
@@ -56,9 +69,9 @@ const AHEAD = 0.55;                          // a marble closer than this in fro
 // closes the gap to the pace, or the launch (which pushes the front row twice as hard) would leave the rows behind.
 const FOLLOW_GAIN = 0.3;
 // The fan at the gate (fanOut): the clump's outside marbles are aimed at ±reach from the middle of the track by
-// the time the leader reaches the first piece (knocks leave them up to about 15% short), reckoned as the
-// run-up at the launch speed plus ramp seconds of getting up to it; spread is the ± sideways speed (units/s) each
-// marble adds of its own.
+// the time the leader reaches the first piece (knocks leave them up to about 15% short), reckoned as the run-up at the
+// launch speed (its taper at about the mean of the launch speed and the pace) plus ramp seconds of getting up to it;
+// spread is the ± sideways speed (units/s) each marble adds of its own.
 const FAN = { reach: 1.9, ramp: 0.3, spread: 0.3 };
 
 export const TRACK_IDS = Object.keys(TRACKS);
@@ -211,7 +224,9 @@ export class RaceSim {
     // where each is aimed: the clump scaled about its middle to span ±reach, centred on the track
     const lo = Math.min(...xs), hi = Math.max(...xs), mid = (lo + hi) / 2, k = hi > lo ? 2 * FAN.reach / (hi - lo) : 0;
     const course = this.course, gap = course.segments[1].startDist - Math.max(...this.bodies.map(b => course.progress(b.position)));
-    const T = gap / Math.max(this.launch * this.pace, 1) + FAN.ramp;
+    // (the last LAUNCH_TAPER units at about the mean of the launch speed and the pace)
+    const taper = Math.min(LAUNCH_TAPER, gap);
+    const T = (gap - taper) / Math.max(this.launch * this.pace, 1) + taper / Math.max((this.launch + 1) / 2 * this.pace, 1) + FAN.ramp;
     this.bodies.forEach((b, i) => {
       const v = (k * (xs[i] - mid) - xs[i]) / T + FAN.spread * (this.rand() - 0.5);
       b.velocity.set(right.x * v, right.y * v, right.z * v);
@@ -262,8 +277,11 @@ export class RaceSim {
       const here = course.locate(b.position), bowl = here.bowl;
       if (PACE > 0 && !bowl && here.y > -1.2 && here.y < 0.6) {
         // (a slow zone halves it, a boost pad doubles it)
-        const zone = course.paceAt(b.position), kick = here.kind === 'start' ? this.launch : 1;
-        let target = PACE * zone * kick * (1 + PACE_DRIFT * driftIn * Math.sin(t * s.paceF + s.paceP));
+        // (the launch: its push per tick is LAUNCH times as strong anywhere on the board proper, so the taper can brake)
+        const zone = course.paceAt(b.position), board = here.kind === 'start' && here.along < here.seg.L;
+        const kick = board ? this.launch : 1;
+        const launch = launchAt(here, this.launch);
+        let target = PACE * zone * launch * (1 + PACE_DRIFT * driftIn * Math.sin(t * s.paceF + s.paceP));
         const F = here.fwd, vf = b.velocity.x * F.x + b.velocity.z * F.z;
         // don't shove into the marble right in front: match its speed instead
         let inFront = Infinity;
@@ -275,10 +293,10 @@ export class RaceSim {
           if (ahead > 0 && ahead < AHEAD && side < 2 * MARBLE_R * 0.9 && Math.abs(o.position.y - b.position.y) < 0.3)
             inFront = Math.min(inFront, o.velocity.x * F.x + o.velocity.z * F.z);
         }
-        const follow = inFront <= target && here.kind === 'start';
+        const follow = inFront <= target && board;
         target = Math.min(target, inFront);
         const maxDv = (zone === 1 ? PACE_MAX_DV : ZONE_MAX_DV) * kick;
-        const gain = follow ? FOLLOW_GAIN : zone === 1 ? PACE_GAIN : ZONE_GAIN;
+        const gain = follow ? FOLLOW_GAIN : zone !== 1 ? ZONE_GAIN : board && launch < this.launch ? TAPER_GAIN : PACE_GAIN;
         const dv = Math.max(-maxDv, Math.min(maxDv, (target - vf) * gain));
         b.velocity.x += F.x * dv; b.velocity.z += F.z * dv;
       }
