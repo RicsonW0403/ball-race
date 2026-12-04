@@ -30,9 +30,12 @@ const PACE_GAIN = 0.1;                       // fraction of the speed gap closed
 const PACE_MAX_DV = 0.12;                    // max speed change per tick (caps the push at about 7 u/s²)
 const PACE_DRIFT = 0.12;                     // ± variation in each marble's target
 // Off the gate every marble gets the same target: the drift fades in over these seconds of the race (smoothly),
-// starting only after the pack has reached the first piece (about 2.3-2.7 s, see START_RUN_UP), so nobody
-// speeds up or slows down for no visible reason on the run-up.
+// starting only after the pack has reached the first piece (about 1.4-1.6 s with the launch, see START_RUN_UP),
+// so nobody speeds up or slows down for no visible reason on the run-up.
 export const DRIFT_IN = [3.5, 6];
+// The launch: while a marble is on the start board its target is this many times the pace, and so is its push per
+// tick, so the pack shoots off the gate; once it leaves the board the governor brings it back to the track's pace.
+export const LAUNCH = 2;
 const ZONE_GAIN = 0.35, ZONE_MAX_DV = 0.45;  // on a slow zone or boost pad: reach the new pace within a marble's length or so
 // Spiral governor (every spiral bowl): hold each marble near orbital speed for its radius and let it
 // creep inward at its own rate, so it laps the bowl and drops through at its own point.
@@ -49,9 +52,14 @@ const MAX_RISE = 1.1;
 const STACK_DY = 0.1;                        // centre this much higher than the other's = climbing
 const STACK_PUSH = 0.35;                     // sideways speed change per tick while stacked
 const AHEAD = 0.55;                          // a marble closer than this in front, in the same lane, blocks
-// The fan at the gate (fanOut): sideways speed per unit of distance from the clump's middle, and the ± spread
-// each marble adds of its own (both units/s).
-const FAN = { gain: 2.0, spread: 0.3 };
+// On the start board a marble held back by the one in front follows its speed this much faster than the governor
+// closes the gap to the pace, or the launch (which pushes the front row twice as hard) would leave the rows behind.
+const FOLLOW_GAIN = 0.3;
+// The fan at the gate (fanOut): the clump's outside marbles are aimed at ±reach from the middle of the track by
+// the time the leader reaches the first piece (knocks leave them up to about 15% short), reckoned as the
+// run-up at the launch speed plus ramp seconds of getting up to it; spread is the ± sideways speed (units/s) each
+// marble adds of its own.
+const FAN = { reach: 1.9, ramp: 0.3, spread: 0.3 };
 
 export const TRACK_IDS = Object.keys(TRACKS);
 
@@ -113,8 +121,10 @@ export class RaceSim {
   // log(e): optional telemetry for stalls, respawns and shortcuts.
   // track: the TRACKS key the course was drawn for (sets the levels, the pace, and the cut-off at the end of
   // its window, which only stops a race that won't fit anyway); none = the old course.
-  constructor({ seed, order, n = 7, track = null, levels = TRACKS[track]?.levels ?? RACE.levels, pace = TRACKS[track]?.pace ?? RACE.pace, scene = new THREE.Scene(), log = null }) {
+  // launch: the start board's pace multiple (LAUNCH; tests compare against 1).
+  constructor({ seed, order, n = 7, track = null, levels = TRACKS[track]?.levels ?? RACE.levels, pace = TRACKS[track]?.pace ?? RACE.pace, scene = new THREE.Scene(), log = null, launch = LAUNCH }) {
     this.seed = seed >>> 0;
+    this.launch = launch;
     this.cutoff = TRACKS[track]?.seconds[1] ?? RACE.timeout;
     this.order = order;
     this.pace = pace;
@@ -189,15 +199,21 @@ export class RaceSim {
     return sim;
   }
 
-  // The pool break: as the gate opens, each marble is given a sideways speed in proportion to how far it sits
-  // from the middle of the clump, plus a little of its own (the simulation's stream), rolling, so the pack opens
-  // out across the track on the run-up instead of leaving in a knot. Speeds along the track are untouched.
+  // The pool break: as the gate opens, each marble is given a sideways speed, rolling, so the pack opens out across
+  // the track on the run-up instead of leaving in a knot: the clump's outside marbles head for ±FAN.reach and the
+  // rest in proportion between them, in the time the leader takes down the run-up at the launch speed (so a faster
+  // launch fans out faster), plus a little of each marble's own (the simulation's stream). Aimed, not pushed out
+  // from the clump's middle, so a marble beside a rail is never driven into it (that squeezed it up the rail).
+  // Speeds along the track are untouched.
   fanOut() {
     const seg = this.course.startSeg, right = seg.right, up = new THREE.Vector3(0, 1, 0).applyQuaternion(seg.quat);
     const xs = this.bodies.map(b => new THREE.Vector3(b.position.x, b.position.y, b.position.z).sub(seg.origin).dot(right));
-    const mid = xs.reduce((a, b) => a + b, 0) / xs.length;
+    // where each is aimed: the clump scaled about its middle to span ±reach, centred on the track
+    const lo = Math.min(...xs), hi = Math.max(...xs), mid = (lo + hi) / 2, k = hi > lo ? 2 * FAN.reach / (hi - lo) : 0;
+    const course = this.course, gap = course.segments[1].startDist - Math.max(...this.bodies.map(b => course.progress(b.position)));
+    const T = gap / Math.max(this.launch * this.pace, 1) + FAN.ramp;
     this.bodies.forEach((b, i) => {
-      const v = FAN.gain * (xs[i] - mid) + FAN.spread * (this.rand() - 0.5);
+      const v = (k * (xs[i] - mid) - xs[i]) / T + FAN.spread * (this.rand() - 0.5);
       b.velocity.set(right.x * v, right.y * v, right.z * v);
       // rolling, not sliding: spin = up × velocity / radius
       const w = new THREE.Vector3().crossVectors(up, right).multiplyScalar(v / MARBLE_R);
@@ -246,20 +262,24 @@ export class RaceSim {
       const here = course.locate(b.position), bowl = here.bowl;
       if (PACE > 0 && !bowl && here.y > -1.2 && here.y < 0.6) {
         // (a slow zone halves it, a boost pad doubles it)
-        const zone = course.paceAt(b.position);
-        let target = PACE * zone * (1 + PACE_DRIFT * driftIn * Math.sin(t * s.paceF + s.paceP));
+        const zone = course.paceAt(b.position), kick = here.kind === 'start' ? this.launch : 1;
+        let target = PACE * zone * kick * (1 + PACE_DRIFT * driftIn * Math.sin(t * s.paceF + s.paceP));
         const F = here.fwd, vf = b.velocity.x * F.x + b.velocity.z * F.z;
         // don't shove into the marble right in front: match its speed instead
+        let inFront = Infinity;
         for (let j = 0; j < this.bodies.length; j++) {
           const o = this.bodies[j];
           if (j === i || st[j].finished) continue;
           const dx = o.position.x - b.position.x, dz = o.position.z - b.position.z;
           const ahead = dx * F.x + dz * F.z, side = Math.abs(dx * F.z - dz * F.x);
           if (ahead > 0 && ahead < AHEAD && side < 2 * MARBLE_R * 0.9 && Math.abs(o.position.y - b.position.y) < 0.3)
-            target = Math.min(target, o.velocity.x * F.x + o.velocity.z * F.z);
+            inFront = Math.min(inFront, o.velocity.x * F.x + o.velocity.z * F.z);
         }
-        const maxDv = zone === 1 ? PACE_MAX_DV : ZONE_MAX_DV;
-        const dv = Math.max(-maxDv, Math.min(maxDv, (target - vf) * (zone === 1 ? PACE_GAIN : ZONE_GAIN)));
+        const follow = inFront <= target && here.kind === 'start';
+        target = Math.min(target, inFront);
+        const maxDv = (zone === 1 ? PACE_MAX_DV : ZONE_MAX_DV) * kick;
+        const gain = follow ? FOLLOW_GAIN : zone === 1 ? PACE_GAIN : ZONE_GAIN;
+        const dv = Math.max(-maxDv, Math.min(maxDv, (target - vf) * gain));
         b.velocity.x += F.x * dv; b.velocity.z += F.z * dv;
       }
 

@@ -32,30 +32,36 @@ function onScreen(camera: any, pos: any, target: any, marbles: any[], right: any
   return marbles.flatMap((p) => [-1, 1].map((s) => p.clone().addScaledVector(right, s * MARBLE_R).project(camera)))
 }
 
-it('on a phone the chase camera shows the whole pack: every marble is on screen 1 s after GO', async () => {
+it('on a phone the chase camera shows the whole pack: every marble is on screen from 1 s after GO to the first piece', async () => {
   for (const [w, h] of [[390, 844], [360, 640]]) {
     const camera = new THREE.PerspectiveCamera(62, w / h, 0.05, 200) // the race camera in portrait
     for (const track of Object.keys(TRACKS)) for (const seed of [1, 2]) {
-      const { course, frames } = await race(track, seed, 1.1)
-      const fwd = course.startSeg.fwd, right = course.startSeg.right
+      const { course, frames } = await race(track, seed, 2)
+      const fwd = course.startSeg.fwd, right = course.startSeg.right, runUp = course.segments[1].startDist
       // the countdown view at GO, then eased toward the start view every frame, as the scene does
       const intro = introView(course, camera.aspect, false, 2.5)
       const camTarget = intro.target.clone(), camPos = intro.target.clone().add(intro.offset)
       const k = 1 - Math.exp(-REC_DT * 3.2)
-      for (const marbles of frames.slice(1, 61)) {
+      let f = 1, checked = 0
+      for (; f < frames.length; f++) {
+        const marbles = frames[f]
         const v = startView(course, marbles, fwd, camera)
         camTarget.lerp(v.target, k)
         camPos.lerp(v.target.clone().add(v.offset), k)
+        if (f < 60) continue
+        for (const p of onScreen(camera, camPos, camTarget, marbles, right)) {
+          expect(Math.abs(p.x), `${w}x${h} ${track} seed ${seed} at ${(f * REC_DT).toFixed(2)} s`).toBeLessThan(1)
+          expect(Math.abs(p.y)).toBeLessThan(1)
+          expect(p.z).toBeLessThan(1)
+        }
+        checked++
+        if (Math.max(...marbles.map((p: any) => course.progress(p))) >= runUp) break
       }
-      const marbles = frames[60]
-      for (const p of onScreen(camera, camPos, camTarget, marbles, right)) {
-        expect(Math.abs(p.x), `${w}x${h} ${track} seed ${seed}`).toBeLessThan(1)
-        expect(Math.abs(p.y)).toBeLessThan(1)
-        expect(p.z).toBeLessThan(1)
-      }
-      // (the plain chase framing, aimed at the centre of the pack, does not fit it on a phone)
+      expect(checked, `${w}x${h} ${track} seed ${seed}`).toBeGreaterThan(10) // (the run-up lasts past 1 s)
+      // (at the first piece, where the fan has spread the pack, the plain chase framing aimed at its centre does not fit it)
+      const marbles = frames[f]
       const plain = onScreen(camera, v0(marbles, course, fwd).add(chaseOffset(fwd, camera.aspect)), v0(marbles, course, fwd), marbles, right)
-      expect(plain.some((p: any) => Math.abs(p.x) > 1)).toBe(true)
+      expect(plain.some((p: any) => Math.abs(p.x) > 1), `${w}x${h} ${track} seed ${seed}`).toBe(true)
     }
   }
 })
@@ -92,10 +98,12 @@ it('off the gate the standings hold the gate order until the leader reaches the 
     // the same condition as the camera's start view: before the drift is in and while the leader is on the run-up
     for (const e of log) expect(e.hold, `${at} at ${e.t.toFixed(2)} s`).toBe(e.t < LEAD_CALLS_FROM && log.slice(0, log.indexOf(e) + 1).every((x) => x.lead < runUp))
     for (const e of log.filter((e) => e.hold)) expect(e.order, at).toEqual([1, 2, 3, 4, 5, 6, 7])
-    // at 1.5 s the clump is rows deep, so by progress it is not in gate order: the hold is what keeps it
-    const e15 = log[Math.round(1.5 / REC_DT)]
-    expect(e15.hold, at).toBe(true)
-    expect(e15.byProgress, at).not.toEqual([1, 2, 3, 4, 5, 6, 7])
+    // at 1 s (over halfway down the run-up at the launch speed) the clump is rows deep, so by progress it is
+    // not in gate order: the hold is what keeps it
+    const e1 = log[Math.round(1 / REC_DT)]
+    expect(e1.lead, at).toBeLessThan(runUp)
+    expect(e1.hold, at).toBe(true)
+    expect(e1.byProgress, at).not.toEqual([1, 2, 3, 4, 5, 6, 7])
     expect(log.at(-1)!.hold, at).toBe(false) // over by 6 s
   }
 })

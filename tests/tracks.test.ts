@@ -229,20 +229,24 @@ it('the same seed gives the same clump, other seeds other clumps', () => {
   }
 })
 
-it('a gentle release: in the first half second nobody jumps or leaves the board', async () => {
+it('a gentle release: nobody jumps on the run-up, and in the first half second nobody leaves the start board', async () => {
   for (const { track, seed, n, sim } of piles()) {
     const at = `${track} seed ${seed} n ${n}`, c = sim.course
-    // speed off the board (across its surface, not down the slope: rolling down at pace is 0.6 straight down)
-    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(c.startSeg.quat)
+    // speed off the board (square to its surface, not down the slope: rolling down at pace is 0.6 straight down),
+    // all the way down the run-up, so the fan can't squeeze a marble up a rail (up to the last half unit of the board:
+    // there the launched marbles meet the first piece at twice the pace, a spiral's entry wall say, and get knocked about)
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(c.startSeg.quat), end = -c.startSeg.L + 0.5
     let vy = 0, off = 0
     const keep = setInterval(() => {}, 1000)
     await sim.run({ sliceMs: 0, shouldStop: () => {
+      const early = sim.sim.frames.length * REC_DT <= 0.5 + 1e-9
+      let onBoard = 0
       for (const b of sim.bodies as any[]) {
-        vy = Math.max(vy, Math.abs(b.velocity.x * up.x + b.velocity.y * up.y + b.velocity.z * up.z))
         const l = c.locate(b.position)
-        if (l.kind !== 'start' || Math.abs(l.x) + MARBLE_R > TRACK_W / 2 + 0.05 || l.y > MARBLE_R + 0.1) off++   // (a rail gives a little)
+        if (l.kind === 'start' && l.z > end) { onBoard++; vy = Math.max(vy, Math.abs(b.velocity.x * up.x + b.velocity.y * up.y + b.velocity.z * up.z)) }
+        if (early && (l.kind !== 'start' || Math.abs(l.x) + MARBLE_R > TRACK_W / 2 + 0.05 || l.y > MARBLE_R + 0.1)) off++   // (a rail gives a little)
       }
-      return sim.sim.frames.length * REC_DT > 0.5
+      return !early && onBoard === 0
     } })
     clearInterval(keep)
     expect(vy, at).toBeLessThanOrEqual(0.6)
@@ -261,14 +265,18 @@ async function raceStart(track: string, seed: number, until: (sim: any) => boole
   return { sim, along: (sim.bodies as any[]).map((b) => c.progress(b.position)), across: (sim.bodies as any[]).map((b) => c.locate(b.position).x) }
 }
 
-it('the back rows are not left behind: at 1.6 s each has come at least 70% as far as the front ones', async () => {
+it('the back rows are not left behind: once the front ones have come 4 units, each has come at least 70% as far', async () => {
+  // (4 units down the run-up is where the front row was at 1.6 s before the launch; it is about 1.05 s now)
   for (const track of Object.keys(TRACKS)) for (const seed of [1, 2, 3]) {
-    const { sim, along } = await raceStart(track, seed, (sim) => sim.sim.frames.length > 1.6 * 60)
-    const c = sim.course, seg = c.startSeg
-    const z = (sim.slots as any[]).map((p) => local(seg, p).z), front = Math.min(...z)
-    const moved = along.map((d, i) => d - c.progress(sim.slots[i]))
-    const fronts = moved.filter((_, i) => z[i] < front + 0.02)
-    const ref = fronts.reduce((a, b) => a + b, 0) / fronts.length
+    const fronts = (sim: any) => {
+      const seg = sim.course.startSeg, z = (sim.slots as any[]).map((p) => local(seg, p).z), front = Math.min(...z)
+      const moved = (sim.bodies as any[]).map((b, i) => sim.course.progress(b.position) - sim.course.progress(sim.slots[i]))
+      const f = moved.filter((_, i) => z[i] < front + 0.02)
+      return { moved, ref: f.reduce((a, b) => a + b, 0) / f.length }
+    }
+    const { sim, along } = await raceStart(track, seed, (sim) => fronts(sim).ref >= 4)
+    const { moved, ref } = fronts(sim)
+    expect(Math.max(...along), `${track} seed ${seed}`).toBeLessThan(sim.course.segments[1].startDist) // (still on the run-up)
     for (const [i, d] of moved.entries()) expect(d, `${track} seed ${seed} marble ${i}`).toBeGreaterThanOrEqual(0.7 * ref)
     expect(Math.min(...along)).toBeGreaterThan(2) // and they are all under way
   }
@@ -288,7 +296,8 @@ it('a plain run-up after the gate: no zone or obstacle until the pack is under w
     for (const seed of [1, 2]) {
       const lead = (sim: any) => Math.max(...sim.bodies.map((b: any) => sim.course.progress(b.position)))
       const { sim, across } = await raceStart(track, seed, (sim) => lead(sim) >= sim.course.segments[1].startDist)
-      expect(sim.sim.frames.length / 60, `${track} seed ${seed}: reached the first piece`).toBeGreaterThan(2)
+      // (the run-up takes about 1.45-1.6 s at the launch speed)
+      expect(sim.sim.frames.length / 60, `${track} seed ${seed}: reached the first piece`).toBeGreaterThan(1.25)
       expect(Math.max(...across) - Math.min(...across)).toBeGreaterThan(0.75 * (TRACK_W - 2 * MARBLE_R))
     }
   }
