@@ -49,6 +49,9 @@ const MAX_RISE = 1.1;
 const STACK_DY = 0.1;                        // centre this much higher than the other's = climbing
 const STACK_PUSH = 0.35;                     // sideways speed change per tick while stacked
 const AHEAD = 0.55;                          // a marble closer than this in front, in the same lane, blocks
+// The fan at the gate (fanOut): sideways speed per unit of distance from the clump's middle, and the ± spread
+// each marble adds of its own (both units/s).
+const FAN = { gain: 2.0, spread: 0.3 };
 
 export const TRACK_IDS = Object.keys(TRACKS);
 
@@ -164,6 +167,7 @@ export class RaceSim {
     const sim = (this.sim = { frames, events, st, duration: 0, firstT: null, wallMs: 0 });
 
     course.removeGateBody();
+    this.fanOut();
     record();
     const wall0 = performance.now();
     let sliceStart = wall0;
@@ -183,6 +187,22 @@ export class RaceSim {
     sim.wallMs = Math.round(performance.now() - wall0);
     sim.rank = this.rank();
     return sim;
+  }
+
+  // The pool break: as the gate opens, each marble is given a sideways speed in proportion to how far it sits
+  // from the middle of the clump, plus a little of its own (the simulation's stream), rolling, so the pack opens
+  // out across the track on the run-up instead of leaving in a knot. Speeds along the track are untouched.
+  fanOut() {
+    const seg = this.course.startSeg, right = seg.right, up = new THREE.Vector3(0, 1, 0).applyQuaternion(seg.quat);
+    const xs = this.bodies.map(b => new THREE.Vector3(b.position.x, b.position.y, b.position.z).sub(seg.origin).dot(right));
+    const mid = xs.reduce((a, b) => a + b, 0) / xs.length;
+    this.bodies.forEach((b, i) => {
+      const v = FAN.gain * (xs[i] - mid) + FAN.spread * (this.rand() - 0.5);
+      b.velocity.set(right.x * v, right.y * v, right.z * v);
+      // rolling, not sliding: spin = up × velocity / radius
+      const w = new THREE.Vector3().crossVectors(up, right).multiplyScalar(v / MARBLE_R);
+      b.angularVelocity.set(w.x, w.y, w.z);
+    });
   }
 
   // Body indices in finishing order: finishers by time, then the rest by how far they got.

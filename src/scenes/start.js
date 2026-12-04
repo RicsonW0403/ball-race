@@ -1,37 +1,35 @@
 // How the start of a race is shown: the betting view and countdown, then the first seconds after GO.
-// The marbles wait in a loose pile behind the gate (Course.pileSlots) and leave it at the same pace (DRIFT_IN in
-// src/sim/core.js). Until the drift is in there are no lead-change calls, and on the run-up the chase camera
-// stands back far enough to show the whole pack. While the pack is level (from GO only if the pile is less than a
-// marble's width deep, which is rare) the standings hold the gate order (the marbles' numbers). Plain functions
-// and small classes, so the tests can run them without a page.
+// The marbles wait in a clump behind the gate (Course.pileSlots) and fan out across the track as it opens
+// (RaceSim.fanOut). Until the leader reaches the first piece (the end of the run-up), and at most until the drift
+// is in (DRIFT_IN in src/sim/core.js), the scene holds the start: the standings keep the gate order (the marbles'
+// numbers) and the chase camera stands back far enough to show the whole pack. No lead-change calls before the
+// drift is in. Plain functions and small classes, so the tests can run them without a page.
 import * as THREE from 'three';
 import { DRIFT_IN } from '../sim/core.js';
 import { MARBLE_R } from '../track.js';
 
-// The pack is level until two marbles are this far apart along the course (a marble's width). Once it has
-// spread it stays spread.
-export const LEVEL_GAP = 2 * MARBLE_R;
 // No lead-change calls before every marble's pace has its full drift.
 export const LEAD_CALLS_FROM = DRIFT_IN[1];
 
+// The start hold. runUpEnd: progress where the first piece begins (course.segments[1].startDist).
 export class StartPhase {
-  constructor() { this.level = true; }
-  // marbles: [{ progress, finished }]. Returns whether the pack is still level.
-  update(marbles) {
-    if (!this.level) return false;
-    const p = marbles.filter(m => !m.finished).map(m => m.progress);
-    if (p.length < marbles.length || Math.max(...p) - Math.min(...p) >= LEVEL_GAP) this.level = false;
-    return this.level;
+  constructor(runUpEnd) { this.runUpEnd = runUpEnd; this.hold = true; }
+  // marbles: [{ progress, finished }]; time: seconds since GO. Returns whether the start is still held; once
+  // over, it stays over.
+  update(marbles, time) {
+    if (!this.hold) return false;
+    if (time >= LEAD_CALLS_FROM || marbles.some(m => m.finished || m.progress >= this.runUpEnd)) this.hold = false;
+    return this.hold;
   }
-  // Lead-change calls are open once the pack has spread and the drift is in.
-  callsOpen(time) { return !this.level && time >= LEAD_CALLS_FROM; }
+  // Lead-change calls are open once the drift is in (the hold is over by then).
+  callsOpen(time) { return !this.hold && time >= LEAD_CALLS_FROM; }
 }
 
-// The standings: finishers by place, then by how far each marble has got; while the pack is level, in gate order
-// (by number). marbles: [{ def: { no }, place, progress, finished }], listed in finishing order (race.js), so
-// marbles exactly level (a pile's front row leaves the gate side by side) go by number too, never by that order.
-export function standings(marbles, level) {
-  if (level) return [...marbles].sort((a, b) => a.def.no - b.def.no);
+// The standings: finishers by place, then by how far each marble has got; while the start is held (hold), in gate
+// order (by number). marbles: [{ def: { no }, place, progress, finished }], listed in finishing order (race.js), so
+// marbles exactly level (the clump's front row leaves the gate side by side) go by number too, never by that order.
+export function standings(marbles, hold) {
+  if (hold) return [...marbles].sort((a, b) => a.def.no - b.def.no);
   return [...marbles].sort((a, b) => {
     if (a.finished && b.finished) return a.place - b.place;
     if (a.finished) return -1;
@@ -53,13 +51,13 @@ export class LeadCalls {
 }
 
 // How far the betting view and the countdown stand back from the start, [portrait, 16:9 landscape]: far enough
-// that the pile (up to the whole 4.5 between the rails) fits the screen (and, betting, the room beside the panel).
+// that the clump (it can sit against either rail) fits the screen (and, betting, the room beside the panel).
 const INTRO_ZOOM = [2.3, 1.75];
 
-// The betting view (betting = true) and the countdown: look back up at the pile from downhill, swaying
+// The betting view (betting = true) and the countdown: look back up at the clump from downhill, swaying
 // slowly from side to side (t: seconds of sway). High enough to see over the first obstacles; in portrait the aim
-// drops so the pile sits above the betting sheet, in landscape it shifts right so the pile sits left of the panel.
-// zoom: the whole view pulled back from the pile.
+// drops so the clump sits above the betting sheet, in landscape it shifts right so the clump sits left of the panel.
+// zoom: the whole view pulled back from the clump.
 export function introView(course, aspect, betting, t) {
   const seg = course.startSeg, s = seg.origin, zoom = aspect < 1 ? INTRO_ZOOM[0] : INTRO_ZOOM[1] * Math.max(1, 16 / 9 / aspect);
   const drop = (betting && aspect < 1 ? 1.75 : 0.2) * zoom, side = betting && aspect >= 1 ? -1.1 * INTRO_ZOOM[1] : 0, dist = (aspect < 1 ? 3.3 : 2.6) * zoom;

@@ -47,13 +47,13 @@ const TURN_R = TRACK_W / 2 + 0.9;        // hairpin centreline radius (inner wal
 const TURN_DROP = 2.0 * TURN_R / 2.4,   // same descent rate as the original 2.4-radius hairpin
   TURN_BANK = THREE.MathUtils.degToRad(8);
 const PLAIN_SLOPE = 14;
-export const GATE_Z = -1.2;              // the starting gate's position on the start board (the pile waits just behind it)
+export const GATE_Z = -1.2;              // the starting gate's position on the start board (the clump waits just behind it)
 // The start board runs on past the gate as a plain run-up (DIMS.start), so the pack is under way before the
 // first piece: about 2.5 s from the gate, and the pace drift (src/sim/core.js) only starts to fade in after that.
 export const START_RUN_UP = DIMS.start[0] + GATE_Z;
 const GATE_T = 0.06;                     // half the gate collider's depth: its uphill face is at GATE_Z + GATE_T
 const PEN_BACK = 0.025;                  // the back rail's downhill face, the far end of the pen behind the gate
-const PILE_SPAN = 0.55;                  // a pile of n marbles spans at least (n - 1) × this across the pen (7: 3.3 of 4.1)
+const CLUMP_ROOM = 0.8;                  // the clump's mouth stays this far inside the rails (a clump of 7 spans about 1.2-1.6)
 const OBST_H = 0.42;                     // obstacle height: taller than a marble (0.4), so marbles can't hop them
 // [start, end] of each speed zone's strip, in distance along its board
 const ZONE_STRIP = { slow: [1.5, 5.5], boost: [1.5, 6.5] };
@@ -366,74 +366,100 @@ export class Course {
   }
 
   // The pen the marbles wait in: the start board between the gate's uphill face and the back rail, rail to rail.
-  // center: its middle at a waiting marble's height (world coordinates); halfWidth across, depth along the board.
-  // Draws nothing from the course's stream.
+  // center: its middle at a waiting marble's height (world coordinates); halfWidth across, depth along the board;
+  // mouth: where the lift tips the marbles in, at the back of the pen above the clump (world coordinates; the
+  // clump already laid, or one of seven).
   startPen() {
-    const seg = this.startSeg, front = GATE_Z + GATE_T;
-    return { center: new THREE.Vector3(0, MARBLE_R + 0.01, (front + PEN_BACK) / 2).applyQuaternion(seg.quat).add(seg.origin),
-      halfWidth: TRACK_W / 2, depth: PEN_BACK - front };
+    const seg = this.startSeg, front = GATE_Z + GATE_T, w = v => v.applyQuaternion(seg.quat).add(seg.origin);
+    const clump = this.clumps?.values().next().value ?? this.clump(7);
+    return { center: w(new THREE.Vector3(0, MARBLE_R + 0.01, (front + PEN_BACK) / 2)), halfWidth: TRACK_W / 2, depth: PEN_BACK - front,
+      mouth: w(new THREE.Vector3(clump.mouth, MARBLE_R + 0.01, PEN_BACK - MARBLE_R)) };
   }
 
-  // Where n marbles wait: a loose pile in the pen, as if tipped in one at a time and rolled down the start board
-  // against the gate. Each is dropped at a random spot across the pen and slides straight downhill until it
-  // touches the gate or a marble already there; one that would stop right behind another (less than a radius to
-  // its side, balanced on it) is nudged off to one side (by a radius or a little more) and slides on. So the front
-  // marbles touch the gate and the rest lie behind them in a few uneven rows. A pile that leaves much of the
-  // pen's width empty is tipped again (PILE_SPAN), so the field still fans out across the first piece.
-  // Slot i is the i-th marble in. Draws from the course's stream, so it is called once per course (RaceSim does),
-  // after build. Only + - * / and sqrt, so every engine agrees.
+  // Where n marbles wait: one tight clump behind the gate, like marbles tipped from a lift. See clump().
+  // The same slots every time it is asked (fresh vectors).
   pileSlots(n) {
-    const need = PILE_SPAN * (n - 1);
-    let best = null;
-    for (let tries = 0; tries < 20; tries++) {
-      const pile = this.tipPile(n), xs = pile.map(p => p.x), span = Math.max(...xs) - Math.min(...xs);
-      if (!best || span > best.span) best = { pile, span };
-      if (span >= need) break;
-    }
     const seg = this.startSeg;
-    return best.pile.map(p => new THREE.Vector3(p.x, MARBLE_R + 0.01, p.z).applyQuaternion(seg.quat).add(seg.origin));
+    return this.clump(n).slots.map(p => new THREE.Vector3(p.x, MARBLE_R + 0.01, p.z).applyQuaternion(seg.quat).add(seg.origin));
   }
 
-  // One tip of the pile (see pileSlots): [{ x, z }] on the start board.
-  tipPile(n) {
-    const R = MARBLE_R, D = 2 * R + 0.005;   // centre to centre for marbles that touch (with a hair of clearance)
-    const front = GATE_Z + GATE_T + R + 0.005, back = PEN_BACK - R - 0.005, W = TRACK_W / 2 - R - 0.005;
-    const placed = [];
-    // slide from the back of the pen down to the first thing in the way: { z, by } (by: the marble it stops against)
-    const slide = x => {
-      let z = front, by = null;
-      for (const p of placed) {
-        const dx = x - p.x;
-        if (dx * dx >= D * D) continue;
-        const zc = p.z + Math.sqrt(D * D - dx * dx);
-        if (zc > z) { z = zc; by = p; }
+  // The clump, in start-board coordinates: { mouth (x), slots: [{ x, z }] }. The mouth is drawn anywhere across
+  // the pen that leaves the clump room inside the rails; each marble is tipped in within a radius of it, so it
+  // always meets the marbles already there, then slides down the board toward the gate, and on meeting a marble
+  // rolls round it downhill until it rests against two marbles, or a marble and the gate or a rail (settle()).
+  // So the marbles pack into two or three staggered rows, the front ones on the gate, none balanced on a single
+  // neighbour. Slot i is the i-th marble in. Computed once per course and field size from the course's stream
+  // (the first time it is asked, which RaceSim does right after build); only + - * / and sqrt, so every engine
+  // agrees.
+  clump(n) {
+    this.clumps ??= new Map();
+    if (this.clumps.has(n)) return this.clumps.get(n);
+    const back = PEN_BACK - MARBLE_R - 0.005, W = TRACK_W / 2 - MARBLE_R - 0.005;
+    let c = null;
+    for (let tries = 0; tries < 10; tries++) {
+      const mouth = this.rnd(-W + CLUMP_ROOM, W - CLUMP_ROOM), slots = [];
+      for (let i = 0; i < n; i++) {
+        const x = mouth + this.rnd(-MARBLE_R, MARBLE_R), side = this.rand() < 0.5 ? -1 : 1;
+        slots.push(this.settle(slots, x, side));
       }
-      return { z, by };
+      c = { mouth, slots };
+      if (slots.every(p => p.z <= back)) break;   // (a clump that won't fit the pen is tipped again)
+    }
+    this.clumps.set(n, c);
+    return c;
+  }
+
+  // Where a marble dropped at x comes to rest among the placed ones ([{ x, z }], start-board coordinates).
+  // side: which way it rolls off a marble it lands dead centre on.
+  settle(placed, x, side) {
+    const R = MARBLE_R, D = 2 * R + 0.005, DD = D * D, EPS = 1e-9;   // D: centre to centre when touching (a hair of clearance)
+    const front = GATE_Z + GATE_T + R + 0.005, W = TRACK_W / 2 - R - 0.005;
+    // slide straight down from x to the first marble in the way, or the gate
+    const fall = x => {
+      let z = front;
+      for (const q of placed) {
+        const dx = x - q.x;
+        if (dx * dx < DD - EPS) z = Math.max(z, q.z + Math.sqrt(DD - dx * dx));
+      }
+      return z;
     };
-    for (let i = 0; i < n; i++) {
-      let x = this.rnd(-W, W), at = slide(x);
-      const side = this.rand() < 0.5 ? -1 : 1, nudge = this.rnd(R, 1.25 * R);
-      for (let tries = 0; tries < 8; tries++) {
-        if (at.by && Math.abs(x - at.by.x) < R) {
-          // balanced right behind one: off to the side it already leans to (or a coin's side), inside the walls
-          const s = x === at.by.x ? side : Math.sign(x - at.by.x);
-          x = at.by.x + s * nudge;
-          if (Math.abs(x) > W) x = at.by.x - s * nudge;
-          at = slide(x);
-        } else if (at.z > back) {   // the pen is full here: drop it somewhere else
-          x = this.rnd(-W, W);
-          at = slide(x);
-        } else break;
+    let z = fall(x);
+    for (let step = 0; step < 60 && z > front; step++) {
+      // what it touches here, and a marble it can roll down round without pushing into another or a rail
+      const touch = placed.filter(q => { const dx = x - q.x, dz = z - q.z; return dx * dx + dz * dz < DD + 1e-7; });
+      let pivot = null, s = 0;
+      for (const q of touch) {
+        const rx = x - q.x, rz = z - q.z;
+        if (rz < EPS) continue;   // level with it or below: it holds nothing up
+        const sq = rx > EPS ? 1 : rx < -EPS ? -1 : side, tx = sq * rz, tz = -sq * rx;   // tangent, downhill
+        const blocked = touch.some(o => o !== q && tx * (o.x - x) + tz * (o.z - z) > EPS) || (Math.abs(x) >= W - EPS && tx * x > EPS);
+        if (!blocked) { pivot = q; s = sq; break; }
       }
-      if (at.z > back) {   // (never with 7: then the lowest spot across the pen)
-        for (let k = 0; k <= 80; k++) {
-          const xk = -W + 2 * W * k / 80, ak = slide(xk);
-          if (ak.z < at.z) { x = xk; at = ak; }
+      if (!pivot) {
+        if (touch.some(q => z - q.z >= EPS)) break;   // held by two (or a marble and a rail): it rests here
+        z = fall(x); continue;                        // only level neighbours: it slides on down
+      }
+      // roll round the pivot along x = p.x + s*u, z = p.z + sqrt(D² - u²) from here to level with it, stopping at the
+      // first marble or rail on the way
+      const p = pivot, u0 = s * (x - p.x);
+      let best = D, hit = false;
+      const uWall = W - s * p.x;
+      if (uWall > u0 + EPS && uWall < best) { best = uWall; hit = true; }
+      for (const q of placed) {
+        if (q === p || touch.includes(q)) continue;
+        const mx = (q.x - p.x) / 2, mz = (q.z - p.z) / 2, m2 = mx * mx + mz * mz;
+        if (m2 >= DD) continue;
+        const h = Math.sqrt((DD - m2) / m2);   // half-chord over half the distance between the centres
+        for (const k of [-1, 1]) {
+          const ix = mx - k * h * mz, iz = mz + k * h * mx, u = s * ix;   // a point at D from both, relative to p
+          if (iz >= 0 && u > u0 + EPS && u <= best) { best = u; hit = true; }
         }
       }
-      placed.push({ x, z: at.z });
+      x = p.x + s * best;
+      z = p.z + Math.sqrt(Math.max(0, DD - best * best));
+      if (!hit) z = fall(x);   // rolled off its side: slides on down
     }
-    return placed;
+    return { x, z: Math.max(z, front) };
   }
 
   // Physics and visuals are split: the pre-simulation drops the collider at t=0, playback lifts the stick at GO.

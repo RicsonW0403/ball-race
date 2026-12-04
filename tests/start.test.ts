@@ -1,5 +1,5 @@
-// How the start is shown: off the gate the chase camera frames the whole pack on a phone, nobody is called the new
-// leader over a few millimetres, and while the pack is level the standings hold the gate order.
+// How the start is shown: off the gate, while the pack is on the run-up, the chase camera frames the whole pack on
+// a phone, the standings hold the gate order, and nobody is called the new leader over a few millimetres.
 
 import { expect, it } from 'vitest'
 // @ts-expect-error no types for three
@@ -71,24 +71,32 @@ it('in landscape the start view is the plain chase view: the pack already fits',
 
 /** Replay a race at 60 Hz as the scene does: progress per marble, the start phase, the standings and lead calls. */
 function commentary(course: any, frames: any[][]) {
-  const start = new StartPhase(), calls = new LeadCalls(), out: { t: number; level: boolean; order: number[]; call: boolean }[] = []
+  const start = new StartPhase(course.segments[1].startDist), calls = new LeadCalls()
+  const out: { t: number; hold: boolean; order: number[]; byProgress: number[]; lead: number; call: boolean }[] = []
   frames.forEach((ps, f) => {
     const t = f * REC_DT
-    const marbles = ps.map((p, i) => ({ no: i + 1, progress: course.progress(p), finished: false }))
-    const level = start.update(marbles)
-    const order = level ? marbles.map((m) => m.no) : [...marbles].sort((a, b) => b.progress - a.progress).map((m) => m.no)
-    out.push({ t, level, order, call: calls.update(t, order[0], start.callsOpen(t)) })
+    const marbles = ps.map((p, i) => ({ def: { no: i + 1 }, place: i + 1, progress: course.progress(p), finished: false }))
+    const hold = start.update(marbles, t)
+    const order = standings(marbles, hold).map((m: any) => m.def.no)
+    out.push({ t, hold, order, byProgress: standings(marbles, false).map((m: any) => m.def.no), lead: Math.max(...marbles.map((m) => m.progress)), call: calls.update(t, order[0], start.callsOpen(t)) })
   })
   return out
 }
 
-it('no lead-change call while the pack is level, and the standings hold the gate order until it spreads', async () => {
+it('off the gate the standings hold the gate order until the leader reaches the first piece, and nobody is called the new leader', async () => {
   for (const track of Object.keys(TRACKS)) for (const seed of [1, 2, 3]) {
+    const at = `${track} seed ${seed}`
     const { course, frames } = await race(track, seed, 6)
-    const log = commentary(course, frames)
-    expect(log.filter((e) => e.call && e.t < LEAD_CALLS_FROM), `${track} seed ${seed}`).toEqual([])
-    for (const e of log.filter((e) => e.level)) expect(e.order).toEqual([1, 2, 3, 4, 5, 6, 7])
-    expect(log.at(-1)!.level).toBe(false) // and spread by 6 s
+    const log = commentary(course, frames), runUp = course.segments[1].startDist
+    expect(log.filter((e) => e.call && e.t < LEAD_CALLS_FROM), at).toEqual([])
+    // the same condition as the camera's start view: before the drift is in and while the leader is on the run-up
+    for (const e of log) expect(e.hold, `${at} at ${e.t.toFixed(2)} s`).toBe(e.t < LEAD_CALLS_FROM && log.slice(0, log.indexOf(e) + 1).every((x) => x.lead < runUp))
+    for (const e of log.filter((e) => e.hold)) expect(e.order, at).toEqual([1, 2, 3, 4, 5, 6, 7])
+    // at 1.5 s the clump is rows deep, so by progress it is not in gate order: the hold is what keeps it
+    const e15 = log[Math.round(1.5 / REC_DT)]
+    expect(e15.hold, at).toBe(true)
+    expect(e15.byProgress, at).not.toEqual([1, 2, 3, 4, 5, 6, 7])
+    expect(log.at(-1)!.hold, at).toBe(false) // over by 6 s
   }
 })
 
