@@ -9,6 +9,7 @@
 // headless browser has loaded.
 // Usage: node tools/remote-test.mjs [shotsPrefix]   (`npm run dev -- --port 5199` with DATABASE_URL set, so the dev server runs the rooms)
 import { chromium } from 'playwright';
+import { liftTimes } from '../src/scenes/elevator.js';
 const shots = process.argv[2];
 const URL = 'http://localhost:5199/ball-race';
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
@@ -145,7 +146,7 @@ check('results balance matches the server', shown === server, { shown, server })
 const first = await a.evaluate(() => __game.round.id);
 await a.waitForFunction(id => __game.round?.id !== id && __game.view.round.phase === 'betting' && __game.race.ride, first, { timeout: 60000, polling: 250 });
 const win = await a.evaluate(() => ({ bet: __game.view.round.rules.bet_seconds, n: __game.race.lineup.length }));
-const liftStart = Math.max(0, win.bet - 1.5 - Math.min(12, 1.6 * win.n + 4));   // (src/scenes/elevator.js liftTimes)
+const { start: liftStart, end: liftEnd } = liftTimes(win.bet, win.n);
 const c = await open();   // (in the lobby: software rendering takes a while to load the page)
 await c.waitForSelector(`.room-card[data-id="${roomId}"]`, { timeout: 20000 });
 await a.waitForFunction(s => __game.race.rideClock() >= s, liftStart - 4, { timeout: 90000, polling: 100 });
@@ -168,6 +169,62 @@ check(`a player joining mid-window sees the ride where one there from the start 
   gap < 0.3 && moved > 0 && home < win.n && Math.abs(pa2.t - pc2.t) < 0.3, { gap, moved, home, ta: pa2.t, tc: pc2.t });
 check('and both show their marbles where their clock puts them', pa2.shown && pc2.shown, { a: pa2.shown, c: pc2.shown });
 if (shots) await c.screenshot({ path: `${shots}_join.png` });
+
+// a player who opens the room late in the window, with marbles already delivered, finds them in the pile on the first
+// frames (not restarted from the tray), the rest where the clock puts them, and both where a player there from the
+// start sees them. (c goes back to the lobby and enters again: its first entry above has loaded the page, which under
+// software rendering takes several seconds, longer than the lift leaves.)
+await c.click('#back-btn');
+await c.waitForSelector(`.room-card[data-id="${roomId}"]`, { timeout: 20000 });
+// when the second marble reaches its slot (src/scenes/elevator.js rideTimes, on a's course); the last arrives at liftEnd
+const joinAt = await a.evaluate(async () => {
+  const { rideTimes } = await import('/src/scenes/elevator.js');
+  const r = __game.race;
+  return rideTimes(r.course, r.lineup.length, 1, r.ride.betSeconds).slot + 0.3;
+});
+const late = await a.waitForFunction(s => __game.race.rideClock() >= s && __game.view.round.phase === 'betting', joinAt, { timeout: 90000, polling: 50 }).then(() => true, () => false);
+check(`the round reaches ${joinAt.toFixed(2)} s, two marbles delivered (the lift ends at ${liftEnd} s), for a late join`, late, null);
+if (late) {
+  // c records its first frames in the room: the ride clock, each marble, and where the clock and the pile put it
+  await c.evaluate(async () => {
+    const { elevatorPose, rideTimes } = await import('/src/scenes/elevator.js');
+    const old = __game.race.token;
+    window.__first = new Promise(done => {
+      const frames = [];
+      const f = () => {
+        const r = __game.race;
+        if (__game.round && r.token !== old && r.ride && r.preview.length) {
+          const n = r.preview.length, bet = r.ride.betSeconds;
+          // (the server's time when this pose was taken: from when this page's ride started, not from the round)
+          frames.push({ t: r.rideT, server: r.ride.openedAt + r.rideT * 1000 + (Date.now() + __game.offset - performance.now()), marbles: r.preview.map((m, i) => ({
+            p: m.mesh.position.toArray(), slot: r.raceSim.slots[i].toArray(), pose: elevatorPose(r.course, r.raceSim.slots, i, r.rideT, bet).toArray(),
+            delivered: rideTimes(r.course, n, i, bet).slot <= r.rideT })) });
+        }
+        if (frames.length >= 3) done(frames); else requestAnimationFrame(f);
+      };
+      requestAnimationFrame(f);
+    });
+  });
+  await c.click(`.room-card[data-id="${roomId}"]`);
+  const frames = await c.evaluate(() => window.__first);
+  // where a (there from the start) has each marble at the same server times, on its own clock
+  const there = await a.evaluate(async Ts => {
+    const { elevatorPose } = await import('/src/scenes/elevator.js');
+    const r = __game.race;
+    return Ts.map(T => { const t = (performance.now() + (T - (Date.now() + __game.offset)) - r.ride.openedAt) / 1000;
+      return r.preview.map((_, i) => elevatorPose(r.course, r.raceSim.slots, i, t, r.ride.betSeconds).toArray()); });
+  }, frames.map(f => f.server));
+  const D = (x, y) => Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
+  const delivered = frames[0].marbles.filter(m => m.delivered).length;
+  const offPile = Math.max(...frames.flatMap(f => f.marbles.filter(m => m.delivered).map(m => D(m.p, m.slot))));
+  const offClock = Math.max(...frames.flatMap(f => f.marbles.map(m => D(m.p, m.pose))));
+  const apart = Math.max(...frames.flatMap((f, k) => f.marbles.map((m, i) => D(m.p, there[k][i]))));
+  check(`a late joiner (${frames[0].t.toFixed(2)} s in) finds the ${delivered} marbles already delivered in the pile on its first frames (within 0.3: ${offPile.toFixed(3)}), some still riding`,
+    delivered >= 2 && delivered < win.n && offPile < 0.3, { delivered, offPile, t: frames.map(f => f.t) });
+  check(`and every marble where the clock puts it (${offClock.toExponential(1)})`, offClock < 1e-6, offClock);
+  check(`and where the player there from the start has it (within 0.3: ${apart.toFixed(3)})`, apart < 0.3, apart);
+  if (shots) await c.screenshot({ path: `${shots}_late.png` });
+}
 await c.close();
 check('no page errors', !a.errs.length && !b.errs.length && !c.errs.length, [...a.errs, ...b.errs, ...c.errs]);
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');
