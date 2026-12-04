@@ -1,5 +1,5 @@
-// How the start is shown while the pack is level: the chase camera frames the whole row on a phone, the
-// standings hold the gate order, and nobody is called the new leader over a few millimetres.
+// How the start is shown: off the gate the chase camera frames the whole pack on a phone, nobody is called the new
+// leader over a few millimetres, and while the pack is level the standings hold the gate order.
 
 import { expect, it } from 'vitest'
 // @ts-expect-error no types for three
@@ -12,7 +12,7 @@ import { MARBLE_R } from '../src/track.js'
 // @ts-expect-error plain JS module
 import { rng } from '../src/rng.js'
 // @ts-expect-error plain JS module
-import { chaseOffset, introView, LEAD_CALLS_FROM, LeadCalls, StartPhase, startView } from '../src/scenes/start.js'
+import { chaseOffset, introView, LEAD_CALLS_FROM, LeadCalls, StartPhase, standings, startView } from '../src/scenes/start.js'
 
 /** Race a drawn course for `seconds` (or to the end) and return the course and the recorded frames. */
 async function race(track: string, seed: number, seconds = Infinity) {
@@ -32,7 +32,7 @@ function onScreen(camera: any, pos: any, target: any, marbles: any[], right: any
   return marbles.flatMap((p) => [-1, 1].map((s) => p.clone().addScaledVector(right, s * MARBLE_R).project(camera)))
 }
 
-it('on a phone the chase camera shows the whole level row: every marble is on screen 1 s after GO', async () => {
+it('on a phone the chase camera shows the whole pack: every marble is on screen 1 s after GO', async () => {
   for (const [w, h] of [[390, 844], [360, 640]]) {
     const camera = new THREE.PerspectiveCamera(62, w / h, 0.05, 200) // the race camera in portrait
     for (const track of Object.keys(TRACKS)) for (const seed of [1, 2]) {
@@ -53,7 +53,7 @@ it('on a phone the chase camera shows the whole level row: every marble is on sc
         expect(Math.abs(p.y)).toBeLessThan(1)
         expect(p.z).toBeLessThan(1)
       }
-      // (the plain chase framing, aimed at the centre of the row, does not fit it on a phone)
+      // (the plain chase framing, aimed at the centre of the pack, does not fit it on a phone)
       const plain = onScreen(camera, v0(marbles, course, fwd).add(chaseOffset(fwd, camera.aspect)), v0(marbles, course, fwd), marbles, right)
       expect(plain.some((p: any) => Math.abs(p.x) > 1)).toBe(true)
     }
@@ -61,7 +61,7 @@ it('on a phone the chase camera shows the whole level row: every marble is on sc
 })
 const v0 = (marbles: any[], course: any, fwd: any) => startView(course, marbles, fwd, new THREE.PerspectiveCamera(62, 0.5, 0.05, 200)).target.clone()
 
-it('in landscape the start view is the plain chase view: the row already fits', async () => {
+it('in landscape the start view is the plain chase view: the pack already fits', async () => {
   const { course, frames } = await race('short', 3, 1.1)
   for (const [w, h] of [[844, 390], [1280, 800]]) {
     const v = startView(course, frames[60], course.startSeg.fwd, new THREE.PerspectiveCamera(48, w / h, 0.05, 200))
@@ -88,9 +88,19 @@ it('no lead-change call while the pack is level, and the standings hold the gate
     const log = commentary(course, frames)
     expect(log.filter((e) => e.call && e.t < LEAD_CALLS_FROM), `${track} seed ${seed}`).toEqual([])
     for (const e of log.filter((e) => e.level)) expect(e.order).toEqual([1, 2, 3, 4, 5, 6, 7])
-    expect(log[Math.round(1.5 / REC_DT)].level).toBe(true) // level for the first seconds
     expect(log.at(-1)!.level).toBe(false) // and spread by 6 s
   }
+})
+
+// The race lists its marbles in finishing order, and a pile's front row leaves the gate exactly level: a tie must
+// not fall back to that order, or the standings would give the result away.
+it('marbles exactly level are listed by number, never in finishing order', () => {
+  const m = (no: number, place: number, progress: number, finished = false) => ({ def: { no }, place, progress, finished })
+  const field = [m(5, 1, 3), m(2, 2, 3), m(7, 3, 3.5), m(4, 4, 3), m(1, 5, 2)] // in finishing order
+  expect(standings(field, false).map((x: any) => x.def.no)).toEqual([7, 2, 4, 5, 1])
+  expect(standings(field, true).map((x: any) => x.def.no)).toEqual([1, 2, 4, 5, 7]) // level: gate order
+  const done = [m(5, 1, 0, true), m(2, 2, 9), m(7, 3, 0, true)]
+  expect(standings(done, false).map((x: any) => x.def.no)).toEqual([5, 7, 2]) // finishers first, by place
 })
 
 it('lead changes are still called once the race has opened up', async () => {

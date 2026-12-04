@@ -137,20 +137,77 @@ it('every board meets the next one flush: no step down, no gap', () => {
   for (const [order, track, levels] of courses) expect(jointSteps(order, track, levels), order.join()).toEqual([])
 })
 
-// The start. Every marble leaves the gate on equal terms: one row side by side, the same pace for the first
-// seconds, and a plain run-up before the first piece, so nobody is behind at the gate or first onto a zone.
-it('the marbles line up in one row behind the gate, apart and inside the walls', () => {
-  for (let n = 2; n <= 7; n++) for (const seed of [1, 2, 3]) {
-    const sim = new RaceSim({ seed, order: ['slow', 'pegs', 'boost'], track: 'short', n })
-    const seg = sim.course.startSeg
-    const local = (sim.slots as any[]).map((p) => p.clone().sub(seg.origin).applyQuaternion(seg.inv))
-    expect(local).toHaveLength(n)
-    for (const p of local) {
-      expect(p.z).toBeCloseTo(local[0].z, 6) // the same distance along the track
-      expect(p.z).toBeGreaterThan(GATE_Z) // behind the gate
-      expect(Math.abs(p.x) + MARBLE_R).toBeLessThan(TRACK_W / 2) // inside the walls
+// The start. The marbles wait in a loose pile behind the gate, as if tipped in and rolled down the start board
+// against it: the front ones touch the gate, the rest lie behind them in a few uneven rows. From there every
+// marble leaves at the same pace, and a plain run-up comes before the first piece.
+type Pile = { track: string; seed: number; n: number; slots: any[]; gateFace: number; pen: any }
+let pileCache: Pile[] | null = null
+/** Every track, seeds 1..20, fields of 2..7: the slots and the pen in start-board coordinates (x across, z along). */
+function piles(): Pile[] {
+  if (pileCache) return pileCache
+  const out: Pile[] = []
+  for (const track of Object.keys(TRACKS)) for (let seed = 1; seed <= 20; seed++) for (let n = 2; n <= 7; n++) {
+    const sim = new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track, n })
+    const c = sim.course, seg = c.startSeg
+    const toLocal = (p: any) => p.clone().sub(seg.origin).applyQuaternion(seg.inv)
+    const gate = c.gate.body
+    out.push({ track, seed, n, slots: (sim.slots as any[]).map(toLocal), gateFace: gate.shapeOffsets[0].z + gate.shapes[0].halfExtents.z, pen: c.startPen ? { ...c.startPen(), local: toLocal(c.startPen().center) } : null })
+  }
+  return (pileCache = out)
+}
+
+it('the pile sits behind the gate, inside the walls', () => {
+  for (const { track, seed, n, slots, gateFace, pen } of piles()) {
+    const at = `${track} seed ${seed} n ${n}`
+    expect(slots, at).toHaveLength(n)
+    // the pen, in start-board coordinates: from the gate's uphill face back to the rail at the top of the board
+    expect(pen, 'Course.startPen()').toBeTruthy()
+    const mid = pen.local
+    const front = mid.z - pen.depth / 2, back = mid.z + pen.depth / 2
+    expect(pen.halfWidth, at).toBeLessThanOrEqual(TRACK_W / 2)
+    expect(front, at).toBeGreaterThanOrEqual(gateFace - 1e-9)
+    for (const p of slots) {
+      expect(p.z, at).toBeLessThan(0) // on the start board (it begins at z = 0)
+      expect(p.z - MARBLE_R, at).toBeGreaterThanOrEqual(front - 1e-9) // clear of the gate
+      expect(p.z + MARBLE_R, at).toBeLessThanOrEqual(back + 1e-9) // inside the pen
+      expect(p.y, at).toBeCloseTo(mid.y, 6) // on the board
+      expect(Math.abs(p.x) + MARBLE_R, at).toBeLessThanOrEqual(TRACK_W / 2) // inside the walls
     }
-    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) expect(Math.abs(local[i].x - local[j].x)).toBeGreaterThan(2 * MARBLE_R + 0.1)
+  }
+})
+
+it('no two marbles in the pile overlap', () => {
+  for (const { track, seed, n, slots } of piles()) {
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      expect(slots[i].distanceTo(slots[j]), `${track} seed ${seed} n ${n}: ${i} and ${j}`).toBeGreaterThanOrEqual(2 * MARBLE_R - 0.005)
+    }
+  }
+})
+
+it('it is a pile, not a row: seven marbles lie at different distances along the track', () => {
+  for (const track of Object.keys(TRACKS)) {
+    const deep = piles().filter((p) => p.track === track && p.n === 7).filter(({ slots }) => {
+      const z = slots.map((p: any) => p.z)
+      return Math.max(...z) - Math.min(...z) >= 1.5 * MARBLE_R
+    })
+    expect(deep.length, track).toBeGreaterThanOrEqual(18)
+  }
+})
+
+it('the front marbles touch the gate', () => {
+  for (const { track, seed, n, slots, gateFace } of piles()) {
+    expect(Math.min(...slots.map((p: any) => p.z - gateFace)), `${track} seed ${seed} n ${n}`).toBeLessThanOrEqual(MARBLE_R + 0.02)
+  }
+})
+
+it('the same seed gives the same pile, other seeds other piles', () => {
+  const key = (slots: any[]) => slots.map((p) => `${p.x.toFixed(4)},${p.z.toFixed(4)}`).join(' ')
+  for (const track of Object.keys(TRACKS)) {
+    const order = drawCourse(rng(3), { track })
+    const a = new RaceSim({ seed: 3, order, track }).slots, b = new RaceSim({ seed: 3, order, track }).slots
+    expect(key(a)).toBe(key(b))
+    const all = piles().filter((p) => p.track === track && p.n === 7).map((p) => key(p.slots))
+    expect(new Set(all).size).toBe(all.length)
   }
 })
 
@@ -165,11 +222,16 @@ async function raceStart(track: string, seed: number, until: (sim: any) => boole
   return { sim, along: (sim.bodies as any[]).map((b) => c.progress(b.position)), across: (sim.bodies as any[]).map((b) => c.locate(b.position).x) }
 }
 
-it('every marble leaves the gate at the same speed: the pack is level for the first seconds', async () => {
+// (The marbles behind them start further back, and the pace governor holds a marble to the speed of the one just
+// in front of it, so the back rows leave a little behind.)
+it('the marbles at the gate leave it at the same speed: level with each other for the first seconds', async () => {
   for (const track of Object.keys(TRACKS)) for (const seed of [1, 2, 3]) {
-    const { along } = await raceStart(track, seed, (sim) => sim.sim.frames.length > 1.6 * 60)
-    expect(Math.max(...along) - Math.min(...along), `${track} seed ${seed}`).toBeLessThan(0.1)
-    expect(Math.min(...along)).toBeGreaterThan(2) // and they are under way
+    const { sim, along } = await raceStart(track, seed, (sim) => sim.sim.frames.length > 1.6 * 60)
+    const seg = sim.course.startSeg, z = (sim.slots as any[]).map((p) => p.clone().sub(seg.origin).applyQuaternion(seg.inv).z)
+    const front = along.filter((_, i) => z[i] < Math.min(...z) + 1e-6)
+    expect(front.length, `${track} seed ${seed}`).toBeGreaterThanOrEqual(2)
+    expect(Math.max(...front) - Math.min(...front), `${track} seed ${seed}`).toBeLessThan(0.1)
+    expect(Math.min(...along)).toBeGreaterThan(2) // and they are all under way
   }
 })
 

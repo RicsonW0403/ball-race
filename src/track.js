@@ -47,11 +47,13 @@ const TURN_R = TRACK_W / 2 + 0.9;        // hairpin centreline radius (inner wal
 const TURN_DROP = 2.0 * TURN_R / 2.4,   // same descent rate as the original 2.4-radius hairpin
   TURN_BANK = THREE.MathUtils.degToRad(8);
 const PLAIN_SLOPE = 14;
-export const GATE_Z = -1.2;              // the starting gate's position on the start board (the grid is just behind it)
+export const GATE_Z = -1.2;              // the starting gate's position on the start board (the pile waits just behind it)
 // The start board runs on past the gate as a plain run-up (DIMS.start), so the pack is under way before the
 // first piece: about 2.5 s from the gate, and the pace drift (src/sim/core.js) only starts to fade in after that.
 export const START_RUN_UP = DIMS.start[0] + GATE_Z;
-const GRID_GAP = 0.62;                   // centre to centre on the starting grid: 7 marbles fit side by side
+const GATE_T = 0.06;                     // half the gate collider's depth: its uphill face is at GATE_Z + GATE_T
+const PEN_BACK = 0.025;                  // the back rail's downhill face, the far end of the pen behind the gate
+const PILE_SPAN = 0.55;                  // a pile of n marbles spans at least (n - 1) × this across the pen (7: 3.3 of 4.1)
 const OBST_H = 0.42;                     // obstacle height: taller than a marble (0.4), so marbles can't hop them
 // [start, end] of each speed zone's strip, in distance along its board
 const ZONE_STRIP = { slow: [1.5, 5.5], boost: [1.5, 6.5] };
@@ -348,30 +350,90 @@ export class Course {
 
   modStart() {
     const seg = this.addSegment('start', ...DIMS.start);
-    this.box(seg, 0, 0.25, 0.1, TRACK_W, 0.5, 0.15, { mat: this.matRail, body: 'board' });
-    // "START" block behind the grid
+    this.box(seg, 0, 0.25, PEN_BACK + 0.075, TRACK_W, 0.5, 0.15, { mat: this.matRail, body: 'board' });
+    // "START" block behind the pen
     this.box(seg, 0, 0.45, 0.35, 2.2, 0.7, 0.35, { mat: [this.matStick, this.matStick, this.matStick, this.matStick, signMat('START'), this.matStick] });
     // the chopstick gate the marbles wait behind (physics body kept separate so it can be lifted)
     const gate = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, TRACK_W + 0.4, 10), this.matStick);
     gate.rotation.z = Math.PI / 2; gate.position.set(0, 0.2, GATE_Z); gate.castShadow = true;
     seg.group.add(gate);
     const gb = new CANNON.Body({ type: CANNON.Body.STATIC, material: this.mats.board, collisionFilterGroup: GROUP.BOARD, collisionFilterMask: GROUP.MARBLE });
-    gb.addShape(new CANNON.Box(new CANNON.Vec3(TRACK_W / 2, 0.3, 0.06)), new CANNON.Vec3(0, 0.3, GATE_Z));
+    gb.addShape(new CANNON.Box(new CANNON.Vec3(TRACK_W / 2, 0.3, GATE_T)), new CANNON.Vec3(0, 0.3, GATE_Z));
     gb.position.copy(cv(seg.origin)); gb.quaternion.copy(toCQuat(seg.quat));
     this.world.addBody(gb); this.bodies.push(gb);
     this.gate = { mesh: gate, body: gb };
     this.startSeg = seg;
   }
 
-  // Grid positions behind the gate: one row side by side, centred, so every marble starts the same distance
-  // down the track (7 span 3.7 of the 4.5 between the rails).
-  startSlots(n) {
-    const seg = this.startSeg, out = [];
-    for (let i = 0; i < n; i++) {
-      const x = (i - (n - 1) / 2) * GRID_GAP + (this.rand() - 0.5) * 0.06;
-      out.push(new THREE.Vector3(x, MARBLE_R + 0.01, GATE_Z + 0.35).applyQuaternion(seg.quat).add(seg.origin));
+  // The pen the marbles wait in: the start board between the gate's uphill face and the back rail, rail to rail.
+  // center: its middle at a waiting marble's height (world coordinates); halfWidth across, depth along the board.
+  // Draws nothing from the course's stream.
+  startPen() {
+    const seg = this.startSeg, front = GATE_Z + GATE_T;
+    return { center: new THREE.Vector3(0, MARBLE_R + 0.01, (front + PEN_BACK) / 2).applyQuaternion(seg.quat).add(seg.origin),
+      halfWidth: TRACK_W / 2, depth: PEN_BACK - front };
+  }
+
+  // Where n marbles wait: a loose pile in the pen, as if tipped in one at a time and rolled down the start board
+  // against the gate. Each is dropped at a random spot across the pen and slides straight downhill until it
+  // touches the gate or a marble already there; one that would stop right behind another (less than a radius to
+  // its side, balanced on it) is nudged off to one side (by a radius or a little more) and slides on. So the front
+  // marbles touch the gate and the rest lie behind them in a few uneven rows. A pile that leaves much of the
+  // pen's width empty is tipped again (PILE_SPAN), so the field still fans out across the first piece.
+  // Slot i is the i-th marble in. Draws from the course's stream, so it is called once per course (RaceSim does),
+  // after build. Only + - * / and sqrt, so every engine agrees.
+  pileSlots(n) {
+    const need = PILE_SPAN * (n - 1);
+    let best = null;
+    for (let tries = 0; tries < 20; tries++) {
+      const pile = this.tipPile(n), xs = pile.map(p => p.x), span = Math.max(...xs) - Math.min(...xs);
+      if (!best || span > best.span) best = { pile, span };
+      if (span >= need) break;
     }
-    return out;
+    const seg = this.startSeg;
+    return best.pile.map(p => new THREE.Vector3(p.x, MARBLE_R + 0.01, p.z).applyQuaternion(seg.quat).add(seg.origin));
+  }
+
+  // One tip of the pile (see pileSlots): [{ x, z }] on the start board.
+  tipPile(n) {
+    const R = MARBLE_R, D = 2 * R + 0.005;   // centre to centre for marbles that touch (with a hair of clearance)
+    const front = GATE_Z + GATE_T + R + 0.005, back = PEN_BACK - R - 0.005, W = TRACK_W / 2 - R - 0.005;
+    const placed = [];
+    // slide from the back of the pen down to the first thing in the way: { z, by } (by: the marble it stops against)
+    const slide = x => {
+      let z = front, by = null;
+      for (const p of placed) {
+        const dx = x - p.x;
+        if (dx * dx >= D * D) continue;
+        const zc = p.z + Math.sqrt(D * D - dx * dx);
+        if (zc > z) { z = zc; by = p; }
+      }
+      return { z, by };
+    };
+    for (let i = 0; i < n; i++) {
+      let x = this.rnd(-W, W), at = slide(x);
+      const side = this.rand() < 0.5 ? -1 : 1, nudge = this.rnd(R, 1.25 * R);
+      for (let tries = 0; tries < 8; tries++) {
+        if (at.by && Math.abs(x - at.by.x) < R) {
+          // balanced right behind one: off to the side it already leans to (or a coin's side), inside the walls
+          const s = x === at.by.x ? side : Math.sign(x - at.by.x);
+          x = at.by.x + s * nudge;
+          if (Math.abs(x) > W) x = at.by.x - s * nudge;
+          at = slide(x);
+        } else if (at.z > back) {   // the pen is full here: drop it somewhere else
+          x = this.rnd(-W, W);
+          at = slide(x);
+        } else break;
+      }
+      if (at.z > back) {   // (never with 7: then the lowest spot across the pen)
+        for (let k = 0; k <= 80; k++) {
+          const xk = -W + 2 * W * k / 80, ak = slide(xk);
+          if (ak.z < at.z) { x = xk; at = ak; }
+        }
+      }
+      placed.push({ x, z: at.z });
+    }
+    return placed;
   }
 
   // Physics and visuals are split: the pre-simulation drops the collider at t=0, playback lifts the stick at GO.

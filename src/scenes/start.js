@@ -1,8 +1,9 @@
 // How the start of a race is shown: the betting view and countdown, then the first seconds after GO.
-// Every marble leaves the gate at the same pace (DRIFT_IN in src/sim/core.js), so for the first seconds the
-// pack rolls in one level row, millimetres apart. While it does, the scene treats it as level: the standings
-// hold the gate order (the marbles' numbers), there are no lead-change calls, and the chase camera stands back
-// far enough to show the whole row. Plain functions and small classes, so the tests can run them without a page.
+// The marbles wait in a loose pile behind the gate (Course.pileSlots) and leave it at the same pace (DRIFT_IN in
+// src/sim/core.js). Until the drift is in there are no lead-change calls, and on the run-up the chase camera
+// stands back far enough to show the whole pack. While the pack is level (from GO only if the pile is less than a
+// marble's width deep, which is rare) the standings hold the gate order (the marbles' numbers). Plain functions
+// and small classes, so the tests can run them without a page.
 import * as THREE from 'three';
 import { DRIFT_IN } from '../sim/core.js';
 import { MARBLE_R } from '../track.js';
@@ -26,6 +27,19 @@ export class StartPhase {
   callsOpen(time) { return !this.level && time >= LEAD_CALLS_FROM; }
 }
 
+// The standings: finishers by place, then by how far each marble has got; while the pack is level, in gate order
+// (by number). marbles: [{ def: { no }, place, progress, finished }], listed in finishing order (race.js), so
+// marbles exactly level (a pile's front row leaves the gate side by side) go by number too, never by that order.
+export function standings(marbles, level) {
+  if (level) return [...marbles].sort((a, b) => a.def.no - b.def.no);
+  return [...marbles].sort((a, b) => {
+    if (a.finished && b.finished) return a.place - b.place;
+    if (a.finished) return -1;
+    if (b.finished) return 1;
+    return b.progress - a.progress || a.def.no - b.def.no;
+  });
+}
+
 // When to call a lead change: a new leader that has held the lead 0.6 s, at most one call every 2.8 s, and only
 // while calls are open. update() returns true when a call is due now.
 export class LeadCalls {
@@ -38,14 +52,14 @@ export class LeadCalls {
   }
 }
 
-// How far the betting view and the countdown stand back from the starting grid, [portrait, 16:9 landscape]: far
-// enough that the row of seven marbles (3.7 across) fits the screen (and, betting, the room beside the panel).
-const INTRO_ZOOM = [2.1, 1.6];
+// How far the betting view and the countdown stand back from the start, [portrait, 16:9 landscape]: far enough
+// that the pile (up to the whole 4.5 between the rails) fits the screen (and, betting, the room beside the panel).
+const INTRO_ZOOM = [2.3, 1.75];
 
-// The betting view (betting = true) and the countdown: look back up at the starting grid from downhill, swaying
+// The betting view (betting = true) and the countdown: look back up at the pile from downhill, swaying
 // slowly from side to side (t: seconds of sway). High enough to see over the first obstacles; in portrait the aim
-// drops so the grid sits above the betting sheet, in landscape it shifts right so the grid sits left of the panel.
-// zoom: the whole view pulled back from the grid.
+// drops so the pile sits above the betting sheet, in landscape it shifts right so the pile sits left of the panel.
+// zoom: the whole view pulled back from the pile.
 export function introView(course, aspect, betting, t) {
   const seg = course.startSeg, s = seg.origin, zoom = aspect < 1 ? INTRO_ZOOM[0] : INTRO_ZOOM[1] * Math.max(1, 16 / 9 / aspect);
   const drop = (betting && aspect < 1 ? 1.75 : 0.2) * zoom, side = betting && aspect >= 1 ? -1.1 * INTRO_ZOOM[1] : 0, dist = (aspect < 1 ? 3.3 : 2.6) * zoom;
@@ -60,10 +74,10 @@ export const chaseOffset = (fwd, aspect) => {
   return new THREE.Vector3(0, 3.8 * back + 0.7, 0).addScaledVector(fwd, -(3.5 * back + 0.5));
 };
 
-// The chase camera while the pack is level: aimed at the middle of the track level with the pack (0.8 ahead,
+// The chase camera off the gate: aimed at the middle of the track level with the pack (0.8 ahead,
 // like the chase), and pulled back along its usual line just far enough that every marble, rails side included,
 // is inside the frame with a margin. camera: the scene's camera (only its fov and aspect are used). zoom: keep this
-// pull-back instead of finding it (while easing out of the view, when the pack is no longer a row).
+// pull-back instead of finding it (while easing out of the view, once the pack has reached the first piece).
 const probe = new THREE.PerspectiveCamera();
 const MARGIN = 0.88;   // of the half-width of the screen: room for the lag of the eased camera
 export function startView(course, positions, fwd, camera, zoom = null) {

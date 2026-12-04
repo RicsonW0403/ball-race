@@ -5,8 +5,8 @@
 //      k-th is given the look of the marble the result says finishes k-th. The result can arrive after the
 //      simulation is done (the game server only reveals it when bets close).
 //   3. play(): the recording is played back as the race, with camera, commentary and HUD.
-// Between prepare() and play() the scene previews the starting grid (the betting window). The marbles stand
-// on the grid in number order straight away; once the race is cast they hop to their real slots.
+// Between prepare() and play() the scene previews the start (the betting window): the marbles wait in the pile
+// behind the gate in number order straight away; once the race is cast they hop to their real slots.
 // Physics is real, so the race looks natural, but the finishing order is always the given result.
 import * as THREE from 'three';
 import { MARBLE_R, MODULE_INFO } from '../track.js';
@@ -16,14 +16,14 @@ import { RARITY } from '../data.js';
 import { sfx } from '../sfx.js';
 import { wait } from '../anim.js';
 import { dotTexture } from '../textures.js';
-import { chaseOffset, introView, LEAD_CALLS_FROM, LeadCalls, StartPhase, startView } from './start.js';
+import { chaseOffset, introView, LEAD_CALLS_FROM, LeadCalls, StartPhase, standings, startView } from './start.js';
 
 const params = new URLSearchParams(location.search);
 const TIME_SCALE = +(params.get('ts') || 1);   // debug: play the recording back faster
 const DEBUG = params.has('ts') || params.has('debug');
 const log = e => { if (DEBUG) (window.__stalls ||= []).push(e); };   // telemetry for headless tests
 const PACE = params.has('pace') ? +params.get('pace') : undefined;   // debug: ?pace=N cruising speed, 0 = governor off
-const START_EASE = 1.2;   // seconds the chase camera takes to go from the start view (whole row) to its usual framing
+const START_EASE = 1.2;   // seconds the chase camera takes to go from the start view (whole pack) to its usual framing
 
 export class RaceScene {
   constructor(renderer) {
@@ -52,7 +52,7 @@ export class RaceScene {
   }
 
   // ---------- 1. the race ----------
-  // stage(): build the course (same seed + order = same course everywhere) and stand the marbles on the grid.
+  // stage(): build the course (same seed + order = same course everywhere) and put the marbles in the pile.
   // The recording then comes either from simulating here (prepare, local mode) or from the game server
   // (setRecording). `ready` resolves true once there is a recording.
   // track: the TRACKS key the course was drawn for (null for rounds from before there were tracks).
@@ -65,9 +65,9 @@ export class RaceScene {
     this.raceSim = new RaceSim({ seed, order, track, n: lineup.length, scene: this.scene, log, ...(PACE !== undefined && { pace: PACE }) });
     this.course = this.raceSim.course;
     this.world = this.raceSim.world;
-    this.state = 'intro';   // preview the grid while the race is simulated and bets are placed
+    this.state = 'intro';   // preview the pile while the race is simulated and bets are placed
     this.introT = 0;
-    // stand-ins on the grid in number order until the race is cast
+    // stand-ins in the pile in number order until the race is cast
     this.preview = lineup.map((def, i) => {
       const mesh = makeMarble(def, MARBLE_R);
       mesh.position.copy(this.raceSim.slots[i]);
@@ -197,7 +197,7 @@ export class RaceScene {
     this.finishOrder = [];
     this.captionQ = [];
     this.captionT = 0;
-    // while the pack leaves the gate level: gate order in the standings, no lead calls, the whole row in view
+    // off the gate: the whole pack in view, no lead calls; while it is level, gate order in the standings
     this.start = new StartPhase();
     this.leadCalls = new LeadCalls();
     this.startW = 1;
@@ -375,15 +375,7 @@ export class RaceScene {
   }
 
   // Standings: by how far each marble has got; while the pack is still level, in gate order (by number).
-  ranking() {
-    if (this.start?.level) return [...this.marbles].sort((a, b) => a.def.no - b.def.no);
-    return [...this.marbles].sort((a, b) => {
-      if (a.finished && b.finished) return a.place - b.place;
-      if (a.finished) return -1;
-      if (b.finished) return 1;
-      return b.progress - a.progress;
-    });
-  }
+  ranking() { return standings(this.marbles, this.start?.level); }
 
   onFinishCross(m) {
     sfx.finish();
@@ -481,11 +473,11 @@ export class RaceScene {
         target.addScaledVector(focusLoc.right, -0.75 * focusLoc.x);
         offset = chaseOffset(this.camFwd, aspect);
         target.addScaledVector(this.camFwd, 0.8);
-        // Off the gate: while the pack is level and still on the run-up (and the drift is fading in), aim at the
-        // middle of the row and stand back so all of it is in view (on a phone; in landscape it already is).
-        // Once it opens up, ease into the usual chase over START_EASE seconds.
-        // (the pull-back is kept from the last moment the pack was a level row)
-        const hold = this.start.level && this.time < LEAD_CALLS_FROM && Math.max(...active.map(m => m.progress)) < this.course.segments[1].startDist;
+        // Off the gate: while the pack is still on the run-up (and the drift is fading in), aim at the middle of
+        // it and stand back so all of it is in view (on a phone; in landscape it already is). It leaves the pile
+        // a few rows deep, so this doesn't wait for it to be level. Then ease into the usual chase over
+        // START_EASE seconds. (the pull-back is kept from the last moment of the run-up)
+        const hold = this.time < LEAD_CALLS_FROM && Math.max(...active.map(m => m.progress)) < this.course.segments[1].startDist;
         this.startW = hold ? 1 : Math.max(0, this.startW - dt / START_EASE);
         if (this.startW > 0 && active.length) {
           const w = this.startW * this.startW * (3 - 2 * this.startW);

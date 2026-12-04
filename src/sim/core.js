@@ -126,7 +126,7 @@ export class RaceSim {
     const mats = { board: new CANNON.Material({ friction: 1, restitution: 0.4 }), obst: new CANNON.Material({ friction: 0.5, restitution: 0.65 }) };
     this.course = new Course(scene, world, mats, this.seed);
     this.course.build(order, levels);
-    this.slots = this.course.startSlots(n);
+    this.slots = this.course.pileSlots(n);
     const ballMat = new CANNON.Material({ friction: PHYS.grip, restitution: PHYS.bounce * 1.8 });
     // marble against marble: a soft knock, not a spring, so collisions in the pack don't launch anyone
     world.addContactMaterial(new CANNON.ContactMaterial(ballMat, ballMat, { friction: 0.05, restitution: 0.15 }));
