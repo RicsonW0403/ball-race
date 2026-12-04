@@ -1,6 +1,6 @@
 // How close courseEstimate (server/courses.ts) comes to the real simulation: 20 random allowed courses per
 // track, 8 races each, the estimated end against the races' average end (the last marble to finish).
-// --fit: prints a fresh weight table instead, fitted to 100 courses per track (Short has only 16), by least
+// --fit: prints a fresh weight table instead, fitted to 100 allowed courses per track (Short has 112), by least
 // squares on the course's length and its pieces. Put it in courses.ts after a change to the physics or to a
 // module, then run this again without --fit (its courses and races are not the ones fitted).
 // Usage: node tools/course-estimate.mjs [--fit]   (Node only; on 32 threads about 1 minute, --fit 4)

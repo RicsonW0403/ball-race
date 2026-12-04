@@ -65,15 +65,10 @@ it('they settle back to the track\'s pace', async () => {
       })
       return speed.every((v) => v !== null)
     })
-    // None is still launched (more than 25% over the pace; the drift is ±12%), and the field as a whole is back at the
-    // pace. One marble can be slower than that for reasons of its own, rolling along a rail say (the rail knocks it
-    // about, and the zones' strips stop short of it), so the slow side is the field's median.
-    const ratio = speed.map((v) => v! / sim.pace)
-    ratio.forEach((r, i) => {
-      expect(r, `seed ${seed} marble ${i}: ${speed[i]!.toFixed(2)} u/s at pace ${sim.pace} (free at ${free[i]!.toFixed(2)} s)`).toBeLessThanOrEqual(1.25)
+    speed.forEach((v, i) => {
+      // (the drift, ±12%, is inside the ±25%)
+      expect(Math.abs(v! / sim.pace - 1), `seed ${seed} marble ${i}: ${v!.toFixed(2)} u/s at pace ${sim.pace} (free at ${free[i]!.toFixed(2)} s)`).toBeLessThanOrEqual(0.25)
     })
-    const median = [...ratio].sort((a, b) => a - b)[3]
-    expect(Math.abs(median - 1), `seed ${seed}: the field's median ${median.toFixed(2)} of the pace`).toBeLessThanOrEqual(0.25)
   }
 }, 120000)
 

@@ -37,9 +37,9 @@ export const DRIFT_IN = [3.5, 6];
 // tick, so the pack shoots off the gate; over the board's last LAUNCH_TAPER units the target eases back to the pace
 // (so the pack doesn't hit the first obstacle at full launch speed), and off the board the governor holds the pace.
 export const LAUNCH = 2;
-export const LAUNCH_TAPER = 2;
+export const LAUNCH_TAPER = 2.5;
 // On the taper the governor closes the gap to the falling target this much faster (braking at most LAUNCH × PACE_MAX_DV
-// a tick), so the pack meets the first piece at about 1.1-1.4 times the pace instead of still at about 2.
+// a tick), so the pack meets the first piece at about 1.1-1.3 times the pace instead of still at about 2.
 const TAPER_GAIN = 0.35;
 // The launch's target multiple at a spot (locate()'s answer): LAUNCH on the start board, easing to 1 over its last
 // LAUNCH_TAPER units, and 1 everywhere else, including the 0.3 past the board's end that locate() still gives the

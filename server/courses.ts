@@ -79,9 +79,9 @@ export interface TrackShape {
  * a race that doesn't (raceFits in src/sim/core.js) is never used.
  */
 export const TRACKS: Record<string, TrackShape> = {
-  short:  { name: 'Short',  seconds: [15, 30], obstacles: 2, spirals: 0, boosts: 1, levels: 1, pace: 2.7 },
-  medium: { name: 'Medium', seconds: [30, 45], obstacles: 3, spirals: 0, boosts: 2, levels: 3, pace: 3.3, run: [0, 70] },
-  long:   { name: 'Long',   seconds: [45, 60], obstacles: 4, spirals: 1, boosts: 2, levels: 3, pace: 3.0, run: [78, 86] },
+  short:  { name: 'Short',  seconds: [15, 30], obstacles: 2, spirals: 0, boosts: 1, levels: 1, pace: 3.1 },
+  medium: { name: 'Medium', seconds: [30, 45], obstacles: 3, spirals: 0, boosts: 2, levels: 3, pace: 3.5, run: [0, 69] },
+  long:   { name: 'Long',   seconds: [45, 60], obstacles: 4, spirals: 1, boosts: 2, levels: 3, pace: 2.9, run: [78, 86] },
 }
 
 const isZone = (id: string) => id === 'slow' || id === 'boost'
@@ -133,9 +133,9 @@ export const defaultCourse = (track: string, position: number): string[] =>
 // simulated races by `node tools/course-estimate.mjs --fit`; run it again after a change to the physics or to
 // a module. range: how far a race usually ends from that. (Every Long course has a spiral: it is in the base.)
 const ESTIMATE: Record<string, { base: number; perLength: number; range: number; pieces: Record<string, number> }> = {
-  short:  { base: 0.14, perLength: 0.6169, range: 2, pieces: { wedges: -0.24, pegs: 1.61, slalom: 1.97, blocks: -0.22, bridge: -0.74, snake: -0.47, jar: -0.25, rods: -1.52 } },
-  medium: { base: 15.23, perLength: 0.2628, range: 2, pieces: { wedges: 3.46, pegs: 4.87, slalom: 6.07, blocks: 3.32, bridge: 3.29, snake: 3.59, jar: 2.89, rods: 2.96 } },
-  long:   { base: 11.50, perLength: 0.3727, range: 3, pieces: { wedges: 3.85, pegs: 5.14, slalom: 6.40, blocks: 3.91, bridge: 3.37, snake: 3.92, jar: 3.80, rods: 4.12 } },
+  short:  { base: 0.12, perLength: 0.5416, range: 2, pieces: { wedges: -0.54, pegs: 2.00, slalom: 1.75, blocks: -0.17, bridge: -0.76, snake: -0.56, jar: -0.07, rods: -1.40 } },
+  medium: { base: 9.23, perLength: 0.3010, range: 2, pieces: { wedges: 3.16, pegs: 4.74, slalom: 5.81, blocks: 2.88, bridge: 2.78, snake: 3.12, jar: 2.75, rods: 2.43 } },
+  long:   { base: 11.40, perLength: 0.3774, range: 3, pieces: { wedges: 3.58, pegs: 5.33, slalom: 6.39, blocks: 3.77, bridge: 3.56, snake: 4.02, jar: 3.73, rods: 3.80 } },
 }
 
 /** When a valid course's race is expected to end (the last marble home), in whole seconds. */

@@ -234,7 +234,7 @@ it('a gentle release: nobody jumps on the run-up, and in the first half second n
     const at = `${track} seed ${seed} n ${n}`, c = sim.course
     // speed off the board (square to its surface, not down the slope: rolling down at pace is 0.6 straight down),
     // all the way down the run-up, so the fan can't squeeze a marble up a rail (up to the last half unit of the board:
-    // there the launched marbles meet the first piece at twice the pace, a spiral's entry wall say, and get knocked about)
+    // there the marbles, still faster than the pace off the launch, meet the first obstacle and get knocked about)
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(c.startSeg.quat), end = -c.startSeg.L + 0.5
     let vy = 0, off = 0
     const keep = setInterval(() => {}, 1000)
