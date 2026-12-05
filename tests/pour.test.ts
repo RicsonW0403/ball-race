@@ -21,7 +21,7 @@ import { Course, MARBLE_R, RAMP, SPREAD, TRACK_W } from '../src/track.js'
 // @ts-expect-error plain JS module
 import { rng } from '../src/rng.js'
 // @ts-expect-error plain JS module
-import { poseRamp, RATE_MOST, rollLocal, rollPlan, rollPose, waitSpot } from '../src/scenes/pour.js'
+import { barPieces, poseRamp, RATE_MOST, rollLocal, rollPlan, rollPose, rollRate, waitSpot } from '../src/scenes/pour.js'
 
 const ON_BOARD = MARBLE_R + 0.01
 const sim = (track: string, seed: number, n = 7) => new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track, n })
@@ -69,16 +69,37 @@ const RC = MARBLE_R + RAMP.clear
 /** Sample times from a to b, dt apart (b included). */
 const span = (a: number, b: number, dt: number) => Array.from({ length: Math.floor((b - a) / dt + 1e-9) + 1 }, (_, k) => a + k * dt)
 
-/** The plan step everything is sampled on: played RATE_MOST times as fast, two steps are 1/120 s. */
+/** The plan step clearance is sampled on: played RATE_MOST times as fast, two steps are 1/120 s. */
 const H = RATE_MOST / 240
-const PLAN_MOST = 20 // ms: the longest a roll may take to work out (node)
+// ms: the longest a roll may take to work out (node); the first in a process (the JIT cold) has longer
+const PLAN_MOST = 20, FIRST_PLAN_MOST = 60
+let planned = 0
+/** A result this late (seconds after bets close) is played inside the no-snap bound: checked for every roll at the
+ *  rate rollRate gives it. (Later still, the longest rolls are played faster than the bound allows: see the report.) */
+const LATE = 0.25
+let fastest = { rate: 0, at: '' }
+
+/** The most marble q's velocity changes from one 1/120 s to the next with the roll played rate times as fast (square
+ *  to the board it may stop at once, as a marble lands), from the bar dropping to its slot. */
+function snapOf(P: any, q: number, rate: number) {
+  const h = rate / 240, K = Math.ceil(P.last / h) + 2, xs: number[][] = []
+  for (let k = 0; k < K; k++) xs.push(rollLocal(P, q, k * h).toArray())
+  let worst = 0, at = 0
+  for (let k = 0; k + 4 < K; k += 2) {
+    const v = (j: number, c: number) => (xs[j + 2][c] - xs[j][c]) * 120
+    const down = (j: number) => Math.abs(xs[j][1] - ON_BOARD) < 1e-9, landing = down(k) !== down(k + 4)
+    const d = Math.hypot(v(k + 2, 0) - v(k, 0), landing ? 0 : v(k + 2, 1) - v(k, 1), v(k + 2, 2) - v(k, 2))
+    if (d > worst) { worst = d; at = k * h }
+  }
+  return { worst, at }
+}
 
 /** Work out the roll of n marbles to slotOf on course and check it all through. Returns what it found worst. */
 function check(course: any, n: number, slotOf: number[], at: string) {
   const t0 = performance.now(), P = rollPlan(course, n, slotOf), ms = performance.now() - t0
   const fail = (what: string) => { throw new Error(`${at}: ${what}`) }
   if (P.stuck) fail('a way that never clears')
-  if (ms > PLAN_MOST) fail(`took ${ms.toFixed(1)} ms to work out`)
+  if (ms > (planned++ ? PLAN_MOST : FIRST_PLAN_MOST)) fail(`took ${ms.toFixed(1)} ms to work out`)
   // it fits the slot played at most RATE_MOST times as fast
   if (P.last / ROLL_SECONDS > RATE_MOST + 1e-9) fail(`over in ${P.last.toFixed(3)} s: ${(P.last / ROLL_SECONDS).toFixed(3)} times as fast as the clock`)
   // every marble's centre every H (start-board coordinates), and how close two come
@@ -96,16 +117,26 @@ function check(course: any, n: number, slotOf: number[], at: string) {
     const m = P.of[q], end = xs.subarray(X(K - 1, q), X(K - 1, q) + 3)
     if (Math.hypot(end[0] - m.slot.x, end[1] - ON_BOARD, end[2] - m.slot.z) > 1e-9) fail(`marble ${q} not in its slot at the end`)
   }
-  // no snaps, played RATE_MOST times as fast: the velocity changes by at most 0.5 u/s from one 1/120 s to the next
-  // (square to the board it may stop at once, as a marble lands); every other step is 1/120 s
+  // no snaps: played as fast as any page plays it, on time (to fit the slot) or with its result LATE s late
+  const rates = [Math.max(RATE_MOST, rollRate(P, 0, 0)), rollRate(P, LATE, ROLL_SECONDS - LATE)]
+  if (rates[1] > fastest.rate) fastest = { rate: rates[1], at }
   let snap = 0
-  for (let q = 0; q < n; q++) for (let k = 0; k + 4 < K; k += 2) {
-    const v = (j: number, c: number) => (xs[X(j + 2, q) + c] - xs[X(j, q) + c]) * 120
-    const down = (j: number) => Math.abs(xs[X(j, q) + 1] - ON_BOARD) < 1e-9
-    const landing = down(k) !== down(k + 4)
-    const d = Math.hypot(v(k + 2, 0) - v(k, 0), landing ? 0 : v(k + 2, 1) - v(k, 1), v(k + 2, 2) - v(k, 2))
-    snap = Math.max(snap, d)
-    if (d > 0.5) fail(`marble ${q} snaps by ${d.toFixed(3)} u/s at ${(k * H).toFixed(3)} s, played ${RATE_MOST} times as fast`)
+  for (const rate of rates) for (let q = 0; q < n; q++) {
+    const w = snapOf(P, q, rate)
+    snap = Math.max(snap, w.worst)
+    if (w.worst > 0.5) fail(`marble ${q} snaps by ${w.worst.toFixed(3)} u/s at ${w.at.toFixed(3)} s, played ${rate.toFixed(3)} times as fast`)
+  }
+  // off the lip it flies like a throw: along the board it never slows by more than 0.5 u/s from one 1/120 s to the
+  // next, nor below the slower of its speeds off the lip and on landing, and it falls faster at every moment
+  for (let q = 0; q < n; q++) {
+    const m = P.of[q], dt = 1 / 120, pts = span(m.release - dt, m.land + dt, dt).map((t) => rollLocal(P, q, t))
+    const vel = (k: number) => pts[k + 1].clone().sub(pts[k]).divideScalar(dt), along = (k: number) => Math.hypot(vel(k).x, vel(k).z)
+    const off = along(0), on = along(pts.length - 3), least = Math.min(off, on)
+    for (let k = 1; k + 3 < pts.length; k++) {
+      if (along(k) < along(k - 1) - 0.5) fail(`marble ${q} slows sharply in the air at ${(m.release + k * dt).toFixed(3)}`)
+      if (along(k) < least - 0.02) fail(`marble ${q} goes slower in the air than off the lip or landing at ${(m.release + k * dt).toFixed(3)}`)
+      if (-vel(k).y <= -vel(k - 1).y) fail(`marble ${q} stops falling faster at ${(m.release + k * dt).toFixed(3)}`)
+    }
   }
   // nothing slows on the slope: from leaving its spot to leaving the ramp's line, its speed (3D) only rises
   for (let q = 0; q < n; q++) {
@@ -134,7 +165,7 @@ function everyResult(track: string, seed: number, n: number, results = perms(n))
     const w = check(course, n, slotOf, `${track} ${seed} n ${n} [${slotOf}]`)
     ms = Math.max(ms, w.ms); last = Math.max(last, w.last); closest = Math.min(closest, w.closest); snap = Math.max(snap, w.snap)
   }
-  console.log(`${track} ${seed} n ${n}: ${results.length} results; plans up to ${ms.toFixed(1)} ms, over by ${last.toFixed(2)} s, closest ${closest.toFixed(3)}, snap ${snap.toFixed(3)}`)
+  console.log(`${track} ${seed} n ${n}: ${results.length} results; plans up to ${ms.toFixed(1)} ms, over by ${last.toFixed(2)} s, closest ${closest.toFixed(3)}, snap ${snap.toFixed(3)}; fastest ${LATE} s late so far ${fastest.rate.toFixed(3)} (${fastest.at})`)
   return { ms, last }
 }
 
@@ -208,7 +239,7 @@ it('during betting every marble waits behind the bar in number order, against it
   }
 }, 120_000)
 
-it('the bar drops into its slot as the roll starts, and stays down', () => {
+it('the bar, whole (no roll), drops into its slot as the roll starts, and stays down', () => {
   for (const f of [...fields()].slice(0, 6)) {
     const T = f.course.ramp, y = (s: number) => (poseRamp(f.course, s), T.bar.position.y)
     expect(y(-Infinity)).toBe(T.barY)
@@ -218,6 +249,47 @@ it('the bar drops into its slot as the roll starts, and stays down', () => {
     for (const s of [0.2, 1, ROLL_SECONDS, Infinity]) expect(y(s)).toBeCloseTo(T.barDown, 12)
   }
 })
+
+it('the bar is in a piece for each lane, edge to edge, the same steel: all up, it is the whole bar', () => {
+  for (const f of [...fields()].filter((f) => f.seed === 1)) {
+    const T = f.course.ramp, pieces = barPieces(f.course, f.n), half = T.bar.geometry.parameters.height / 2
+    expect(pieces.length).toBe(f.n)
+    let x = -half
+    pieces.forEach((piece: any, q: number) => {
+      const w = piece.geometry.parameters.height, at = `${f.track} n ${f.n}: piece ${q}`
+      expect(piece.position.x - w / 2, at).toBeCloseTo(x, 12) // (meeting the one before)
+      expect(piece.material, at).toBe(T.bar.material)
+      expect(piece.geometry.parameters.radiusTop, at).toBe(T.bar.geometry.parameters.radiusTop)
+      expect([piece.position.z, piece.rotation.z], at).toEqual([T.bar.position.z, T.bar.rotation.z])
+      // its marble's lane, a marble wide, in it
+      const lane = onRamp(f.course, waitSpot(f.course, f.n, q)).x
+      expect(lane - MARBLE_R, at).toBeGreaterThan(x)
+      expect(lane + MARBLE_R, at).toBeLessThan(x + w)
+      x += w
+    })
+    expect(x).toBeCloseTo(half, 12)
+  }
+})
+
+it('every marble not yet let go has its piece of the bar up in front of it, and a piece drops only as its marble is let go (the brief\'s rolls, every 0.05 s)', () => {
+  for (const f of fields()) {
+    const T = f.course.ramp, pieces = barPieces(f.course, f.n)
+    for (const slotOf of results(f)) {
+      const P = rollPlan(f.course, f.n, slotOf)
+      for (const s of span(0, P.last, 0.05)) {
+        poseRamp(f.course, s, P)
+        for (let q = 0; q < f.n; q++) {
+          const m = P.of[q], at = `${f.track} ${f.seed} n ${f.n} [${slotOf}] at ${s.toFixed(2)}: marble ${q}`, up = pieces[q].position.y === T.barY
+          const waiting = rollPose(f.course, f.n, slotOf, q, s).distanceTo(waitSpot(f.course, f.n, q)) < 1e-12
+          if (s < m.drop) expect(up && waiting && pieces[q].visible && !T.bar.visible, at).toBe(true) // (held: piece up, it at its spot)
+          if (!up) expect(s, at).toBeGreaterThanOrEqual(m.drop) // (a piece drops only once its marble is let go)
+          if (waiting) expect(s, at).toBeLessThanOrEqual(m.drop + 0.05 + 1e-9) // (and it goes as its piece drops)
+        }
+      }
+    }
+    poseRamp(f.course, -Infinity)
+  }
+}, 900_000)
 
 // Every result of seven marbles, on line-ups with two marbles behind the gate row (each of the three seen in 300
 // drawn: the case where one may have to pass the other's slot) and on three drawn from seeds not looked at.
@@ -262,23 +334,34 @@ function startMeshes(c: any) {
   return { ramp, board }
 }
 
-it('no marble passes through the ramp, its rails, bar or legs, the board, its rails, the gate, the back rail or the START block (the brief\'s rolls)', () => {
+/** Fields with two marbles behind the gate row, and the first 60 of their results that go round behind a slot or
+ *  sideways down the ramp. */
+function* fallbacks(): Generator<[Field, number[][]]> {
+  for (const [track, seed] of [['medium', 38], ['long', 74]] as [string, number][]) {
+    const sm = sim(track, seed), f = { track, seed, n: 7, course: sm.course, slots: sm.slots }
+    yield [f, perms(7).filter((so) => rollPlan(f.course, 7, so).marbles.some((m: any) => m.ax || m.detour)).slice(0, 60)]
+  }
+}
+
+it('no marble passes through the ramp, its rails, bar or legs, the board, its rails, the gate, the back rail or the START block (the brief\'s rolls, and rolls that go round or sideways)', () => {
   let worst = Infinity, where = '', near = 0
-  for (const f of fields()) {
+  const sets = function* (): Generator<[Field, number[][]]> { for (const f of fields()) yield [f, results(f)]; yield* fallbacks() }
+  for (const [f, list] of sets()) {
+    barPieces(f.course, f.n)
     const { ramp, board } = startMeshes(f.course)
     expect(ramp.length).toBeGreaterThanOrEqual(8)
     expect(board.length).toBeGreaterThanOrEqual(6) // the floor, two rails, the back rail, the START block, the gate
     f.course.root.updateMatrixWorld(true)
     const placed = (list: any[]) => list.map(({ o, box }) => ({ o, box, inv: o.matrixWorld.clone().invert(), world: new THREE.Box3().setFromObject(o, true) }))
     const fixed: any[] = placed(board), p = new THREE.Vector3(), seg = f.course.startSeg
-    poseRamp(f.course, Infinity)
-    f.course.root.updateMatrixWorld(true)
-    const barDown: any[] = placed(ramp)
-    for (const slotOf of results(f)) {
-      const P = rollPlan(f.course, f.n, slotOf)
+    for (const slotOf of list) {
+      const P = rollPlan(f.course, f.n, slotOf), cache = new Map<string, any[]>()
       for (const s of span(0, P.last, 1 / 120)) {
-        let rampParts: any[] | null = s < 0.2 ? null : barDown
-        if (!rampParts) { poseRamp(f.course, s); f.course.ramp.group.updateMatrixWorld(true); rampParts = placed(ramp) }
+        // (the ramp's parts as they are posed then: the bar's pieces move only while they drop)
+        poseRamp(f.course, s, P)
+        const key = barPieces(f.course, f.n).map((b: any) => b.position.y).join()
+        let rampParts = cache.get(key)
+        if (!rampParts) { f.course.ramp.group.updateMatrixWorld(true); cache.set(key, rampParts = placed(ramp.filter(({ o }: any) => o.visible && (o.parent?.visible ?? true)))) }
         for (let q = 0; q < f.n; q++) {
           rollLocal(P, q, s, p).applyQuaternion(seg.quat).add(seg.origin)
           const lists: any[][] = [rampParts, fixed]
@@ -305,7 +388,11 @@ const obb = (o: any) => {
 
 it('the ramp passes through nothing of the track, its bar up or down, nor the gate as it lifts, and stands on legs that stand on something', () => {
   for (const track of Object.keys(TRACKS)) for (let seed = 1; seed <= 30; seed++) {
-    const c = sim(track, seed).course, { ramp } = startMeshes(c), mine = new Set(ramp.map((m) => m.o))
+    const c = sim(track, seed).course
+    barPieces(c, 7)
+    const { ramp } = startMeshes(c), mine = new Set(ramp.map((m) => m.o))
+    // (the bar whole, or in its pieces, all let go together)
+    const whole = (s: number) => poseRamp(c, s), inPieces = (s: number) => poseRamp(c, s, { of: Array.from({ length: 7 }, () => ({ drop: 0 })) })
     const course: any[] = []
     c.root.traverse((o: any) => o.isMesh && !mine.has(o) && o.geometry.type !== 'PlaneGeometry' && course.push(o))
     const check = (what: string) => {
@@ -319,16 +406,17 @@ it('the ramp passes through nothing of the track, its bar up or down, nor the ga
         }
       }
     }
-    for (const s of [-Infinity, 0.1, 1, Infinity]) {
-      poseRamp(c, s)
+    for (const pose of [whole, inPieces]) for (const s of [-Infinity, 0.1, 1, Infinity]) {
+      pose(s)
       check(`${s} s into the roll`)
     }
-    // its own parts: the bar and its rods, up or dropped, clear of the ramp's floor and rails
+    // its own parts: the bar (whole and in pieces) and its rods, up or dropped, clear of the ramp's floor and rails
     const bar: any[] = []
     c.ramp.bar.traverse((o: any) => o.isMesh && bar.push(o))
+    for (const piece of barPieces(c, 7)) piece.traverse((o: any) => o.isMesh && bar.push(o))
     const parts = ramp.filter(({ o }) => !bar.includes(o) && c.ramp.group.getObjectById(o.id) && o.name !== 'ramp sign')
-    for (const s of [-Infinity, 0.05, 0.15, 1]) {
-      poseRamp(c, s)
+    for (const pose of [whole, inPieces]) for (const s of [-Infinity, 0.05, 0.15, 1]) {
+      pose(s)
       c.root.updateMatrixWorld(true)
       for (const a of bar) for (const { o } of parts) expect(obb(a).intersectsOBB(obb(o)), `${track} seed ${seed} at ${s}: the ${a.name} in ${o.name}`).toBe(false)
     }

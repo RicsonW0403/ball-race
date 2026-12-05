@@ -2,10 +2,11 @@
 // bar in number order (stand-ins: which marble is which body is not known yet), and each stand-in then becomes its own
 // marble where it is, so the cast moves nobody. The roll into the slots (src/scenes/pour.js) plays on the clock from
 // bets closing, as much faster as fits it in the roll slot. A page that was there as bets closed but got the result
-// late plays it from the bar, faster, to be over when the others' is, or by the end of the slot; if RATE_MOST is not
-// fast enough for that the marbles are put in their slots at once. A page that first sees the round after bets closed
-// shows no stand-ins, and once it has the result shows the marbles where the clock has them. The ramp is lifted from
-// when the last marble leaves its lip, and is away by GO, even with a countdown of a second.
+// late plays it from the bar, faster, to be over when the others' is (if that is no faster than RATE_MOST), or by the
+// end of the slot, however fast; a result after the slot puts the marbles in their slots at once. A page that first
+// sees the round after bets closed shows no stand-ins, and once it has the result shows the marbles where the clock
+// has them. The ramp is lifted from when the last marble leaves its lip, and is away by GO, even with a countdown of
+// a second.
 
 import { beforeAll, expect, it } from 'vitest'
 // @ts-expect-error no types for three
@@ -75,7 +76,7 @@ it('the cast moves nobody: each stand-in becomes its marble where it is, as bets
   }
 }, 120_000)
 
-it('a page there as bets closed whose result comes late rolls from the bar and is in place by the end of the slot (or ends with the others); too late for RATE_MOST, the marbles are put in place at once', () => {
+it('a page there as bets closed whose result comes late rolls from the bar and is in place by the end of the slot (or ends with the others), however late in the slot; only after the slot are the marbles put in place at once', () => {
   let rolled = 0, placed = 0
   for (const [track, seed] of [['short', 5], ['long', 6]] as [string, number][]) for (const slotOf of drawn(4, seed)) {
     for (const late of [0.02, 0.3, 1, 2, 3, 4, 4.5, 4.9, 6]) {
@@ -86,18 +87,18 @@ it('a page there as bets closed whose result comes late rolls from the bar and i
       const R = r.roll, P = rollPlan(r.course, N, slotOf), where = `${track} ${seed} [${slotOf}] ${late} s late`
       if (R.placed) {
         placed++
-        // put in place at once (it could not be over by the end of the slot at RATE_MOST)
-        expect(P.last / RATE_MOST, where).toBeGreaterThan((until - R.castAt) / 1000 - 1e-6)
+        // put in place at once: the result came after the slot
+        expect(R.castAt, where).toBeGreaterThanOrEqual(until)
         r.marbles.forEach((m: any) => expect(m.mesh.position.distanceTo(r.raceSim.slots[m.bi]), where).toBeLessThan(1e-9))
       } else {
         rolled++
-        expect(R.rate, where).toBeLessThanOrEqual(RATE_MOST + 1e-9)
+        expect(late, where).toBeLessThan(ROLL_SECONDS)
         // from the bar as it was cast, and in place by the end of the slot: when the others' is, if it can be
         r.marbles.forEach((m: any) => expect(m.mesh.position.distanceTo(waitSpot(r.course, N, m.q)), where).toBeLessThan(1e-9))
         const end = R.origin + P.last / R.rate * 1000, own = Math.max(1, P.last / ROLL_SECONDS)
         expect(end, where).toBeLessThanOrEqual(until + 1e-6)
         const onTime = P.last / own, catchUp = late < onTime ? P.last / (onTime - late) : Infinity
-        if (catchUp <= RATE_MOST) expect(Math.abs(end - (at + onTime * 1000)), `${where}: over when the others' is`).toBeLessThan(1e-6)
+        if (catchUp <= Math.max(RATE_MOST, own)) expect(Math.abs(end - (at + onTime * 1000)), `${where}: over when the others' is`).toBeLessThan(1e-6)
         r.placeMarbles(until)
         r.marbles.forEach((m: any) => expect(m.mesh.position.distanceTo(r.raceSim.slots[m.bi]), where).toBeLessThan(1e-6))
       }

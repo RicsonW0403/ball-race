@@ -9,13 +9,13 @@
 // the top of the ramp behind the start board, in number order, held by its bar (stand-ins: which marble is which body
 // is not known yet, and a marble in its own slot would give the result away to anyone reading the recording). Once
 // bets are closed (close()) and the result is cast, the roll (src/scenes/pour.js): each stand-in becomes its marble
-// where it is, so nothing ever jumps, the bar drops and the marbles roll down the ramp into their own slots (the ones
-// their bodies start from in the simulation), on the roll's clock from bets closing, played as much faster as it
-// takes to fit the roll slot (rollRate). A page that was there as bets closed but got the result late plays the roll
-// from the bar, faster, to end with everyone else's (or by the end of the slot); if even RATE_MOST is not fast enough,
-// the marbles are put in their slots at once. A page that first sees the round after bets closed shows no stand-ins:
-// once it has the result it shows the marbles where the clock has them. Once the last marble is off the lip the ramp
-// is lifted clear (by GO), out of the way of the chase camera off the gate.
+// where it is, so nothing ever jumps, and each marble's piece of the bar drops as it is let go and it rolls down the
+// ramp into its own slot (the one its body starts from in the simulation), on the roll's clock from bets closing,
+// played as much faster as it takes to fit the roll slot (rollRate). A page that was there as bets closed but got the
+// result late plays the roll from the bar, faster, to end with everyone else's (or by the end of the slot); a result
+// after the slot puts the marbles in their slots at once. A page that first sees the round after bets closed shows no
+// stand-ins: once it has the result it shows the marbles where the clock has them. Once the last marble is off the
+// lip the ramp is lifted clear (by GO), out of the way of the chase camera off the gate.
 // Physics is real, so the race looks natural, but the finishing order is always the given result.
 import * as THREE from 'three';
 import { MARBLE_R, MODULE_INFO } from '../track.js';
@@ -190,7 +190,8 @@ export class RaceScene {
       else m.mesh.position.copy(rollPose(this.course, n, this.slotOf, m.q, s));
       m.mesh.visible = shown;
     }
-    poseRamp(this.course, s);
+    if (s === -Infinity || s === Infinity) poseRamp(this.course, s);
+    else poseRamp(this.course, s, rollPlan(this.course, n, this.slotOf));
     this.rollS = s; this.rollNow = now;   // (the roll's time of the last pose, and when: for the test tools)
     if (!R || R.offAt === null || now < R.offAt) { clearRamp(this.course, 0); return; }
     const time = R.goAt === null ? AWAY.time : Math.max(0.05, Math.min(AWAY.time, (R.goAt - R.offAt) / 1000));

@@ -12,7 +12,7 @@ import { MARBLE_R } from '../src/track.js'
 // @ts-expect-error plain JS module
 import { rng } from '../src/rng.js'
 // @ts-expect-error plain JS module
-import { clearRamp, poseRamp, rollPlan, rollPose, waitSpot } from '../src/scenes/pour.js'
+import { barPieces, clearRamp, poseRamp, rollPlan, rollPose, waitSpot } from '../src/scenes/pour.js'
 // @ts-expect-error plain JS module
 import { chaseOffset, followCamera, introView, LEAD_CALLS_FROM, LeadCalls, StartPhase, standings, startView } from '../src/scenes/start.js'
 
@@ -211,7 +211,7 @@ it('the betting view shows the ramp, its legs and the pen (rail to rail, gate to
       for (const slotOf of resultsOf(n, seed)) for (const { t, s, at: marbles } of betAndRoll(sim.course, n, slotOf, 0.25)) {
         const { right, up } = look(camera, introView(sim.course, camera, true, t, sim.slots, rect))
         // the ramp, its bar as it is then, and its legs
-        poseRamp(sim.course, s)
+        poseRamp(sim.course, s, s === -Infinity ? null : rollPlan(sim.course, n, slotOf)) // (the whole bar, or its pieces in the roll)
         for (const g of [sim.course.ramp.group, sim.course.ramp.legs]) for (const p of corners(g)) inside(p.clone().project(camera), `${at} at ${t} s: the ramp (${g.name})`)
         for (const p of pen) inside(p.clone().project(camera), `${at} at ${t} s: the pen`)
         for (let i = 0; i < n; i++) {
@@ -230,13 +230,14 @@ it('the betting view shows the ramp, its legs and the pen (rail to rail, gate to
   }
 }, 300_000)
 
-it('nothing of the course, the ramp and its bar included, hides a marble from the betting view at any moment of the window or the roll', () => {
+it('nothing of the course, the ramp and its bar (whole, or each of its pieces) included, hides a marble from the betting view at any moment of the window or the roll', () => {
   const rays = new THREE.Raycaster()
   for (const { w, h, fov, free } of BETTING) {
     const camera = new THREE.PerspectiveCamera(fov, w / h, 0.05, 200)
     for (const track of Object.keys(TRACKS)) for (const seed of [1, 2]) for (const n of [3, 7]) {
       const sim = new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track, n })
       const meshes: any[] = []
+      barPieces(sim.course, n)   // (the bar's pieces, posed in the roll)
       sim.course.root.traverse((o: any) => o.isMesh && meshes.push(o))
       for (const sway of [0, 4.5, 13.5]) { // (the middle of the sway and both ends)
         const v = introView(sim.course, camera, true, sway, sim.slots, ndc(w, h, free))
@@ -245,7 +246,7 @@ it('nothing of the course, the ramp and its bar included, hides a marble from th
         // the board and into the slots
         for (const slotOf of resultsOf(n, seed)) for (const { t, s, at: marbles } of betAndRoll(sim.course, n, slotOf, 0.1)) {
           if (t < BET - 0.5 && Math.round(t * 10) % 10) continue // (while bets are open nothing moves but the sway: every second)
-          poseRamp(sim.course, s) // (its bar as it is then)
+          poseRamp(sim.course, s, s === -Infinity ? null : rollPlan(sim.course, n, slotOf)) // (its bar as it is then: whole, or its pieces)
           sim.course.root.updateMatrixWorld(true)
           const visible = meshes.filter(shown)
           for (let i = 0; i < n; i++) {

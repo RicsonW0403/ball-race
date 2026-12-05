@@ -14,13 +14,14 @@ import { MARBLE_R, RAMP, SPREAD } from '../track.js';
 import { ROLL_SECONDS } from '../../server/roll.ts';
 
 export { ROLL_SECONDS };
-// The most a roll is ever played faster than its own clock (to fit the slot, or for a page whose result came late).
-// Every marble's acceleration stays inside the no-snap bound (0.5 u/s in 1/120 s) at that rate.
+// The most a roll is played faster than its own clock to catch up with everyone else's (for a page whose result came
+// late; one that comes later still is played to end with the slot, faster). Every marble's acceleration stays inside
+// the no-snap bound (0.5 u/s in 1/120 s) at that rate.
 export const RATE_MOST = 1.25;
-const LEAD = 0.05;   // seconds the bar has been dropping when the marbles start down
-// How fast a marble goes over the lip (u/s). It rolls down the ramp speeding up all the way to it: in no less than
-// 1.5 times the time that speed would take over the way (it would be at that speed just as it got there) and no more
-// than 3 times (it would only be speeding up at the end); a marble that must go later than that waits at its spot.
+const LEAD = 0.05;   // seconds its piece of the bar has been dropping when a marble starts down
+// How fast a marble goes over the lip (u/s). It rolls down the ramp speeding up all the way to it, in 1.5 times the
+// time that speed would take over the way (D: it would be at that speed just as it got there); until it is let go it
+// waits at its spot behind its piece of the bar.
 const OFF = 2.2;
 const BAR = 0.2;   // seconds the bar takes to drop into its slot
 const PULL = 20;   // the pull on a marble in the air (u/s²)
@@ -44,7 +45,7 @@ const RC = MARBLE_R + RAMP.clear;     // a marble's centre above the ramp's floo
 const PAST = 0.04;   // how far past the lip a marble keeps to the ramp's line before it falls (going too fast to follow
                      // the edge round, it leaves it as it passes over it)
 const WAY = RAMP.travel + PAST;       // from its spot to where it leaves the ramp's line
-const D_LEAST = 1.5 * WAY / OFF, D_MOST = 3 * WAY / OFF;
+const D = 1.5 * WAY / OFF;
 const X = new THREE.Vector3(1, 0, 0);
 const DOWNHILL = new THREE.Vector3(0, 0, -1).applyAxisAngle(X, -RAMP.tilt);   // straight down the ramp
 
@@ -58,10 +59,40 @@ function barDown(s) {
   return 1 - (1 - u) * (1 - u);
 }
 
-// Set the course's ramp (its bar) to where it is s seconds into the roll (before it, s < 0 or -Infinity: up).
-export function poseRamp(course, s) {
+// Set the course's ramp (its bar) to where it is s seconds into the roll P (before it, s < 0 or -Infinity: up).
+// Without a roll the bar is one piece, dropping as the roll starts. With one, it is in a piece for each marble's
+// lane (barPieces), meeting edge to edge, the same steel: all up it is the same bar. Each piece drops when its own
+// marble is let go (m.drop: LEAD before it starts down), so no marble ever rests on the ramp without its piece of the
+// bar in front of it.
+export function poseRamp(course, s, P = null) {
+  const T = course.ramp, pieces = P ? barPieces(course, P.of.length) : course.ramp.pieces;
+  T.bar.visible = !P;
+  if (!P) T.bar.position.y = T.barY + (T.barDown - T.barY) * barDown(s);
+  for (const [n, list] of Object.entries(T.pieces ?? {})) for (const piece of list) piece.visible = !!P && +n === P.of.length;
+  if (P) pieces.forEach((piece, q) => { piece.position.y = T.barY + (T.barDown - T.barY) * barDown(s - P.of[q].drop); });
+}
+
+// The bar in a piece for each of n lanes (marble q's piece is the q-th), made the first time they are asked for: each
+// from halfway to the lane beside it (the end ones from the ramp's side), with a rod under its middle down through
+// the slot, as the whole bar has two. Kept on the ramp (ramp.pieces[n]), hidden until a roll poses them.
+export function barPieces(course, n) {
   const T = course.ramp;
-  T.bar.position.y = T.barY + (T.barDown - T.barY) * barDown(s);
+  T.pieces ??= {};
+  if (T.pieces[n]) return T.pieces[n];
+  const half = T.bar.geometry.parameters.height / 2, rb = T.bar.geometry.parameters.radiusTop, edges = [-half];
+  for (let q = 1; q < n; q++) edges.push((spotX(n, q - 1) + spotX(n, q)) / 2);
+  edges.push(half);
+  T.pieces[n] = edges.slice(0, -1).map((a, q) => {
+    const b = edges[q + 1], piece = new THREE.Mesh(new THREE.CylinderGeometry(rb, rb, b - a, 12), T.bar.material);
+    piece.rotation.z = Math.PI / 2; piece.position.set((a + b) / 2, T.barY, T.bar.position.z); piece.name = 'ramp bar piece'; piece.castShadow = true;
+    const rodL = 0.3, rod = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, rodL, 8), T.bar.material);
+    rod.rotation.z = -Math.PI / 2; rod.position.set(-rodL / 2, 0, 0); rod.name = 'ramp bar rod'; rod.castShadow = true;   // (the piece's x is the ramp's y)
+    piece.add(rod);
+    piece.visible = false;
+    T.group.add(piece);
+    return piece;
+  });
+  return T.pieces[n];
 }
 
 // Once every marble is in its slot the ramp and its legs are lifted clear, straight up, out of the countdown's
@@ -108,8 +139,8 @@ const scratch = { no: new Uint8Array(0) };   // (the steps a way may not leave t
 // slot instead, along BACK_Z (detour). So each marble can always go late enough to keep clear of those before it: it
 // goes over the lip at the first moment (on the STEP grid, no sooner than the fastest way down the ramp allows) at
 // which its whole way, from the lip to its slot, keeps more than CLEAR from every marble before it at every moment.
-// Down the ramp it speeds up all the way, taking as long as that moment asks (D_LEAST to D_MOST), and waits at its
-// spot for any more.
+// Down the ramp it speeds up all the way, taking D; until then it waits at its spot behind its piece of the bar,
+// which drops LEAD before it starts (m.drop).
 export function rollPlan(course, n, slotOf) {
   let byKey = plans.get(course);
   if (!byKey) plans.set(course, byKey = new Map());
@@ -127,23 +158,26 @@ export function rollPlan(course, n, slotOf) {
   const gate = Math.min(...ms.map(m => m.slot.z)) + 0.05;
   const row = ms.filter(m => m.slot.z <= gate).sort((a, b) => b.len - a.len || a.i - b.i);
   // behind the gate row: next, the nearest the gate that can land clear of the slots filled there; if none can, the
-  // nearest goes sideways down the ramp to land above its own slot
-  const left = ms.filter(m => m.slot.z > gate).sort((a, b) => a.slot.z - b.slot.z || a.i - b.i), behind = [];
+  // nearest goes sideways down the ramp to land above its own slot, after all the others (so that every other marble
+  // has left the ramp before it crosses their lanes, and it is in its slot only once they are)
+  const left = ms.filter(m => m.slot.z > gate).sort((a, b) => a.slot.z - b.slot.z || a.i - b.i), behind = [], last = [];
   while (left.length) {
     const clear = m => behind.every(e => Math.hypot(e.slot.x - m.x, e.slot.z - flight.land.z) >= CLEAR + MARGIN);
-    const k = Math.max(0, left.findIndex(clear)), m = left.splice(k, 1)[0];
-    if (!clear(m)) Object.assign(m, sideWay(T, m, flight));
-    else if (behind.some(e => passes(m.board, e.slot))) Object.assign(m, detourWay(m.x, flight.land, m.slot), { detour: true });
+    const k = left.findIndex(clear);
+    if (k < 0) { const m = left.shift(); last.push(Object.assign(m, sideWay(T, m, flight))); continue; }
+    const m = left.splice(k, 1)[0];
+    if (behind.some(e => passes(m.board, e.slot))) Object.assign(m, detourWay(m.x, flight.land, m.slot), { detour: true });
     behind.push(m);
   }
-  const first = Math.ceil((LEAD + D_LEAST) / STEP - 1e-9), most = Math.ceil(LATEST / STEP), done = [];
+  behind.push(...last);
+  const first = Math.ceil((LEAD + D) / STEP - 1e-9), most = Math.ceil(LATEST / STEP), done = [];
   for (const m of [...row, ...behind]) {
     if (scratch.no.length < most + 1) scratch.no = new Uint8Array(most + 1);
     scratch.no.fill(0);
     const path = sampled(m, flight), no = { at: scratch.no, from: most + 1, upTo: first - 1 };
     // (a marble going sideways down the ramp starts once every marble before it has left the ramp; any after it, once
     // it has)
-    if (m.ax || P.marbles.some(e => e.ax)) no.upTo = Math.ceil((Math.max(...P.marbles.map(e => e.release)) + D_LEAST) / STEP) - 1;
+    if (m.ax || P.marbles.some(e => e.ax)) no.upTo = Math.ceil((Math.max(...P.marbles.map(e => e.release)) + D) / STEP) - 1;
     for (const d of done) forbid(no, path, d, first);
     let k = Math.max(first, no.upTo + 1);
     while (k < no.from && no.at[k]) k++;
@@ -167,16 +201,15 @@ const passes = (board, p) => board.some(b => Math.hypot(b.x - p.x, b.z - p.z) < 
 // How many times as fast as its own clock a roll is played, in a roll slot slot seconds long, starting late seconds
 // after bets closed with left seconds of the slot left (late 0: the page had the result as bets closed). On time: as
 // fast as it takes to fit the slot (at least the clock's pace). Late: as fast as it takes to be over when it would
-// have been on time, so that it ends with everyone else's; failing that, by the end of the slot. Never faster than
-// RATE_MOST: null if that is not enough (the marbles are then put in their slots at once, as for a result after the
-// slot).
+// have been on time, so that it ends with everyone else's, if that is no faster than RATE_MOST (or than it plays on
+// time); otherwise as fast as it takes to be over by the end of the slot, however fast that is. Null only for a
+// result after the slot (the marbles are then put in their slots at once).
 export function rollRate(P, late, left, slot = ROLL_SECONDS) {
   const own = Math.max(1, P.last / slot);
   if (late <= 0) return own;
   if (left <= 0) return null;
-  const end = P.last / own;   // (when it is over on time, after bets closed)
-  for (const rate of [end > late ? P.last / (end - late) : Infinity, P.last / left]) if (rate <= RATE_MOST + 1e-9) return Math.max(own, rate);
-  return null;
+  const end = P.last / own, catchUp = end > late ? P.last / (end - late) : Infinity;   // (end: when it is over on time)
+  return Math.max(own, catchUp <= Math.max(RATE_MOST, own) + 1e-9 ? catchUp : P.last / left);
 }
 
 // Mark in no (at: steps; from: every step from there on; upTo: every step up to there) the steps at which a way (path:
@@ -263,9 +296,9 @@ function boardWay(x, land, slot) {
 // A marble behind the gate row whose lane would land it too close to a slot filled there goes sideways down the ramp
 // instead: across it speeding up evenly (ax), so that its speed rises the whole way down, over the lip still going
 // sideways (vx), and that is shed evenly in the air, so that it lands above its own slot (or as near as going over
-// the lip inside the ramp's sides allows) and rolls straight down into it. It takes D_LEAST down the ramp.
+// the lip inside the ramp's sides allows) and rolls straight down into it. It takes D down the ramp, as every marble.
 function sideWay(T, m, flight) {
-  const D = D_LEAST, F = flight.time, edge = SPREAD + 0.04;
+  const F = flight.time, edge = SPREAD + 0.04;
   let ax = (m.slot.x - m.x) / (D * D / 2 + D * F / 2);
   if (Math.abs(m.x + ax * D * D / 2) > edge) ax = (Math.sign(ax) * edge - m.x) / (D * D / 2);
   const xlip = m.x + ax * D * D / 2, vx = ax * D, xland = xlip + vx * F / 2;
@@ -295,11 +328,11 @@ function sampled(m, flight) {
   return out;
 }
 
-// Set m's times: it leaves the lip at release, so it starts down the ramp D before (D_LEAST to D_MOST: as late as it
-// can, but no later than LEAD), waiting at its spot until then; lands and is in its slot (arrive).
+// Set m's times: it leaves the lip at release, so it starts down the ramp D before, waiting at its spot behind its
+// piece of the bar until then (the piece drops LEAD before: m.drop); lands and is in its slot (arrive).
 function timeOf(m, release, flight) {
-  const D = m.ax ? D_LEAST : Math.min(D_MOST, Math.max(D_LEAST, release - LEAD));
-  Object.assign(m, { release, D, start: release - D, land: release + flight.time, arrive: release + flight.time + m.rollT });
+  const start = release - D;
+  Object.assign(m, { release, D, start, drop: start - LEAD, land: release + flight.time, arrive: release + flight.time + m.rollT });
 }
 
 // Marble m s seconds after it leaves the lip (start-board coordinates, into out): in the air, then on the board.
@@ -372,7 +405,7 @@ const hermite = (a, va, b, vb, u) => {
 
 // Marble m at s seconds into the roll (start-board coordinates, into out). Until it starts it waits at its spot
 // against the bar; then it rolls straight down its lane, from rest, speeding up all the way to PAST the lip, where it
-// is going OFF (a Hermite from 0 to that speed; taking D, between 1.5 and 3 times WAY / OFF, the speed never falls);
+// is going OFF (a Hermite from 0 to that speed, taking D = 1.5 WAY / OFF: the speed never falls);
 // then flies, lands and rolls to its slot (after), and stays there.
 function motion(P, m, s, out = new THREE.Vector3()) {
   if (s >= m.arrive) return out.set(m.slot.x, ON_BOARD, m.slot.z);
