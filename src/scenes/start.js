@@ -114,7 +114,7 @@ function framed(course, slots) {
     pts.push(new THREE.Vector3(x, 0, z).applyQuaternion(seg.quat).add(seg.origin));
   }
   const rot = T.group.rotation.x, { tip, end } = pourTimes(60);
-  for (const t of [0, (tip + end) / 2]) {   // level, and at its pouring angle
+  for (const t of [0, (tip + end) / 2]) {   // level, and at its pouring angle (halfway through the pour it has long since tipped that far: TIP is less than half of POUR)
     T.group.rotation.x = -trayTilt(t, 60);
     pts.push(...corners(T.group));
   }

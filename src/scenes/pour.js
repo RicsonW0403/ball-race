@@ -129,7 +129,7 @@ function plan(course, n, span) {
 // STAGGER after marble i - 1, and takes the first of LINES that keeps it CLEAR of the marbles before it without
 // stopping on the board: it falls onto the board at its drop and rolls on to its slot the way Course.settle laid it,
 // round the marbles already there, slowing behind one in its way. If no line does (three marbles poured into one
-// lane, the last resting on the middle one: about 1 field in 250 of seven), it goes over the lip late, WAIT at a
+// lane, the last resting on the middle one: about 1 field in 75 of seven, one marble 0.4-0.8 s late), it goes over the lip late, WAIT at a
 // time, until the first line does.
 function schedule(course, n, pace) {
   const T = course.tray, L = course.layout(n), { r, lip, t, meet } = shape(course);

@@ -406,7 +406,7 @@ export class Course {
   // board rail to rail, mostly on the gate, now and then a marble a row back, none balanced on a single neighbour. A
   // line-up that doesn't fit the pen, or has a marble less than NEST behind the gate row but not on it, is poured
   // again (at most 10 times). Slot i is the i-th marble poured. Computed once per course and field size from the
-  // course's stream (the first time it is asked, which RaceSim does right after build); only + - * /, sqrt and floor,
+  // course's stream (the first time it is asked, which RaceSim does right after build); only + - * /, sqrt, floor, min, max and abs,
   // so every engine agrees.
   layout(n) {
     this.layouts ??= new Map();
