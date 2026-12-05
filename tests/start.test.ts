@@ -310,6 +310,32 @@ it('nothing of the course, the ramp and its bar (whole, or each of its pieces) i
   }
 }, 300_000)
 
+// When the roll is over the camera eases from the roll's view (high over the gate) to the countdown's (downhill,
+// looking back up at the line-up), as the scene does every frame: every marble, in its slot, stays on screen.
+it('from the roll to the countdown the camera keeps every marble on screen', () => {
+  for (const [w, h, fov] of [[390, 844, 62], [360, 640, 62], [844, 390, 48], [1280, 800, 48]]) {
+    const camera = new THREE.PerspectiveCamera(fov, w / h, 0.05, 200)
+    for (const track of Object.keys(TRACKS)) for (const seed of [1, 2]) for (const n of [3, 7]) {
+      const sim = new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track, n })
+      for (const t0 of [0, 4.5, 13.5]) for (const dt of [1 / 60, 0.05]) {
+        const v0 = introView(sim.course, camera, true, t0, sim.slots, ndc(w, h, rollFree(w, h)))
+        const cam = { target: v0.target.clone(), pos: v0.target.clone().add(v0.offset) }
+        for (let t = t0; t < t0 + 2; t += dt) {
+          const v = introView(sim.course, camera, false, t)
+          followCamera(cam, v.target, v.offset, 1 - Math.exp(-dt * 8))
+          const { right, up } = look(camera, { target: cam.target, offset: cam.pos.clone().sub(cam.target) })
+          for (const [i, p] of sim.slots.entries()) for (const [sx, sy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const q = p.clone().addScaledVector(right, sx * MARBLE_R).addScaledVector(up, sy * MARBLE_R).project(camera)
+            const at = `${w}x${h} ${track} seed ${seed} n ${n} sway ${t0} dt ${dt.toFixed(3)}, ${(t - t0).toFixed(2)} s in: marble ${i} (${q.x.toFixed(3)}, ${q.y.toFixed(3)})`
+            expect(Math.abs(q.x), at).toBeLessThanOrEqual(1)
+            expect(Math.abs(q.y), at).toBeLessThanOrEqual(1)
+          }
+        }
+      }
+    }
+  }
+})
+
 // Once the marbles are in their slots the ramp and its legs are lifted clear (clearRamp, s seconds after they are),
 // out of the countdown's picture, and put away by GO: from behind the pack, where the chase camera swings round to off
 // the gate, the ramp behind the pen would hide the line-up.

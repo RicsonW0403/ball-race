@@ -305,7 +305,7 @@ check('when the countdown starts every marble is in its own slot', slot && slot.
 check('the marbles rolled after bets closed (on the ramp, then in their slots)', roll.some(f => f.s !== null && f.s > 0.5 && f.s < 2), roll.map(f => f.s).filter((s, k) => k % 20 === 0));
 const tagged = roll.filter(f => f.tags && (f.until === null || f.now < f.until)), counted = roll.filter(f => f.until !== null && f.now >= f.until && f.state === 'countdown');
 check(`no name tags over the marbles until the countdown starts (${tagged.length} frames before it with tags)`, !tagged.length && roll.some(f => f.until !== null && f.now < f.until), tagged.slice(0, 3).map(f => ({ s: f.s, tags: f.tags, before: f.until - f.now })));
-// (each on a marble on screen: in the countdown's first frames the camera is still swinging round from the roll's view)
+// (a tag shows only on a marble on screen; one run had 6 of 7 in the countdown's first frame)
 check(`and from the countdown they are shown (${counted.filter(f => f.tags === 7).length} of ${counted.length} countdown frames with all 7)`, counted.length > 0 && counted.every(f => f.tags > 0) && counted.slice(5).every(f => f.tags === 7), counted.map(f => f.tags));
 check('off the gate the ramp is put away', await page.evaluate(() => !__game.race.course.ramp.group.visible), null);
 
