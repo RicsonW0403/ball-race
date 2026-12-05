@@ -143,7 +143,8 @@ const frames = n => page.evaluate(n => new Promise(done => { const f = () => (n-
 // (fresh = false: bet in the round open now, the one ?result= fixed after the page loaded)
 const raceWith = async (bets, fresh = true) => {
   await page.evaluate(async ([bets, fresh]) => { const g = __game; if (fresh) g.newRound(); g.save.balance = 1000; for (const [key, stake] of bets) g.placeBet(key, stake); await g.prepared; g.closeBets(); }, [bets, fresh]);
-  await page.waitForFunction(() => __game.race.state === 'countdown' && __game.race.time === 0, null, { timeout: 30000, polling: 'raf' });
+  // (the race screen as the countdown shows it: once the roll is over)
+  await page.waitForFunction(() => __game.race.state === 'countdown' && __game.race.time === 0 && !__game.race.rolling(), null, { timeout: 30000, polling: 'raf' });
   await frames(3);
 };
 const underWay = () => page.waitForFunction(() => { const r = __game.race; if (r.state !== 'racing') return false; r.goAt = null; r.time = 2; r.sim.duration = Infinity; return true; }, null, { timeout: 60000, polling: 'raf' });
@@ -276,22 +277,49 @@ check('2 s into betting: every marble waits behind the bar, in number order, the
 await page.waitForTimeout(10000);
 const w12 = await waiting();
 check('12 s into betting: still all behind the bar in number order', w12.phase === 'betting' && w12.inOrder && w12.off < 1e-9 && w12.barUp, w12);
-// every frame from just before bets close to GO
-const { frames: roll, slot, planned } = await page.evaluate(() => new Promise(done => {
+// What of the race HUD is over a marble on screen: every element of it shown (the standings' rows, the timer and camera
+// button, the caption while it shows, the name tags) whose box meets a marble's disk (its centre and radius, px).
+const hudOver = `(() => {
+  const r = __game.race, out = [], R = 0.2, v = { x: 0, y: 0 };
+  if (!r.camera || !r.hud || r.hud.hidden) return out;
+  const els = [...r.hud.querySelectorAll('.race-row .st, .race-row .race-top > *, .caption.show, .tags .tag')].filter(e => {
+    for (let o = e; o && o !== r.hud; o = o.parentElement) { const cs = getComputedStyle(o); if (cs.display === 'none' || cs.visibility === 'hidden') return false; }
+    return e.getBoundingClientRect().width > 0;
+  });
+  const meshes = r.marbles ? r.marbles.map(m => [m.def.no, m.mesh]) : r.preview.map(p => [p.def.no, p.mesh]);
+  const right = r.camera.position.clone().set(1, 0, 0).applyQuaternion(r.camera.quaternion);
+  for (const [no, mesh] of meshes) {
+    if (!mesh.visible) continue;
+    const c = mesh.position.clone().project(r.camera), e = mesh.position.clone().addScaledVector(right, R).project(r.camera);
+    const x = (c.x + 1) / 2 * innerWidth, y = (1 - c.y) / 2 * innerHeight, rad = Math.abs(e.x - c.x) / 2 * innerWidth;
+    if (c.z >= 1) continue;
+    for (const el of els) { const b = el.getBoundingClientRect(); if (x + rad > b.left && x - rad < b.right && y + rad > b.top && y - rad < b.bottom) out.push(no + ' under ' + (el.className || el.tagName) + ' "' + el.textContent.trim().slice(0, 20) + '"'); }
+  }
+  return out;
+})()`;
+// every frame from just before bets close to GO; and, as the scene places the name tags (updateTags, each frame from
+// play()), whether the roll still has the scene then and which tags it showed (a tag not shown: its marble's number
+// and where the tag's point is on screen, NDC, as the scene works it out)
+const { frames: roll, slot, planned, tagCalls } = await page.evaluate(hudOver => new Promise(done => {
   const r = __game.race, out = [], meshes = r.preview.map(p => p.mesh);   // (number order; each stand-in's mesh becomes its marble's)
+  const tagCalls = [], place = r.updateTags;
+  r.updateTags = function (rolling) {
+    place.call(this, rolling);
+    const hidden = this.marbles.filter(m => m.tag.style.display === 'none').map(m => { const q = m.mesh.position.clone(); q.y += 0.38; q.project(this.camera); return { no: m.def.no, x: +q.x.toFixed(3), y: +q.y.toFixed(3), z: +q.z.toFixed(4), finished: m.finished }; });
+    tagCalls.push({ now: performance.now(), until: this.roll.until, state: this.state, rolling, shown: this.marbles.length - hidden.length, hidden });
+  };
   let until = null, slot = null;
   const f = () => {
     const now = performance.now();
-    const tags = [...document.querySelectorAll('.tags .tag')].filter(e => e.style.display !== 'none').length;   // (name tags shown)
-    out.push({ now, phase: __game.phase, state: r.state, s: r.rollS ?? null, until, tags, p: meshes.map(m => m.position.toArray()) });
+    out.push({ now, phase: __game.phase, state: r.state, s: r.rollS ?? null, until, over: until !== null && now < until ? eval(hudOver) : [], p: meshes.map(m => m.position.toArray()) });
     if (r.roll && until === null) until = r.roll.until;
     // the first frame of the countdown slot: where each marble is, against its slot
     if (until !== null && now >= until && !slot) slot = { now, until, off: r.marbles ? Math.max(...r.marbles.map(m => m.mesh.position.distanceTo(r.raceSim.slots[m.bi]))) : null };
-    if (r.state === 'racing') done({ frames: out, slot, planned: r.roll && r.roll.castAt !== null ? r.roll.castAt - r.roll.at : null });
+    if (r.state === 'racing') { r.updateTags = place; done({ frames: out, slot, tagCalls, planned: r.roll && r.roll.castAt !== null ? r.roll.castAt - r.roll.at : null }); }
     else requestAnimationFrame(f);
   };
   f();
-}));
+}), hudOver);
 console.log(`(bets closed to the roll worked out and started: ${planned?.toFixed(0)} ms)`);
 const D = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 const frames2 = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
@@ -303,13 +331,35 @@ for (let k = 1; k < roll.length - 1; k++) {   // (the last frame is GO, where th
 check(`from bets closing to GO no marble moves more than 0.6 in a 20th of a second (${jump.toFixed(3)}, ${roll.length} frames)`, jump < 0.6 && roll.length > 20, { jump, jumpAt });
 check('when the countdown starts every marble is in its own slot', slot && slot.off !== null && slot.off < 1e-4, slot);
 check('the marbles rolled after bets closed (on the ramp, then in their slots)', roll.some(f => f.s !== null && f.s > 0.5 && f.s < 2), roll.map(f => f.s).filter((s, k) => k % 20 === 0));
-const tagged = roll.filter(f => f.tags && (f.until === null || f.now < f.until)), counted = roll.filter(f => f.until !== null && f.now >= f.until && f.state === 'countdown');
-check(`no name tags over the marbles until the countdown starts (${tagged.length} frames before it with tags)`, !tagged.length && roll.some(f => f.until !== null && f.now < f.until), tagged.slice(0, 3).map(f => ({ s: f.s, tags: f.tags, before: f.until - f.now })));
-// (a tag shows only on a marble on screen; one run had 6 of 7 in the countdown's first frame)
-check(`and from the countdown they are shown (${counted.filter(f => f.tags === 7).length} of ${counted.length} countdown frames with all 7)`, counted.length > 0 && counted.every(f => f.tags > 0) && counted.slice(5).every(f => f.tags === 7), counted.map(f => f.tags));
+// (judged as the scene placed them, not by this page's own clock: a frame's callbacks each read the clock, so at the
+// countdown's start this one can be past it while the scene, a moment before, was not)
+const rolled = tagCalls.filter(c => c.rolling), counted = tagCalls.filter(c => !c.rolling && c.state === 'countdown');
+check(`no name tags over the marbles until the countdown starts (${rolled.filter(c => c.shown).length} of ${rolled.length} placings over the roll with tags)`, rolled.length > 10 && rolled.every(c => !c.shown), rolled.filter(c => c.shown).slice(0, 3));
+check(`and from the countdown they are shown (${counted.filter(c => c.shown === 7).length} of ${counted.length} countdown placings with all 7; the first ${(counted[0]?.now - counted[0]?.until).toFixed(1)} ms after it starts)`,
+  counted.length > 10 && counted.every(c => c.shown === 7) && counted[0].now >= counted[0].until && tagCalls.indexOf(counted[0]) === rolled.length, counted.filter(c => c.shown !== 7).slice(0, 3));
+const covered = roll.filter(f => f.over.length);
+check(`nothing of the race HUD is over a marble from bets closing to the countdown (${roll.filter(f => f.until !== null && f.now < f.until).length} frames)`, !covered.length, covered.slice(0, 3).map(f => ({ s: f.s, over: f.over })));
 check('off the gate the ramp is put away', await page.evaluate(() => !__game.race.course.ramp.group.visible), null);
 
 // (A page that comes to the roll part-way: tools/remote-test.mjs joins a server room's roll with a real page.)
+
+// The same in landscape and on a desktop: from bets closing to the countdown nothing of the race HUD is over a marble.
+for (const [width, height] of [[844, 390], [1280, 800]]) {
+  await page.setViewportSize({ width, height });
+  await page.goto('http://localhost:5199/ball-race?mode=local&bettime=6');
+  await page.waitForFunction(() => window.__game?.race?.preview?.length);
+  const seen = await page.evaluate(hudOver => new Promise(done => {
+    const r = __game.race, out = [];
+    const f = () => {
+      if (r.roll && performance.now() >= r.roll.until) return done(out);
+      if (r.roll) out.push({ s: r.rollS ?? null, over: eval(hudOver) });
+      requestAnimationFrame(f);
+    };
+    f();
+  }), hudOver);
+  const over = seen.filter(f => f.over.length);
+  check(`${width}x${height}: nothing of the race HUD is over a marble from bets closing to the countdown (${seen.length} frames)`, seen.length > 10 && !over.length, over.slice(0, 3));
+}
 
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed', errs.length ? errs : '');
 await browser.close();

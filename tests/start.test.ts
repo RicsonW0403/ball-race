@@ -130,9 +130,10 @@ it('lead changes are still called once the race has opened up', async () => {
 
 // Where the betting panel leaves the screen free (free, px: left, right, top, bottom; measured in the browser): above
 // the sheet on a phone (it is taller with Correct result picked), beside the panel in landscape, below the top bar.
-// Once bets close the panel is put away and the roll has all of the screen below the top bar (rollFree). The least a
-// marble's width on screen may be (px): waiting behind the bar while bets are open (wait), and rolling down the ramp
-// into its slot after (roll).
+// Once bets close the panel is put away and the roll has all of the screen below the top bar and above the strip along
+// the bottom that captions keep to over the roll (rollFree; CAPTION_STRIP in src/scenes/race.js). The least a marble's
+// width on screen may be (px): waiting behind the bar while bets are open (wait), and rolling down the ramp into its
+// slot after (roll).
 const BETTING = [
   { w: 390, h: 844, fov: 62, free: [0, 390, 54, 344], wait: 16, roll: 22 },
   { w: 390, h: 844, fov: 62, free: [0, 390, 54, 279], wait: 16, roll: 22 }, // (Correct result)
@@ -140,7 +141,12 @@ const BETTING = [
   { w: 844, h: 390, fov: 48, free: [0, 506, 54, 390], wait: 27, roll: 27 },
   { w: 1280, h: 800, fov: 48, free: [0, 860, 54, 800], wait: 47, roll: 47 },
 ]
-const rollFree = (w: number, h: number) => [0, w, 54, h]
+const CAPTION_STRIP = 30
+const rollFree = (w: number, h: number) => [0, w, 54, h - CAPTION_STRIP]
+/** What of the race HUD is up (px: left, right, top, bottom; measured in the browser): while bets are open, none of it;
+ *  over the roll, the caption in its strip ("Bets are closed!": 26 px high, 4 px up, sliding 8 px as it shows); the
+ *  standings, the timer and the name tags only from the countdown. */
+const hudUp = (w: number, h: number, phase: 'wait' | 'roll') => (phase === 'roll' ? [[0, w, h - CAPTION_STRIP, h + 4]] : [])
 const ndc = (w: number, h: number, [l, r, t, b]: number[]) => ({ left: (l / w) * 2 - 1, right: (r / w) * 2 - 1, top: 1 - (t / h) * 2, bottom: 1 - (b / h) * 2 })
 const BET = 15
 /** One sway of the betting view (its clock t, s), a quarter second apart: it swings sin(0.35 t). */
@@ -265,6 +271,11 @@ it('the betting view shows the ramp, its legs and the pen (rail to rail, gate to
           }
           const a = p.clone().addScaledVector(right, -MARBLE_R).project(camera), b = p.clone().addScaledVector(right, MARBLE_R).project(camera)
           smallest[phase] = Math.min(smallest[phase], ((b.x - a.x) / 2) * w)
+          // and none of the HUD up then is over it (its box on screen, px)
+          const c = p.clone().project(camera), cx = ((c.x + 1) / 2) * w, cy = ((1 - c.y) / 2) * h, r = ((b.x - a.x) / 2) * w / 2
+          for (const [left, rgt, top, bot] of hudUp(w, h, phase)) {
+            expect(cx + r <= left || cx - r >= rgt || cy + r <= top || cy - r >= bot, `${at} marble ${i} at ${t} s: (${cx.toFixed(0)}, ${cy.toFixed(0)}) under the HUD's [${left}, ${rgt}, ${top}, ${bot}]`).toBe(true)
+          }
         }
       }
       // and big enough to tell the marbles apart

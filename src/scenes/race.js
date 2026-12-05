@@ -34,6 +34,9 @@ const DEBUG = params.has('ts') || params.has('debug');
 const log = e => { if (DEBUG) (window.__stalls ||= []).push(e); };   // telemetry for headless tests
 const PACE = params.has('pace') ? +params.get('pace') : undefined;   // debug: ?pace=N cruising speed, 0 = governor off
 const START_EASE = 1.2;   // seconds the chase camera takes to go from the start view (whole pack) to its usual framing
+// The strip along the bottom of the screen (px) that captions keep to over the roll, out of the roll's view (.caption.low
+// in src/style.css: 4 px up, 26 px high)
+const CAPTION_STRIP = 30;
 
 export class RaceScene {
   constructor(renderer) {
@@ -246,6 +249,8 @@ export class RaceScene {
     this.$count = this.hud.querySelector('.countdown');
     this.$caption = this.hud.querySelector('.caption');
     this.$tags = this.hud.querySelector('.tags');
+    this.$row = this.hud.querySelector('.race-row');
+    this.$row.style.visibility = 'hidden';   // (until update() shows it: from the countdown)
     // The camera follows the leader, or the ball whose row in the standings was tapped (tap it again, or
     // the camera button, to go back to the leader). With a bet on, the button jumps to your ball.
     this.followId = null;
@@ -400,8 +405,13 @@ export class RaceScene {
     this.updateParticles(dt);
     this.updateCamera(dt);
     if (!this.$timer) return;   // grid preview: no race HUD yet
+    // over the roll: no standings, timer or name tags (they come with the countdown), and captions in the strip along
+    // the bottom that the roll's view leaves free (CAPTION_STRIP)
+    const rolling = this.state === 'countdown' && this.rolling();
+    this.$row.style.visibility = rolling ? 'hidden' : '';
+    this.$caption.classList.toggle('low', rolling);
     this.updateCaption(dt);
-    this.updateTags();
+    this.updateTags(rolling);
     this.$timer.textContent = `${this.time.toFixed(2)}s`;
   }
 
@@ -495,10 +505,10 @@ export class RaceScene {
     });
   }
 
-  // The name tags over the marbles: from the countdown (none over the roll), on every marble on screen and not finished.
-  updateTags() {
+  // The name tags over the marbles: on every marble on screen and not finished; none over the roll.
+  updateTags(rolling) {
     const w = this.renderer.domElement.clientWidth, h = this.renderer.domElement.clientHeight;
-    const v = new THREE.Vector3(), rolling = this.state === 'countdown' && this.rolling();
+    const v = new THREE.Vector3();
     for (const m of this.marbles) {
       v.copy(m.mesh.position); v.y += 0.38; v.project(this.camera);
       const vis = !rolling && !m.finished && v.z < 1 && Math.abs(v.x) < 1.1 && Math.abs(v.y) < 1.1;
@@ -569,16 +579,17 @@ export class RaceScene {
     this.sun.target.position.copy(this.cam.target);
   }
 
-  // The part of the screen the betting panel and the top bar leave free, in NDC (the betting view frames the pour in
-  // it): above the sheet on a phone, beside it in landscape (whichever leaves more room); all of it below the top bar
-  // while the panel is away.
+  // The part of the screen the betting panel and the top bar leave free, in NDC (the betting view frames the ramp and
+  // the pen in it): above the sheet on a phone, beside it in landscape (whichever leaves more room); once bets are
+  // closed and the panel is away, all of it below the top bar and above the captions' strip (the roll's view: the
+  // standings come with the countdown).
   freeView() {
     const W = innerWidth, H = innerHeight, panel = document.getElementById('bet-panel');
     const top = document.getElementById('topbar')?.getBoundingClientRect().bottom ?? 0, r = { left: 0, right: W, top, bottom: H };
     if (panel?.classList.contains('on')) {
       const p = panel.getBoundingClientRect();
       if (W * (p.top - top) >= p.left * (H - top)) r.bottom = p.top; else r.right = p.left;
-    }
+    } else if (this.roll) r.bottom = H - CAPTION_STRIP;
     if (r.right - r.left < 40 || r.bottom - r.top < 40) return FULL;   // (no room left: the whole screen)
     return { left: r.left / W * 2 - 1, right: r.right / W * 2 - 1, top: 1 - r.top / H * 2, bottom: 1 - r.bottom / H * 2 };
   }
