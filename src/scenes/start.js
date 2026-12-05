@@ -7,7 +7,7 @@
 import * as THREE from 'three';
 import { DRIFT_IN } from '../sim/core.js';
 import { MARBLE_R } from '../track.js';
-import { HOP, rideMouth } from './elevator.js';
+import { pourPose } from './pour.js';
 
 // No lead-change calls before every marble's pace has its full drift.
 export const LEAD_CALLS_FROM = DRIFT_IN[1];
@@ -70,24 +70,19 @@ export function introView(course, camera, betting, t, slots = null, free = FULL)
 }
 
 export const FULL = { left: -1, right: 1, bottom: -1, top: 1 };
-// The betting view's line of sight: from downhill, turned toward the lift's side of the board (turn, radians about
-// the vertical; the steps face downhill) and rise up from level, swaying by up to sway; what it shows fills fill of
-// the free part of the screen. (Turned further either way, or lower, the board's left rail hides the tray at the
-// lift's foot or the marbles in the pile against it: tests/start.test.ts checks every marble's ride is in plain view.)
+// The betting view's line of sight: from downhill, turned a little (turn, radians about the vertical)
+// and rise up from level, swaying by up to sway; what it shows fills fill of the free part of the screen.
+// (tests/start.test.ts checks every marble is in plain view all through the pour.)
 const RIDE = { turn: 0.15, rise: 0.9, sway: 0.12, fill: 0.9 };
 const ridePoints = new WeakMap();   // slots -> the points the betting view keeps in frame
 
-// The betting view: the whole ride the marbles take while bets are placed (src/scenes/elevator.js) and the line-up they
-// make, in the free part of the screen: above the betting sheet on a phone, beside the panel in landscape. It is
-// aimed and pulled back so that, a marble's radius round each, the tray (a place for each marble), the lift (with
-// the marbles lifted off its steps), the chute, the mouth of the pen and every slot are inside it.
+// The betting view: the tray the marbles are poured from while bets are placed (src/scenes/pour.js) and the line-up
+// they make, in the free part of the screen: above the betting sheet on a phone, beside the panel in landscape. It is
+// aimed and pulled back so that, a marble's radius round each, every marble in the tray and every slot are inside it.
 function rideView(course, camera, t, slots, free) {
   let pts = ridePoints.get(slots);
   if (!pts) {
-    const E = course.elevator, n = slots.length, line = E.top.clone().sub(E.bottom).normalize();
-    const lifted = new THREE.Vector3(0, 1, 0).addScaledVector(line, -line.y).normalize().multiplyScalar(HOP);
-    pts = [...slots.map((_, k) => E.bottom.clone().addScaledVector(E.trayStep, k)), E.bottom.clone().add(lifted), E.top.clone().add(lifted), E.top,
-      ...E.chute, rideMouth(course), ...slots];
+    pts = [...slots.map((_, k) => pourPose(course, slots.length, k, 0, 60)), ...slots];   // the marbles in the tray, and in their slots
     ridePoints.set(slots, pts);
   }
   const a = RIDE.turn + Math.sin(t * 0.35) * RIDE.sway, back = course.startSeg.fwd.clone().setY(0).normalize();

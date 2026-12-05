@@ -12,7 +12,7 @@ import { MARBLE_R } from '../src/track.js'
 // @ts-expect-error plain JS module
 import { rng } from '../src/rng.js'
 // @ts-expect-error plain JS module
-import { elevatorPose } from '../src/scenes/elevator.js'
+import { pourPose } from '../src/scenes/pour.js'
 // @ts-expect-error plain JS module
 import { chaseOffset, followCamera, introView, LEAD_CALLS_FROM, LeadCalls, StartPhase, standings, startView } from '../src/scenes/start.js'
 
@@ -157,7 +157,7 @@ it('the betting view shows the ride: the tray, the lift, the chute and the pile 
         camera.updateMatrixWorld()
         const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0), up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1)
         for (let i = 0; i < n; i++) {
-          const p = elevatorPose(sim.course, sim.slots, i, t, BET)
+          const p = pourPose(sim.course, n, i, t, BET)
           for (const [sx, sy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
             const q = p.clone().addScaledVector(right, sx * MARBLE_R).addScaledVector(up, sy * MARBLE_R).project(camera)
             const where = `${at} marble ${i} at ${t} s: (${q.x.toFixed(3)}, ${q.y.toFixed(3)})`
@@ -191,7 +191,7 @@ it('nothing of the course hides a marble on its ride from the betting view: not 
         const v = introView(sim.course, camera, true, sway, sim.slots, ndc(w, h, free))
         const eye = v.target.clone().add(v.offset)
         for (const t of [0, 3, 5, 7, 9, 10, 11, 12, 13.5]) for (let i = 0; i < n; i++) {
-          const p = elevatorPose(sim.course, sim.slots, i, t, BET)
+          const p = pourPose(sim.course, n, i, t, BET)
           // how far short of q the line of sight to it is blocked (0: in view)
           const blocked = (q: any) => {
             const d = q.distanceTo(eye)

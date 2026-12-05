@@ -5,9 +5,10 @@
 //      k-th is given the look of the marble the result says finishes k-th. The result can arrive after the
 //      simulation is done (the game server only reveals it when bets close).
 //   3. play(): the recording is played back as the race, with camera, commentary and HUD.
-// Between prepare() and play() the scene previews the start (the betting window): the marbles ride the elevator up
-// to the start (src/scenes/elevator.js, on the window's clock) and wait in the clump behind the gate in number order;
-// once the race is cast they hop to their real slots (a marble still riding rides on and takes its slot on arrival).
+// Between prepare() and play() the scene previews the start (the betting window): the marbles are poured from the
+// tray onto the start board (src/scenes/pour.js, on the window's clock) and wait behind the gate in number order;
+// once the race is cast they hop to their real slots (a marble still being poured goes on to its stand-in's slot
+// and hops to its own when the pour is over).
 // Physics is real, so the race looks natural, but the finishing order is always the given result.
 import * as THREE from 'three';
 import { MARBLE_R, MODULE_INFO } from '../track.js';
@@ -18,7 +19,7 @@ import { sfx } from '../sfx.js';
 import { wait } from '../anim.js';
 import { dotTexture } from '../textures.js';
 import { chaseOffset, followCamera, FULL, introView, LeadCalls, StartPhase, standings, startView } from './start.js';
-import { elevatorPose, rideTimes } from './elevator.js';
+import { pourPose, pourTimes } from './pour.js';
 
 const params = new URLSearchParams(location.search);
 const TIME_SCALE = +(params.get('ts') || 1);   // debug: play the recording back faster
@@ -53,13 +54,13 @@ export class RaceScene {
   }
 
   // ---------- 1. the race ----------
-  // stage(): build the course (same seed + order = same course everywhere) and put the marbles in the clump.
+  // stage(): build the course (same seed + order = same course everywhere) and put the marbles in the line-up.
   // The recording then comes either from simulating here (prepare, local mode) or from the game server
   // (setRecording). `ready` resolves true once there is a recording.
   // track: the TRACKS key the course was drawn for (null for rounds from before there were tracks).
-  // betSeconds, openedAt: the betting window's length and when it opened (performance.now() time): the marbles ride
-  // the elevator to the clump on its clock, so a player joining or reloading mid-window sees what everyone else sees.
-  // Without them the marbles wait in the clump.
+  // betSeconds, openedAt: the betting window's length and when it opened (performance.now() time): the marbles are
+  // poured onto the board on its clock, so a player joining or reloading mid-window sees what everyone else sees.
+  // Without them the marbles wait in the line-up.
   stage({ lineup, seed, order, track = null, betSeconds = null, openedAt = null }) {
     this.cleanup();
     const token = (this.token = {});
@@ -69,12 +70,11 @@ export class RaceScene {
     this.raceSim = new RaceSim({ seed, order, track, n: lineup.length, scene: this.scene, log, ...(PACE !== undefined && { pace: PACE }) });
     this.course = this.raceSim.course;
     this.world = this.raceSim.world;
-    this.state = 'intro';   // preview the clump while the race is simulated and bets are placed
+    this.state = 'intro';   // preview the line-up while the race is simulated and bets are placed
     this.introT = 0;
     this.ride = betSeconds && openedAt !== null ? { betSeconds, openedAt } : null;
     this.rideT = this.rideClock();
-    this.castSlots = null;
-    // stand-ins, riding the elevator to the clump in number order until the race is cast
+    // stand-ins, poured into the line-up in number order until the race is cast
     this.preview = lineup.map((def, i) => {
       const mesh = makeMarble(def, MARBLE_R);
       mesh.position.copy(this.ridePose(i));
@@ -88,10 +88,9 @@ export class RaceScene {
   // Seconds into the betting window (Infinity without one: the ride is over).
   rideClock() { return this.ride ? (performance.now() - this.ride.openedAt) / 1000 : Infinity; }
 
-  // Where the marble that boards i-th is on the elevator rideT seconds into the window; slots: where it is bound
-  // (the clump in number order until the race is cast: RaceSim.slots).
-  ridePose(i, slots = this.raceSim.slots) {
-    return this.ride ? elevatorPose(this.course, slots, i, this.rideT, this.ride.betSeconds) : slots[i].clone();
+  // Where the marble poured into slot i (RaceSim.slots) is rideT seconds into the window.
+  ridePose(i) {
+    return this.ride ? pourPose(this.course, this.lineup.length, i, this.rideT, this.ride.betSeconds) : this.raceSim.slots[i].clone();
   }
 
   // Local mode: stage, then simulate the race here.
@@ -132,14 +131,12 @@ export class RaceScene {
     for (const m of this.marbles) this.byBody[m.bi] = m;
     this.pose(0);
     for (const m of this.marbles) m.home = m.mesh.position.clone();
-    // the clump the ride now leads to: each stand-in's marble's own slot (the one the simulation used for it)
-    this.castSlots = this.lineup.map(def => this.marbles.find(m => m.def.id === def.id).home);
-    // each marble in the clump (or rolling to it) hops from its stand-in's spot to its own slot; one not yet in the
-    // pen rides on, the same way, and rolls to its own slot instead (over the marbles in theirs)
-    const n = this.lineup.length, t = this.rideClock();
+    // each marble in the line-up hops from its stand-in's spot to its own slot; while the pour is still going it is
+    // poured on as its stand-in was, and hops once the pour is over
+    const t = this.rideClock();
     for (const m of this.marbles) {
       const i = this.preview.findIndex(p => p.def.id === m.def.id), pv = this.preview[i];
-      m.ride = this.ride && pv && t < rideTimes(this.course, n, i, this.ride.betSeconds).mouth ? i : null;
+      m.ride = this.ride && pv && t < pourTimes(this.ride.betSeconds).end ? i : null;
       m.hopFrom = pv ? pv.mesh.position.clone() : m.home.clone();
       m.hopT = m.ride === null && pv && pv.mesh.position.distanceTo(m.home) > 0.05 ? 0 : 1;
       m.hopDelay = Math.random() * 0.3;   // cosmetic only
@@ -342,10 +339,10 @@ export class RaceScene {
       this.preview.forEach((p, i) => p.mesh.position.copy(this.ridePose(i)));
     }
     if (this.marbles && (this.state === 'intro' || this.state === 'countdown')) for (const m of this.marbles) {
-      if (m.ride !== null) {   // riding on to its own slot
-        if (this.rideT >= rideTimes(this.course, this.lineup.length, m.ride, this.ride.betSeconds).slot) m.ride = null;
-        m.mesh.position.copy(m.ride === null ? m.home : this.ridePose(m.ride, this.castSlots));
-        continue;
+      if (m.ride !== null) {   // being poured on; once the pour is over it hops to its own slot
+        m.mesh.position.copy(this.ridePose(m.ride));
+        if (this.rideT < pourTimes(this.ride.betSeconds).end) continue;
+        m.ride = null; m.hopFrom = m.mesh.position.clone(); m.hopT = m.hopFrom.distanceTo(m.home) > 0.05 ? 0 : 1; m.hopDelay = 0;
       }
       if (m.hopT >= 1) continue;
       if ((m.hopDelay -= dt) > 0) continue;
