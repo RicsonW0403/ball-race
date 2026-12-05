@@ -37,6 +37,9 @@ const START_EASE = 1.2;   // seconds the chase camera takes to go from the start
 // The strip along the bottom of the screen (px) that captions keep to over the roll, out of the roll's view (.caption.low
 // in src/style.css: 4 px up, 26 px high)
 const CAPTION_STRIP = 30;
+// Seconds: a page less than this before the race's start (play()), or whose frames come back this much after it in
+// the countdown, joins the race where the clock has it instead of counting down to GO
+const JOIN_LATE = 0.3;
 
 export class RaceScene {
   constructor(renderer) {
@@ -289,8 +292,8 @@ export class RaceScene {
     this.goAt = null;
     this.targetGoAt = goAt;
     const lead = goAt === null ? null : (goAt - performance.now()) / 1000;
-    if (lead !== null && lead < 0.3) this.startAt(-Math.min(lead, 0));
-    else this.runCountdown(lead);
+    if (lead !== null && lead < JOIN_LATE) this.startAt(-Math.min(lead, 0));
+    else this.runCountdown();
   }
 
   // Join a race already under way at t seconds: everything before t happens silently.
@@ -312,19 +315,27 @@ export class RaceScene {
     this.caption(t > 1 ? 'Joining the race…' : 'And they\'re off!', 1.6, 3);
   }
 
-  // lead: seconds until the gate should open (null = run at the default pace)
-  async runCountdown(lead = null) {
+  // The count to the gate's opening (targetGoAt; without one, after half a second): '3', '2' and '1' at 1.95, 1.3 and
+  // 0.65 s before it, then GO. It keeps to the clock, not frame time (frames lag on a slow device and stop in a hidden
+  // tab): a count already over when the frames come back is skipped, and a page whose frames come back JOIN_LATE or
+  // more after the gate's time joins the race where the clock has it (startAt, as play() does), without a GO.
+  async runCountdown() {
     this.caption('Bets are closed!', 1.6, 3);
     const beats = 0.65;   // one count
-    if (lead !== null && lead > 3 * beats) await wait(lead - 3 * beats);
-    else if (lead === null) await wait(0.5);
-    for (const n of ['3', '2', '1']) {
+    const goAt = this.targetGoAt ?? performance.now() + (0.5 + 3 * beats) * 1000;
+    const until = async t => { while (performance.now() < t) await wait(0); };   // (checked every frame)
+    for (const [i, n] of ['3', '2', '1'].entries()) {
+      const from = goAt - (3 - i) * beats * 1000, to = from + beats * 1000;
+      await until(from);
+      if (performance.now() >= to) continue;
       this.$count.textContent = n; this.$count.className = 'countdown pop';
       sfx.beep();
-      await wait(0.6);
+      await until(to - 50);
       this.$count.className = 'countdown';
-      await wait(0.05);
     }
+    await until(goAt);
+    const late = (performance.now() - goAt) / 1000;
+    if (late >= JOIN_LATE) { this.startAt(late); return; }
     this.$count.textContent = 'GO!'; this.$count.className = 'countdown pop go';
     sfx.go();
     for (const m of this.marbles) { m.mesh.position.copy(m.home); m.mesh.visible = true; }
@@ -332,9 +343,8 @@ export class RaceScene {
     this.course.openGate();
     this.state = 'racing';
     this.time = 0;
-    // race time is measured from the server's start instant (not from when this countdown happened to end:
-    // its beats run on frame time, which lags on slow devices)
-    this.goAt = this.targetGoAt ?? performance.now();
+    // race time is measured from the gate's time (the server's race start), not from the frame GO came on
+    this.goAt = goAt;
     this.caption('And they\'re off!', 2, 5);
     await wait(0.8);
     this.$count.className = 'countdown';

@@ -7,14 +7,14 @@ import { sfx } from './sfx.js';
 import { MODULE_INFO, SHUFFLE_MODULES } from './track.js';
 import { payoutPct, selectionKey, picksOf } from '../server/bets.ts';
 import { drawCourse, raceFits, RACE, TRACKS } from './sim/core.js';
-import { ROLL_SECONDS } from '../server/roll.ts';
+import { rollSlot } from '../server/roll.ts';
 import { race, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
   renderResults as drawResults, slip, marblesOf, singlesOf, sequencesOf, hideResults, setNextIn, flashBalance, wireChrome } from './app.js';
 
 const params = new URLSearchParams(location.search);
 export const BET_SECONDS = +(params.get('bettime') || 15);
 const RESULT_SECONDS = 7;
-const COUNTDOWN_SECONDS = 2.5;   // from the end of the roll slot (ROLL_SECONDS after bets close) to GO
+const COUNTDOWN_SECONDS = 2.5;   // from the end of the roll slot (ROLL_SECONDS after bets close, or after the race is ready) to GO
 const PAYOUT = [3, 1.5, 1.1];            // stake multiplier returned for a 1st, 2nd, 3rd place finish; 4th–7th lose
 const EXACT_PAYOUT = [20, 101, 363, 999, 2000, 4000];   // Correct result: 2, 3 ... 7 marbles in exact order
 const multiplier = (key, order) => payoutPct(key, order, { payouts_pct: PAYOUT, exact_payouts_pct: EXACT_PAYOUT });   // (in multipliers here)
@@ -74,7 +74,8 @@ onTick(() => {
 async function closeBets() {
   if (round.phase !== 'betting') return;
   round.phase = 'starting';
-  // the roll slot: the marbles roll into their places once the race is cast, and it ends ROLL_SECONDS after bets close
+  // the roll slot: the marbles roll into their places in it once the race is cast; it starts as bets close, or once the
+  // race is ready if that is later (rollSlot), and lasts ROLL_SECONDS
   const closedAt = performance.now();
   showBetPanel(false);
   // 4% of every bet feeds the Best Run jackpot
@@ -85,11 +86,12 @@ async function closeBets() {
   const ok = await round.prepared;
   showWait(null);
   if (!ok || round.phase !== 'starting') return;
-  // the race starts the countdown after the roll slot (or after now, if the race took longer to be ready), as the
-  // server's does; the roll slot is told to the scene now that it is staged for good (preparing may stage it again)
-  const until = Math.max(performance.now(), closedAt + ROLL_SECONDS * 1000), goAt = until + COUNTDOWN_SECONDS * 1000;
-  race.close({ at: closedAt, until, goAt });
+  // the race is cast, then the roll slot opens: from bets closing or from now, whichever is later, so the stand-ins on
+  // screen (those of the course as finally staged: preparing may stage it again) become the marbles and roll in full
+  // from the bar at the roll's own pace; the countdown follows the slot
   race.cast(round.result);
+  const { at, until, goAt } = rollSlot(closedAt, performance.now(), COUNTDOWN_SECONDS);
+  race.close({ at, until, goAt });
   logResult();
   round.phase = 'racing';
   race.play({ picks: singlesOf(round.bets), follow: marblesOf(round.bets)[0], sequences: sequencesOf(round.bets), goAt, onDone: settle });
