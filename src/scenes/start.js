@@ -1,5 +1,5 @@
 // How the start of a race is shown: the betting view and countdown, then the first seconds after GO.
-// The marbles wait in a clump behind the gate (Course.pileSlots) and fan out across the track as it opens
+// The marbles wait spread across the board behind the gate (Course.pileSlots) and fan out across the track as it opens
 // (RaceSim.fanOut). Until the leader reaches the first piece (the end of the run-up), and at most until the drift
 // is in (DRIFT_IN in src/sim/core.js), the scene holds the start: the standings keep the gate order (the marbles'
 // numbers) and the chase camera stands back far enough to show the whole pack. No lead-change calls before the
@@ -7,7 +7,7 @@
 import * as THREE from 'three';
 import { DRIFT_IN } from '../sim/core.js';
 import { MARBLE_R } from '../track.js';
-import { HOP } from './elevator.js';
+import { HOP, rideMouth } from './elevator.js';
 
 // No lead-change calls before every marble's pace has its full drift.
 export const LEAD_CALLS_FROM = DRIFT_IN[1];
@@ -28,7 +28,7 @@ export class StartPhase {
 
 // The standings: finishers by place, then by how far each marble has got; while the start is held (hold), in gate
 // order (by number). marbles: [{ def: { no }, place, progress, finished }], listed in finishing order (race.js), so
-// marbles exactly level (the clump's front row leaves the gate side by side) go by number too, never by that order.
+// marbles exactly level (the line-up's front row leaves the gate side by side) go by number too, never by that order.
 export function standings(marbles, hold) {
   if (hold) return [...marbles].sort((a, b) => a.def.no - b.def.no);
   return [...marbles].sort((a, b) => {
@@ -51,13 +51,13 @@ export class LeadCalls {
   }
 }
 
-// How far the countdown stands back from the start, [portrait, 16:9 landscape]: far enough that the clump (it can sit
-// against either rail) fits the screen.
+// How far the countdown stands back from the start, [portrait, 16:9 landscape]: far enough that the line-up (rail to
+// rail) fits the screen.
 const INTRO_ZOOM = [2.3, 1.75];
 
-// The betting view (betting = true; see rideView) and the countdown: the countdown looks back up at the clump from
+// The betting view (betting = true; see rideView) and the countdown: the countdown looks back up at the line-up from
 // downhill, swaying slowly from side to side (t: seconds of sway), high enough to see over the first obstacles.
-// zoom: the whole view pulled back from the clump. camera: the scene's camera (its fov and aspect are used).
+// zoom: the whole view pulled back from the line-up. camera: the scene's camera (its fov and aspect are used).
 // slots: where the field waits behind the gate (RaceSim.slots); free: the part of the screen the betting panel leaves
 // free (NDC: { left, right, bottom, top }).
 export function introView(course, camera, betting, t, slots = null, free = FULL) {
@@ -77,7 +77,7 @@ export const FULL = { left: -1, right: 1, bottom: -1, top: 1 };
 const RIDE = { turn: 0.15, rise: 0.9, sway: 0.12, fill: 0.9 };
 const ridePoints = new WeakMap();   // slots -> the points the betting view keeps in frame
 
-// The betting view: the whole ride the marbles take while bets are placed (src/scenes/elevator.js) and the clump they
+// The betting view: the whole ride the marbles take while bets are placed (src/scenes/elevator.js) and the line-up they
 // make, in the free part of the screen: above the betting sheet on a phone, beside the panel in landscape. It is
 // aimed and pulled back so that, a marble's radius round each, the tray (a place for each marble), the lift (with
 // the marbles lifted off its steps), the chute, the mouth of the pen and every slot are inside it.
@@ -87,7 +87,7 @@ function rideView(course, camera, t, slots, free) {
     const E = course.elevator, n = slots.length, line = E.top.clone().sub(E.bottom).normalize();
     const lifted = new THREE.Vector3(0, 1, 0).addScaledVector(line, -line.y).normalize().multiplyScalar(HOP);
     pts = [...slots.map((_, k) => E.bottom.clone().addScaledVector(E.trayStep, k)), E.bottom.clone().add(lifted), E.top.clone().add(lifted), E.top,
-      ...E.chute, course.startPen(n).mouth, ...slots];
+      ...E.chute, rideMouth(course), ...slots];
     ridePoints.set(slots, pts);
   }
   const a = RIDE.turn + Math.sin(t * 0.35) * RIDE.sway, back = course.startSeg.fwd.clone().setY(0).normalize();
@@ -131,7 +131,7 @@ function extent(pts, target, dir, dist) {
 // Move the camera (cam: { target, pos }, where it looks and where it is) a share k of the way toward looking at
 // target from target + offset. orbit: swing round what it looks at (the heading the shorter way round, the height
 // and the distance eased) rather than straight across: off the gate the countdown view (downhill, looking back up at
-// the clump) hands over to the chase (uphill, behind the pack), and a straight line between them passes so close
+// the line-up) hands over to the chase (uphill, behind the pack), and a straight line between them passes so close
 // over the pack that the marbles fanning out leave the screen.
 const _a = new THREE.Spherical(), _b = new THREE.Spherical();
 export function followCamera(cam, target, offset, k, orbit = false) {

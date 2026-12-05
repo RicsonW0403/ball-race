@@ -47,13 +47,19 @@ const TURN_R = TRACK_W / 2 + 0.9;        // hairpin centreline radius (inner wal
 const TURN_DROP = 2.0 * TURN_R / 2.4,   // same descent rate as the original 2.4-radius hairpin
   TURN_BANK = THREE.MathUtils.degToRad(8);
 const PLAIN_SLOPE = 14;
-export const GATE_Z = -1.2;              // the starting gate's position on the start board (the clump waits just behind it)
+export const GATE_Z = -1.2;              // the starting gate's position on the start board (the marbles wait just behind it)
 // The start board runs on past the gate as a plain run-up (DIMS.start), so the pack is under way before the
 // first piece: about 1.5-1.7 s from the gate with the launch, and the pace drift (src/sim/core.js) only starts to fade in after that (at 3.5 s).
 export const START_RUN_UP = DIMS.start[0] + GATE_Z;
 const GATE_T = 0.06;                     // half the gate collider's depth: its uphill face is at GATE_Z + GATE_T
 const PEN_BACK = 0.025;                  // the back rail's downhill face, the far end of the pen behind the gate
-const CLUMP_ROOM = 0.8;                  // the clump's mouth stays this far inside the rails (a clump of 7 spans about 1.2-1.6)
+// The pour (Course.layout): the tray's cups sit evenly from -SPREAD to SPREAD across the start board's centre line (the
+// end cups at ±SPREAD), and a marble lands up to DRIFT either side of its cup. A marble that rests behind the gate row
+// sits at least NEST behind it: one nestled shallowly in a hollow nearly a marble wide is pinched between the two
+// holding it as the pack fans out and squeezed up off the board.
+export const SPREAD = 1.75, DRIFT = 0.5;
+const NEST = MARBLE_R;
+const RAIL_ROOM = 0.1;   // a marble lands at least this much clear of a rail (so an end marble doesn't wait against one)
 // The elevator (modElevator): steps from its foot to its top (a marble on each), their spacing along the lift, its
 // slope in degrees, how far left of the start board's centre line it stands, how high its top step is (above the
 // start board's uphill end) and the spacing of the marbles waiting in the tray.
@@ -334,6 +340,12 @@ export class Course {
     this.addLegs();
     this.modElevator();
     this.addRoom();
+    // A static body left without shapes (a segment with nothing in its obstacle body) has no bounding box: the SAP
+    // broadphase sorts it as if at the world origin but ends its sweep at it by its position, so two marbles either
+    // side of x = 0 would never be tested against each other and could pass into one another. They collide with
+    // nothing, so they leave the world.
+    for (const b of this.bodies) if (!b.shapes.length) this.world.removeBody(b);
+    this.bodies = this.bodies.filter(b => b.shapes.length);
   }
 
   addLegs() {
@@ -371,48 +383,52 @@ export class Course {
   }
 
   // The pen the marbles wait in: the start board between the gate's uphill face and the back rail, rail to rail.
-  // center: its middle at a waiting marble's height (world coordinates); halfWidth across, depth along the board;
-  // mouth: where the lift tips the marbles in, at the back of the pen above the clump (world coordinates) of n
-  // marbles' clump (laid now if it isn't yet, as pileSlots(n) would), or without n, of the clump already laid (or
-  // one of seven).
-  startPen(n = null) {
-    const seg = this.startSeg, front = GATE_Z + GATE_T, w = v => v.applyQuaternion(seg.quat).add(seg.origin);
-    const clump = n ? this.clump(n) : this.clumps?.values().next().value ?? this.clump(7);
-    return { center: w(new THREE.Vector3(0, MARBLE_R + 0.01, (front + PEN_BACK) / 2)), halfWidth: TRACK_W / 2, depth: PEN_BACK - front,
-      mouth: w(new THREE.Vector3(clump.mouth, MARBLE_R + 0.01, PEN_BACK - MARBLE_R)) };
+  // center: its middle at a waiting marble's height (world coordinates); halfWidth across, depth along the board.
+  startPen() {
+    const seg = this.startSeg, front = GATE_Z + GATE_T;
+    return { center: new THREE.Vector3(0, MARBLE_R + 0.01, (front + PEN_BACK) / 2).applyQuaternion(seg.quat).add(seg.origin),
+      halfWidth: TRACK_W / 2, depth: PEN_BACK - front };
   }
 
-  // Where n marbles wait: one tight clump behind the gate, like marbles tipped from a lift. See clump().
+  // Where n marbles wait: spread across the board behind the gate, as poured from the tray. See layout().
   // The same slots every time it is asked (fresh vectors).
   pileSlots(n) {
     const seg = this.startSeg;
-    return this.clump(n).slots.map(p => new THREE.Vector3(p.x, MARBLE_R + 0.01, p.z).applyQuaternion(seg.quat).add(seg.origin));
+    return this.layout(n).slots.map(p => new THREE.Vector3(p.x, MARBLE_R + 0.01, p.z).applyQuaternion(seg.quat).add(seg.origin));
   }
 
-  // The clump, in start-board coordinates: { mouth (x), slots: [{ x, z }] }. The mouth is drawn anywhere across
-  // the pen that leaves the clump room inside the rails; each marble is tipped in within a radius of it, so it
-  // always meets the marbles already there, then slides down the board toward the gate, and on meeting a marble
-  // rolls round it downhill until it rests against two marbles, or a marble and the gate or a rail (settle()).
-  // So the marbles pack into two or three staggered rows, the front ones on the gate, none balanced on a single
-  // neighbour. Slot i is the i-th marble in. Computed once per course and field size from the course's stream
-  // (the first time it is asked, which RaceSim does right after build); only + - * / and sqrt, so every engine
-  // agrees.
-  clump(n) {
-    this.clumps ??= new Map();
-    if (this.clumps.has(n)) return this.clumps.get(n);
-    const back = PEN_BACK - MARBLE_R - 0.005, W = TRACK_W / 2 - MARBLE_R - 0.005;
-    let c = null;
+  // How n marbles are poured out of the tray onto the start board, in start-board coordinates: { cups, drops, slots }.
+  // The tray has n cups evenly from -SPREAD to SPREAD; which cup each marble pours from is a shuffle. Slot i's marble
+  // pours from the cup at x = cups[i], lands at drops[i] (up to DRIFT either side of it, RAIL_ROOM clear of the rails),
+  // slides down the board toward the gate, and on meeting a marble already there rolls round it downhill until it
+  // rests against two marbles, or a marble and the gate or a rail (settle()); it settles at slots[i] = { x, z }. So the
+  // line-up spans the board rail to rail, mostly on the gate, now and then a marble a row back, none balanced on a
+  // single neighbour. A line-up that doesn't fit the pen, or has a marble less than NEST behind the gate row but not
+  // on it, is poured again (at most 10 times). Slot i is the i-th marble poured. Computed once per course and field
+  // size from the course's stream (the first time it is asked, which RaceSim does right after build); only + - * /,
+  // sqrt and floor, so every engine agrees.
+  layout(n) {
+    this.layouts ??= new Map();
+    if (this.layouts.has(n)) return this.layouts.get(n);
+    const back = PEN_BACK - MARBLE_R - 0.005, W = TRACK_W / 2 - MARBLE_R - 0.005, front = GATE_Z + GATE_T + MARBLE_R + 0.005;
+    let L = null;
     for (let tries = 0; tries < 10; tries++) {
-      const mouth = this.rnd(-W + CLUMP_ROOM, W - CLUMP_ROOM), slots = [];
+      const cups = Array.from({ length: n }, (_, k) => n > 1 ? -SPREAD + k * 2 * SPREAD / (n - 1) : 0);
+      for (let k = n - 1; k > 0; k--) {   // which slot takes which cup
+        const j = Math.floor(this.rand() * (k + 1)), c = cups[k];
+        cups[k] = cups[j]; cups[j] = c;
+      }
+      const drops = [], slots = [];
       for (let i = 0; i < n; i++) {
-        const x = mouth + this.rnd(-MARBLE_R, MARBLE_R), side = this.rand() < 0.5 ? -1 : 1;
+        const x = Math.min(W - RAIL_ROOM, Math.max(-W + RAIL_ROOM, cups[i] + this.rnd(-DRIFT, DRIFT))), side = this.rand() < 0.5 ? -1 : 1;
+        drops.push(x);
         slots.push(this.settle(slots, x, side));
       }
-      c = { mouth, slots };
-      if (slots.every(p => p.z <= back)) break;   // (a clump that won't fit the pen is tipped again)
+      L = { cups, drops, slots };
+      if (slots.every(p => p.z <= back && (p.z - front < 1e-9 || p.z - front >= NEST))) break;
     }
-    this.clumps.set(n, c);
-    return c;
+    this.layouts.set(n, L);
+    return L;
   }
 
   // Where a marble dropped at x comes to rest among the placed ones ([{ x, z }], start-board coordinates).

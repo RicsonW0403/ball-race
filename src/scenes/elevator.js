@@ -1,6 +1,6 @@
 // The elevator in the betting view: while bets are placed, the lift (Course.elevator, built in src/track.js) carries
 // the marbles up from the tray at its foot, one per step, and tips them into the pen, where each rolls to its place
-// in the clump (RaceSim.slots). A pure function of the clock, so a player who joins or reloads mid-window sees the
+// in the line-up (RaceSim.slots). A pure function of the clock, so a player who joins or reloads mid-window sees the
 // lift where everyone else does. Only a picture: nothing here touches the physics or the course's random stream.
 import * as THREE from 'three';
 import { MARBLE_R } from '../track.js';
@@ -12,7 +12,7 @@ const STROKE = 0.6;   // share of each beat the lift spends lifting (the rest th
 const ROUTE = 4, LEG = 1;
 const RAIL = { top: 0.5, ahead: 0.055 };   // the back rail's height (src/track.js modStart); how far in front of
                                             // its face a marble riding its top edge sits
-const D = 2 * MARBLE_R + 0.005;   // two marbles' centres when they touch (as the clump is laid)
+const D = 2 * MARBLE_R + 0.005;   // two marbles' centres when they touch (as the line-up is laid)
 
 // When the lift runs, in seconds from the window opening: the first marble starts riding at start and the last one
 // reaches the pile at end, 1.5 s before bets close; at most 12 s (less for a small field), so a long window doesn't
@@ -35,6 +35,14 @@ function beat(betSeconds, n, steps) {
 export function rideTimes(course, n, i, betSeconds) {
   const steps = course.elevator.steps, { start, beat: b } = beat(betSeconds, n, steps), top = start + (i + steps - 1) * b;
   return { mouth: top + ROUTE * b, slot: top + (ROUTE + LEG) * b };
+}
+
+// Where the marbles drop into the pen off the back rail's top edge: the middle of the pen's back, at a waiting
+// marble's height (world; a new vector). Fixed by the course, no draws.
+export function rideMouth(course) {
+  const seg = course.startSeg, pen = course.startPen();
+  const c = pen.center.clone().sub(seg.origin).applyQuaternion(seg.inv);
+  return new THREE.Vector3(0, c.y, c.z + pen.depth / 2 - MARBLE_R).applyQuaternion(seg.quat).add(seg.origin);
 }
 
 export const HOP = 0.24;      // how far a marble is lifted off the line of the steps mid-lift, to clear the step above
@@ -91,7 +99,7 @@ function paths(course, slots) {
 
   const seg = course.startSeg, E = course.elevator;
   const local = p => p.clone().sub(seg.origin).applyQuaternion(seg.inv), world = p => p.clone().applyQuaternion(seg.quat).add(seg.origin);
-  const mouth = local(course.startPen(slots.length).mouth), end = local(E.chute[E.chute.length - 1]);
+  const mouth = local(rideMouth(course)), end = local(E.chute[E.chute.length - 1]);
   // on the rail's top edge (local y: height off the board; the rail's face is a marble's radius behind the mouth)
   const z = mouth.z + MARBLE_R - RAIL.ahead, rail = new THREE.Vector3(end.x, RAIL.top + Math.sqrt(MARBLE_R ** 2 - RAIL.ahead ** 2) + 0.01, z);
   const above = new THREE.Vector3(mouth.x, rail.y, z);

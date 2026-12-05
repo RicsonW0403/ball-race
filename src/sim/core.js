@@ -65,10 +65,11 @@ const MAX_RISE = 1.1;
 const STACK_DY = 0.1;                        // centre this much higher than the other's = climbing
 const STACK_PUSH = 0.35;                     // sideways speed change per tick while stacked
 const AHEAD = 0.55;                          // a marble closer than this in front, in the same lane, blocks
-// On the start board a marble held back by the one in front follows its speed this much faster than the governor
-// closes the gap to the pace, or the launch (which pushes the front row twice as hard) would leave the rows behind.
-const FOLLOW_GAIN = 0.3;
-// The fan at the gate (fanOut): the clump's outside marbles are aimed at ±reach from the middle of the track by
+// On the start board a marble held back by the one in front follows its speed at this gain (the governor closes the
+// gap to the pace at PACE_GAIN): fast enough that the launch (which pushes the front row twice as hard) doesn't leave
+// the rows behind, gentle enough that a marble a row back doesn't run up onto the one in front as the taper brakes it.
+const FOLLOW_GAIN = 0.2;
+// The fan at the gate (fanOut): the line-up's outside marbles are aimed at ±reach from the middle of the track by
 // the time the leader reaches the first piece (knocks leave them up to about 15% short), reckoned as the run-up at the
 // launch speed (its taper at about the mean of the launch speed and the pace) plus ramp seconds of getting up to it;
 // spread is the ± sideways speed (units/s) each marble adds of its own.
@@ -213,15 +214,16 @@ export class RaceSim {
   }
 
   // The pool break: as the gate opens, each marble is given a sideways speed, rolling, so the pack opens out across
-  // the track on the run-up instead of leaving in a knot: the clump's outside marbles head for ±FAN.reach and the
+  // the track on the run-up instead of leaving in a knot: the line-up's outside marbles head for ±FAN.reach and the
   // rest in proportion between them, in the time the leader takes down the run-up at the launch speed (so a faster
-  // launch fans out faster), plus a little of each marble's own (the simulation's stream). Aimed, not pushed out
-  // from the clump's middle, so a marble beside a rail is never driven into it (that squeezed it up the rail).
-  // Speeds along the track are untouched.
+  // launch fans out faster), plus a little of each marble's own (the simulation's stream). The line-up is poured
+  // across the board already (Course.layout), so this scaling barely changes it: mostly the marbles keep their
+  // lanes. Aimed, not pushed out from the line-up's middle, so a marble beside a rail is never driven into it (that
+  // squeezed it up the rail). Speeds along the track are untouched.
   fanOut() {
     const seg = this.course.startSeg, right = seg.right, up = new THREE.Vector3(0, 1, 0).applyQuaternion(seg.quat);
     const xs = this.bodies.map(b => new THREE.Vector3(b.position.x, b.position.y, b.position.z).sub(seg.origin).dot(right));
-    // where each is aimed: the clump scaled about its middle to span ±reach, centred on the track
+    // where each is aimed: the line-up scaled about its middle to span ±reach, centred on the track
     const lo = Math.min(...xs), hi = Math.max(...xs), mid = (lo + hi) / 2, k = hi > lo ? 2 * FAN.reach / (hi - lo) : 0;
     const course = this.course, gap = course.segments[1].startDist - Math.max(...this.bodies.map(b => course.progress(b.position)));
     // (the last LAUNCH_TAPER units at about the mean of the launch speed and the pace)

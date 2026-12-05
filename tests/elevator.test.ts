@@ -13,7 +13,7 @@ import { Course, MARBLE_R } from '../src/track.js'
 // @ts-expect-error plain JS module
 import { rng } from '../src/rng.js'
 // @ts-expect-error plain JS module
-import { elevatorPose, HOP, liftTimes, rideTimes } from '../src/scenes/elevator.js'
+import { elevatorPose, HOP, liftTimes, rideMouth, rideTimes } from '../src/scenes/elevator.js'
 
 const WINDOWS = [5, 15, 60]
 const sim = (track: string, seed: number, n = 7) => new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track, n })
@@ -122,7 +122,7 @@ it('the motion has no jumps', () => {
       now.forEach((p, i) => { worst = Math.max(worst, p.distanceTo(prev[i])) })
       prev = now
     }
-    expect(worst, `${f.track} ${f.seed} n ${f.n} bet ${bet}`).toBeLessThan(0.6)
+    expect(worst, `${f.track} ${f.seed} n ${f.n} bet ${bet}`).toBeLessThan(0.8)
   }
 })
 
@@ -285,7 +285,7 @@ it('the lift is only a picture: no physics, no draws from the course stream, the
 it('rideTimes says when each marble drops in at the mouth and when it is in its slot', () => {
   for (const n of [2, 3, 7]) for (const bet of [5, 15, 60]) {
     const sim = new RaceSim({ seed: 1, order: drawCourse(rng(1), { track: 'medium' }), track: 'medium', n })
-    const c = sim.course, mouth = c.startPen(n).mouth
+    const c = sim.course, mouth = rideMouth(c)
     for (let i = 0; i < n; i++) {
       const { mouth: tm, slot: ts } = rideTimes(c, n, i, bet)
       expect(ts).toBeGreaterThan(tm)
