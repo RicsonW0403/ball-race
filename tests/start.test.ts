@@ -12,7 +12,7 @@ import { MARBLE_R } from '../src/track.js'
 // @ts-expect-error plain JS module
 import { rng } from '../src/rng.js'
 // @ts-expect-error plain JS module
-import { pourPose } from '../src/scenes/pour.js'
+import { pourPose, tiltTray } from '../src/scenes/pour.js'
 // @ts-expect-error plain JS module
 import { chaseOffset, followCamera, introView, LEAD_CALLS_FROM, LeadCalls, StartPhase, standings, startView } from '../src/scenes/start.js'
 
@@ -190,7 +190,11 @@ it('nothing of the course hides a marble on its ride from the betting view: not 
       for (const sway of [0, 4.5, 13.5]) { // (the middle of the sway and both ends)
         const v = introView(sim.course, camera, true, sway, sim.slots, ndc(w, h, free))
         const eye = v.target.clone().add(v.offset)
-        for (const t of [0, 3, 5, 7, 9, 10, 11, 12, 13.5]) for (let i = 0; i < n; i++) {
+        for (const t of [0, 3, 5, 7, 9, 10, 11, 11.2, 11.5, 12, 12.5, 13, 13.5]) for (let i = 0; i < n; i++) {
+          if (i === 0) { // (the tray tipped as it is then)
+            tiltTray(sim.course, t, BET)
+            sim.course.root.updateMatrixWorld(true)
+          }
           const p = pourPose(sim.course, n, i, t, BET)
           // how far short of q the line of sight to it is blocked (0: in view)
           const blocked = (q: any) => {
