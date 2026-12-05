@@ -12,7 +12,7 @@ import { MARBLE_R } from '../src/track.js'
 // @ts-expect-error plain JS module
 import { rng } from '../src/rng.js'
 // @ts-expect-error plain JS module
-import { clearRamp, poseRamp, pourPose } from '../src/scenes/pour.js'
+import { clearRamp, IN_PLACE, poseRamp, rollPose, waitSpot } from '../src/scenes/pour.js'
 // @ts-expect-error plain JS module
 import { chaseOffset, followCamera, introView, LEAD_CALLS_FROM, LeadCalls, StartPhase, standings, startView } from '../src/scenes/start.js'
 
@@ -142,6 +142,23 @@ const BETTING = [
 const ndc = (w: number, h: number, [l, r, t, b]: number[]) => ({ left: (l / w) * 2 - 1, right: (r / w) * 2 - 1, top: 1 - (t / h) * 2, bottom: 1 - (b / h) * 2 })
 const BET = 15
 
+/** The betting window and the roll after it, every dt: the view's sway (its clock starts as the round is staged),
+ *  the roll's clock (-Infinity while bets are open) and where every marble is (number order), for the result slotOf. */
+function betAndRoll(course: any, n: number, slotOf: number[], dt: number) {
+  const out: { t: number; s: number; at: any[] }[] = []
+  for (let t = 0; t <= BET + IN_PLACE + 0.3 + 1e-9; t += dt) {
+    const s = t < BET ? -Infinity : t - BET
+    out.push({ t, s, at: slotOf.map((_, q) => (s === -Infinity ? waitSpot(course, n, q) : rollPose(course, n, slotOf, q, s))) })
+  }
+  return out
+}
+/** The reversed result, and one drawn. */
+const resultsOf = (n: number, seed: number) => {
+  const p = Array.from({ length: n }, (_, q) => q), r = rng(seed * 13 + n)
+  for (let i = n - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [p[i], p[j]] = [p[j], p[i]] }
+  return [Array.from({ length: n }, (_, q) => n - 1 - q), p]
+}
+
 /** Whether o and everything it hangs from are shown. */
 const shown = (o: any) => { for (; o; o = o.parent) if (!o.visible) return false; return true }
 
@@ -175,7 +192,7 @@ function look(camera: any, v: any) {
   return { right: new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0), up: new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1) }
 }
 
-it('the betting view shows the ramp, its legs and the pen (rail to rail, gate to back rail) in the part of the screen the panel leaves free', () => {
+it('the betting view shows the ramp, its legs and the pen (rail to rail, gate to back rail) in the part of the screen the panel leaves free, through betting and the roll', () => {
   for (const { w, h, fov, free, px } of BETTING) {
     const camera = new THREE.PerspectiveCamera(fov, w / h, 0.05, 200)
     const rect = ndc(w, h, free)
@@ -191,15 +208,14 @@ it('the betting view shows the ramp, its legs and the pen (rail to rail, gate to
       const at = `${w}x${h} (free ${free}) ${track} seed ${seed} n ${n}`
       const pen = penCorners(sim.course)
       let smallest = Infinity
-      // the window's clock and the view's sway run together here (the scene's sway starts when the round is staged)
-      for (let t = 0; t <= BET; t += 0.25) {
+      for (const slotOf of resultsOf(n, seed)) for (const { t, s, at: marbles } of betAndRoll(sim.course, n, slotOf, 0.25)) {
         const { right, up } = look(camera, introView(sim.course, camera, true, t, sim.slots, rect))
         // the ramp, its bar as it is then, and its legs
-        poseRamp(sim.course, t, BET)
+        poseRamp(sim.course, s)
         for (const g of [sim.course.ramp.group, sim.course.ramp.legs]) for (const p of corners(g)) inside(p.clone().project(camera), `${at} at ${t} s: the ramp (${g.name})`)
         for (const p of pen) inside(p.clone().project(camera), `${at} at ${t} s: the pen`)
         for (let i = 0; i < n; i++) {
-          const p = pourPose(sim.course, n, i, t, BET)
+          const p = marbles[i]
           for (const [sx, sy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
             const q = p.clone().addScaledVector(right, sx * MARBLE_R).addScaledVector(up, sy * MARBLE_R).project(camera)
             inside(q, `${at} marble ${i} at ${t} s: (${q.x.toFixed(3)}, ${q.y.toFixed(3)})`)
@@ -212,9 +228,9 @@ it('the betting view shows the ramp, its legs and the pen (rail to rail, gate to
       expect(smallest, `${at}: a marble's width on screen, px`).toBeGreaterThanOrEqual(px)
     }
   }
-})
+}, 300_000)
 
-it('nothing of the course, the ramp and its bar included, hides a marble from the betting view at any moment of the window', () => {
+it('nothing of the course, the ramp and its bar included, hides a marble from the betting view at any moment of the window or the roll', () => {
   const rays = new THREE.Raycaster()
   for (const { w, h, fov, free } of BETTING) {
     const camera = new THREE.PerspectiveCamera(fov, w / h, 0.05, 200)
@@ -225,30 +241,31 @@ it('nothing of the course, the ramp and its bar included, hides a marble from th
       for (const sway of [0, 4.5, 13.5]) { // (the middle of the sway and both ends)
         const v = introView(sim.course, camera, true, sway, sim.slots, ndc(w, h, free))
         const eye = v.target.clone().add(v.offset)
-        // the whole window, 0.1 s apart: the wait behind the bar, the roll down the ramp, the pour onto the board
-        for (let k = 0; k <= BET * 10; k++) {
-          const t = k / 10
-          poseRamp(sim.course, t, BET) // (its bar as it is then)
+        // the whole window and the roll after it, 0.1 s apart: the wait behind the bar, the roll down the ramp, onto
+        // the board and into the slots
+        for (const slotOf of resultsOf(n, seed)) for (const { t, s, at: marbles } of betAndRoll(sim.course, n, slotOf, 0.1)) {
+          if (t < BET - 0.5 && Math.round(t * 10) % 10) continue // (while bets are open nothing moves but the sway: every second)
+          poseRamp(sim.course, s) // (its bar as it is then)
           sim.course.root.updateMatrixWorld(true)
           const visible = meshes.filter(shown)
           for (let i = 0; i < n; i++) {
             // how far short of its centre the line of sight to it is blocked (up to half a marble's radius of it may be
             // behind a rail it lies against)
-            const p = pourPose(sim.course, n, i, t, BET), d = p.distanceTo(eye)
+            const p = marbles[i], d = p.distanceTo(eye)
             rays.set(eye, p.clone().sub(eye).normalize())
             rays.far = d
             const hit = rays.intersectObjects(visible, false)[0]
-            expect(hit ? d - hit.distance : 0, `${w}x${h} ${track} seed ${seed} n ${n} sway ${sway}: marble ${i} at ${t} s, behind ${hit?.object.name}`).toBeLessThan(MARBLE_R / 2)
+            expect(hit ? d - hit.distance : 0, `${w}x${h} ${track} seed ${seed} n ${n} [${slotOf}] sway ${sway}: marble ${i} at ${t.toFixed(1)} s, behind ${hit?.object.name}`).toBeLessThan(MARBLE_R / 2)
           }
         }
       }
     }
   }
-})
+}, 300_000)
 
-// Once bets are closed the ramp and its legs are lifted clear (clearRamp, s seconds after the race is started, which
-// is when bets close), out of the countdown's picture, and put away by GO: from behind the pack, where the chase camera
-// swings round to off the gate, the ramp behind the pen would hide the line-up.
+// Once the marbles are in their slots the ramp and its legs are lifted clear (clearRamp, s seconds after they are),
+// out of the countdown's picture, and put away by GO: from behind the pack, where the chase camera swings round to off
+// the gate, the ramp behind the pen would hide the line-up.
 it('the ramp hides no marble from the countdown, nor from the chase camera off the gate up to the first piece, its bar down or lifted', async () => {
   const rays = new THREE.Raycaster()
   for (const [w, h, fov] of [[390, 844, 62], [360, 640, 62], [844, 390, 48], [1280, 800, 48]]) {
@@ -264,17 +281,17 @@ it('the ramp hides no marble from the countdown, nor from the chase camera off t
         rays.far = q.distanceTo(eye)
         return rays.intersectObjects(rig.filter(shown), false)[0]?.object.name
       }).find(Boolean)
-      for (const t of [15, 10]) { // (bets closed after the pour, or by the test tools during it: the bar lifted)
-        const at = `${w}x${h} ${track} seed ${seed} bar at ${t} s`
-        poseRamp(course, t, 15)
+      for (const s of [Infinity, -Infinity]) { // (the bar dropped; or up, the marbles placed at once after a late cast)
+        const at = `${w}x${h} ${track} seed ${seed} bar ${s > 0 ? 'dropped' : 'up'}`
+        poseRamp(course, s)
         // the countdown, the marbles in their slots, as the ramp is lifted clear
-        for (const s of [0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, Infinity]) {
-          clearRamp(course, s)
+        for (const u of [0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, Infinity]) {
+          clearRamp(course, u)
           course.root.updateMatrixWorld(true)
           for (const sway of [0, 2.5, 4.5, 13.5]) {
             const v = introView(course, camera, false, sway)
             const eye = v.target.clone().add(v.offset)
-            for (const [i, p] of frames[0].entries()) expect(hides(eye, p), `${at} countdown sway ${sway}, ${s} s after bets closed: marble ${i}`).toBeUndefined()
+            for (const [i, p] of frames[0].entries()) expect(hides(eye, p), `${at} countdown sway ${sway}, ${u} s after the ramp started up: marble ${i}`).toBeUndefined()
             // and it is put away only once it is out of the picture (above it)
             if (rig.some(shown)) continue
             look(camera, v)

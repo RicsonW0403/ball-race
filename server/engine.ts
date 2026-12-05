@@ -6,7 +6,7 @@
 //             published). The next round's race is prepared in the background while this one plays.
 //   betting   players stake on marbles until closes_at
 //   closed    bets locked; the result and salt are revealed
-//   racing    the race plays from race_starts_at (after a countdown) for the simulated duration;
+//   racing    the race plays from race_starts_at (ROLL_SECONDS, then a countdown) for the simulated duration;
 //             every player in the room plays back the same server recording
 //   settled   bets paid by place, a share of the stakes added to the room's jackpot, Best Run checked
 //   (pause)   result_seconds, then the next round
@@ -86,6 +86,9 @@ interface PreparedRace {
   sim: SimResult
 }
 const BET_GRACE_MS = 300 // bets arriving this close to closes_at are refused
+/** Seconds from bets closing to the countdown: the marbles roll from behind the ramp's bar into their places in the
+ *  line-up (src/scenes/pour.js, whose ROLL_SECONDS is the same). */
+export const ROLL_SECONDS = 3
 
 function shuffle<T>(a: T[]): T[] {
   const out = [...a]
@@ -408,7 +411,7 @@ export class RoomEngine {
     await this.store.markPhase(round.id, ['betting'], 'closed')
     this.emit(room) // reveals the result and salt
     if (this.stopped) throw new Stopped()
-    const raceStartsAt = Math.max(Date.now(), closesAt) + rules.countdown_seconds * 1000
+    const raceStartsAt = Math.max(Date.now(), closesAt) + ROLL_SECONDS * 1000 + rules.countdown_seconds * 1000
     const endsAt = raceStartsAt + round.durationMs!
     round.raceStartsAt = raceStartsAt
     round.endsAt = endsAt

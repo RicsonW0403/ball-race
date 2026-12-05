@@ -7,12 +7,14 @@ import { sfx } from './sfx.js';
 import { MODULE_INFO, SHUFFLE_MODULES } from './track.js';
 import { payoutPct, selectionKey, picksOf } from '../server/bets.ts';
 import { drawCourse, raceFits, RACE, TRACKS } from './sim/core.js';
+import { ROLL_SECONDS } from './scenes/pour.js';
 import { race, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
   renderResults as drawResults, slip, marblesOf, singlesOf, sequencesOf, hideResults, setNextIn, flashBalance, wireChrome } from './app.js';
 
 const params = new URLSearchParams(location.search);
 export const BET_SECONDS = +(params.get('bettime') || 15);
 const RESULT_SECONDS = 7;
+const COUNTDOWN_SECONDS = 2.5;   // from the end of the roll slot (ROLL_SECONDS after bets close) to GO
 const PAYOUT = [3, 1.5, 1.1];            // stake multiplier returned for a 1st, 2nd, 3rd place finish; 4th–7th lose
 const EXACT_PAYOUT = [20, 101, 363, 999, 2000, 4000];   // Correct result: 2, 3 ... 7 marbles in exact order
 const multiplier = (key, order) => payoutPct(key, order, { payouts_pct: PAYOUT, exact_payouts_pct: EXACT_PAYOUT });   // (in multipliers here)
@@ -43,11 +45,11 @@ function newRound() {
   const forced = (params.get('course') || '').split(',');
   const track = params.get('modules') ? null : (TRACKS[params.get('track')] ? params.get('track') : 'long');
   const mine = round.n;
-  round.openedAt = performance.now();   // the betting window opens now: the marbles roll down the ramp onto the start board on its clock
+  round.openedAt = performance.now();   // the betting window opens now
   round.prepared = (async () => {
     for (let i = 0; ; i++) {
       const order = drawCourse(Math.random, { modules: +(params.get('modules') || RACE.modules), track }).map((k, j) => SHUFFLE_MODULES.includes(forced[j]) ? forced[j] : k);
-      const ok = await race.prepare({ lineup: FIELD, seed: (Math.random() * 2 ** 32) >>> 0, order, track, betSeconds: BET_SECONDS, openedAt: round.openedAt });
+      const ok = await race.prepare({ lineup: FIELD, seed: (Math.random() * 2 ** 32) >>> 0, order, track });
       if (!ok || round.n !== mine) return false;
       if (forced.some(k => SHUFFLE_MODULES.includes(k)) || i >= 7 || raceFits(race.sim.st.map(s => s.time), track)) return true;
     }
@@ -72,6 +74,9 @@ onTick(() => {
 async function closeBets() {
   if (round.phase !== 'betting') return;
   round.phase = 'starting';
+  // the roll slot: the marbles roll into their places once the race is cast, and it ends ROLL_SECONDS after bets close
+  const closedAt = performance.now();
+  race.close({ at: closedAt, until: closedAt + ROLL_SECONDS * 1000 });
   showBetPanel(false);
   // 4% of every bet feeds the Best Run jackpot
   save.jackpot += sum(round.bets) * JACKPOT_RATE;
@@ -84,7 +89,10 @@ async function closeBets() {
   race.cast(round.result);
   logResult();
   round.phase = 'racing';
-  race.play({ picks: singlesOf(round.bets), follow: marblesOf(round.bets)[0], sequences: sequencesOf(round.bets), onDone: settle });
+  // the race starts the countdown after the roll slot (or after now, if the race took longer to be ready), as the
+  // server's does
+  const goAt = Math.max(performance.now(), closedAt + ROLL_SECONDS * 1000) + COUNTDOWN_SECONDS * 1000;
+  race.play({ picks: singlesOf(round.bets), follow: marblesOf(round.bets)[0], sequences: sequencesOf(round.bets), goAt, onDone: settle });
 }
 
 // Print the finishing order to the console before the race is shown, as proof it is decided up front.

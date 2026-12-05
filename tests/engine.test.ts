@@ -6,7 +6,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest'
 import { join } from 'node:path'
 import { DEFAULT_COURSES, defaultCourse } from '../server/courses.ts'
 import { connect, migrate, type Sql } from '../server/db.ts'
-import { RoomEngine, startEngine } from '../server/engine.ts'
+import { RoomEngine, ROLL_SECONDS, startEngine } from '../server/engine.ts'
 import { createStore, type Room, type Store } from '../server/store.ts'
 import { freshDatabase, root } from './helpers.ts'
 
@@ -135,6 +135,31 @@ it('a room runs its course; a new one starts with the next round, and a finish o
     await engine.stop()
   }
 }, 180_000)
+
+it('the race starts ROLL_SECONDS + countdown after bets close: the marbles roll into their places in between', async () => {
+  const [room] = await store.addRooms(1, { name: 'Roll', jackpot: 20_000, enabled: false })
+  await sql`update race_rooms set enabled = (id = ${room.id})` // only this room, so its simulations don't wait
+  await store.updateRoom(room.id, { track: 'short', course: DEFAULT_COURSES.short[0], overrides: { bet_seconds: 5, countdown_seconds: 2, result_seconds: 3 } })
+  const engine = await startEngine({ store, simDir, initialRooms: 0, workers: 2, log: () => {} })
+  try {
+    await until(() => engine.rooms.get(room.id)?.round?.phase === 'betting')
+    const round = engine.rooms.get(room.id)!.round!
+    round.durationMs = 200
+    await until(() => round.raceStartsAt !== null)
+    expect(ROLL_SECONDS).toBe(3)
+    // bets close on time here: the race starts the roll slot and the countdown after they do (and no more than a moment
+    // later, for the time it took to close them)
+    const after = round.raceStartsAt! - round.closesAt
+    expect(after).toBeGreaterThanOrEqual((ROLL_SECONDS + 2) * 1000)
+    expect(after).toBeLessThan((ROLL_SECONDS + 2) * 1000 + 500)
+    // as the players are told, and as it is kept
+    const view = engine.view(engine.rooms.get(room.id)!).round!
+    expect(view.race_starts_at! - view.closes_at).toBe(after)
+    expect((await store.round(round.id))!.race_starts_at!.getTime()).toBe(round.raceStartsAt)
+  } finally {
+    await engine.stop()
+  }
+}, 60_000)
 
 /** Give a room a record and a jackpot; with a course, the record was set by a round that ran it. Returns the record. */
 async function setRecord(room: Room, course: string[] | null, roundId: number | null = null) {

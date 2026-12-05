@@ -248,6 +248,11 @@ function onRoom(v) {
       if (rs?.id === r.id) race.setRecording(decodeRecording(buf));
     });
   }
+  // bets closed: the roll slot runs from closes_at to the countdown (race_starts_at less the countdown, once known);
+  // the marbles roll into their places in it once the race is cast
+  if (r.phase !== 'betting' && r.phase !== 'void') {
+    race.close({ at: toPerf(r.closes_at), until: r.race_starts_at ? toPerf(r.race_starts_at - r.rules.countdown_seconds * 1000) : undefined });
+  }
   if (r.result && !rs.cast) { rs.cast = true; race.cast(r.result); logResult(v); }
   if (r.phase === 'betting') {
     if (!rs.betting) { rs.betting = true; showBetPanel(true); }
@@ -276,9 +281,7 @@ function startRound(v) {
   slip.reset();
   hideResults();
   race.hud.hidden = true; race.hud.innerHTML = '';
-  // the betting window on this page's clock (from the server's: the marbles roll down the ramp onto the start board on it)
-  const betSeconds = r.rules.bet_seconds, openedAt = toPerf(r.closes_at - betSeconds * 1000);
-  race.stage({ lineup: FIELD.filter(d => r.rules.field.includes(d.id)), seed: r.seed, order: r.order, track: r.rules.track ?? null, betSeconds, openedAt });
+  race.stage({ lineup: FIELD.filter(d => r.rules.field.includes(d.id)), seed: r.seed, order: r.order, track: r.rules.track ?? null });
   if (!chip || !r.rules.chips.includes(chip)) chip = r.rules.chips[0];
   // pick up bets made before a reload (the race screen shows them, so it waits for them, for 1.5 s at most)
   const bets = api(`/api/game/rooms/${v.id}`).then(({ bets, last_bets }) => {

@@ -4,7 +4,9 @@
 //   and open bets being refunded when the page is reloaded mid-round; then, through the panel itself, the
 //   Correct result bet (picking a sequence, payout, no jackpot share), ×2, Rebet and Cancel bet; then the race
 //   screen: a labelled column for each sequence, with the place each marble was picked for beside its row (following
-//   the marble as the standings change), and times with two decimals.
+//   the marble as the standings change), and times with two decimals; then the start: through betting the marbles wait
+//   behind the ramp's bar in number order, once bets close they roll into their own slots with no hop, in place when
+//   the countdown starts, and a page that comes to the roll part-way sees them where the roll's clock puts them.
 // Usage: node tools/bet-test.mjs   (expects `npm run dev -- --port 5199`)
 import { chromium } from 'playwright';
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
@@ -211,7 +213,7 @@ check('and a marble not in the bet has an empty cell, not red', blanks.length ==
 same('the columns are between the standings and the timer', await faults(), []);
 same('the camera button follows the Single bet', await page.evaluate(() => { document.querySelector('.cam-btn').click(); return __game.race.followId; }), 'moss');
 await underWay();
-check('off the gate the tray and its stand are put away', await page.evaluate(() => { const T = __game.race.course.tray; return !T.group.visible && !T.stand.visible; }), null);
+check('off the gate the ramp and its legs are put away', await page.evaluate(() => { const T = __game.race.course.ramp; return !T.group.visible && !T.legs.visible; }), null);
 const times = [];
 const moved = [], orders = new Set();
 for (const t of [0.5, 5, 12.346]) {
@@ -256,88 +258,69 @@ same('a sequence alone: no red row, and the camera button follows its first marb
 const med = await page.evaluate(async () => { const m = await import('/src/save.js'); return [m.medianPlace([1, 0, 1]), m.medianPlace([0, 2, 1]), m.medianPlace([3, 0, 0, 0, 0, 0, 2])]; });
 check('median place', JSON.stringify(med) === JSON.stringify([2, 2, 1]), med);
 
-// the pour: while bets are open the tray over the start board tips and pours the marbles onto it, on the window's
-// clock (bettime=15: the tray tips at 9 s and every marble is in its slot by 13.5 s). The scene keeps the window time
-// of the last pose (race.pourT), so each check compares the marbles with where the clock puts them.
+// The start (bettime=15): while bets are open every marble waits behind the ramp's bar, in number order, whatever the
+// result; once they close the bar drops and each marble rolls straight into its own slot (the one its body starts
+// from: body bi, slot bi). From bets closing to GO no marble moves more than 0.6 between frames (per 20th of a second:
+// no hop, no jump), and when the countdown starts (the roll slot over) every marble is in its slot.
 await page.setViewportSize({ width: 390, height: 844 });
 await page.goto('http://localhost:5199/ball-race?mode=local&bettime=15');
 await page.waitForFunction(() => window.__game?.race?.preview?.length);
-// where the stand-ins are: each one's distance from its slot (race.raceSim.slots), from its cup in the tray (where the
-// pour has it when the window opens) and from where the clock puts it; and the tray's tilt against the clock's
-const pour = () => page.evaluate(async () => {
-  const { pourPose, trayTilt } = await import('/src/scenes/pour.js');
-  const r = __game.race, n = r.preview.length, t = r.pourT, bet = r.pour.betSeconds;
-  return { t, tilt: -r.course.tray.group.rotation.x, clockTilt: trayTilt(t, bet), marbles: r.preview.map((m, i) => {
-    const p = m.mesh.position;
-    return { slot: p.distanceTo(r.raceSim.slots[i]), cup: p.distanceTo(pourPose(r.course, n, i, 0, bet)), clock: p.distanceTo(pourPose(r.course, n, i, t, bet)) };
-  }) };
+const waiting = () => page.evaluate(async () => {
+  const { waitSpot } = await import('/src/scenes/pour.js');
+  const r = __game.race, n = r.lineup.length, T = r.course.ramp;
+  return { phase: __game.phase, inOrder: r.preview.every((p, q) => p.def.id === r.lineup[q].id), off: Math.max(...r.preview.map((p, q) => p.mesh.position.distanceTo(waitSpot(r.course, n, q)))), barUp: T.bar.position.y === T.barY };
 });
+await page.waitForTimeout(2000);
+const w2 = await waiting();
+check('2 s into betting: every marble waits behind the bar, in number order, the bar up', w2.phase === 'betting' && w2.inOrder && w2.off < 1e-9 && w2.barUp, w2);
+await page.waitForTimeout(10000);
+const w12 = await waiting();
+check('12 s into betting: still all behind the bar in number order', w12.phase === 'betting' && w12.inOrder && w12.off < 1e-9 && w12.barUp, w12);
+// every frame from just before bets close to GO
+const { frames: roll, slot, planned } = await page.evaluate(() => new Promise(done => {
+  const r = __game.race, out = [], meshes = r.preview.map(p => p.mesh);   // (number order; each stand-in's mesh becomes its marble's)
+  let until = null, slot = null;
+  const f = () => {
+    const now = performance.now();
+    out.push({ now, phase: __game.phase, state: r.state, s: r.rollS ?? null, p: meshes.map(m => m.position.toArray()) });
+    if (r.roll && until === null) until = r.roll.until;
+    // the first frame of the countdown slot: where each marble is, against its slot
+    if (until !== null && now >= until && !slot) slot = { now, until, off: r.marbles ? Math.max(...r.marbles.map(m => m.mesh.position.distanceTo(r.raceSim.slots[m.bi]))) : null };
+    if (r.state === 'racing') done({ frames: out, slot, planned: r.roll && r.roll.castAt !== null ? r.roll.castAt - r.roll.at : null });
+    else requestAnimationFrame(f);
+  };
+  f();
+}));
+console.log(`(bets closed to the roll worked out and started: ${planned?.toFixed(0)} ms)`);
+const D = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 const frames2 = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
-const pourAt = t => page.waitForFunction(t => __game.race.pourT >= t, t, { timeout: 30000, polling: 'raf' }).then(pour);
-const at2 = await pourAt(2);
-check('2 s into the window: every marble is in the tray, at its cup, and the tray is level', at2.t < 9 && at2.marbles.every(m => m.cup < 1e-6 && m.clock < 1e-6) && at2.tilt === 0, at2);
-const at14 = await pourAt(14);
-check('1 s before bets close every marble is in its slot (race.raceSim.slots), the tray where the clock has it',
-  at14.t < 15 && at14.marbles.every(m => m.slot < 1e-6) && Math.abs(at14.tilt - at14.clockTilt) < 1e-9, at14);
-// a reload mid-window: local mode starts a new round on a reload, so the clock is set back to 8 s (the tray not yet
-// tipped), 10.5 s (mid-pour: the tray tips at 9 s and the last marbles reach their slots 2-4 s later) and 12 s once the
-// page is up and has simulated the race; on the next frame the pour is where the clock puts it, not restarted from the tray
-await page.reload();
+let jump = 0, jumpAt = null;
+for (let k = 1; k < roll.length - 1; k++) {   // (the last frame is GO, where the race takes over)
+  const dt = Math.max((roll[k].now - roll[k - 1].now) / 1000, 0.05);
+  roll[k].p.forEach((p, i) => { const d = D(p, roll[k - 1].p[i]) * 0.05 / dt; if (d > jump) { jump = d; jumpAt = { k, i, s: roll[k].s } } });
+}
+check(`from bets closing to GO no marble moves more than 0.6 in a 20th of a second (${jump.toFixed(3)}, ${roll.length} frames)`, jump < 0.6 && roll.length > 20, { jump, jumpAt });
+check('when the countdown starts every marble is in its own slot', slot && slot.off !== null && slot.off < 1e-4, slot);
+check('the marbles rolled after bets closed (on the ramp, then in their slots)', roll.some(f => f.s !== null && f.s > 0.5 && f.s < 2), roll.map(f => f.s).filter((s, k) => k % 20 === 0));
+check('off the gate the ramp is put away', await page.evaluate(() => !__game.race.course.ramp.group.visible), null);
+
+// A page that comes to the roll part-way (a reload in a server room: here the roll's clock set back, the race cast as
+// bets closed): on the next frame each marble is where the clock puts it on its way into its slot, not behind the bar.
+await page.goto('http://localhost:5199/ball-race?mode=local&bettime=999');
 await page.waitForFunction(() => window.__game?.race?.preview?.length);
 await page.evaluate(() => __game.prepared);
-for (const back of [8, 10.5, 12]) {
-  await page.evaluate(back => { __game.race.pour.openedAt = performance.now() - back * 1000; }, back);
+await page.evaluate(() => __game.closeBets());
+await page.waitForFunction(() => __game.race.roll?.castAt != null);
+for (const back of [0.6, 1.2, 2]) {
+  await page.evaluate(back => { const R = __game.race.roll; R.at = R.castAt = performance.now() - back * 1000; R.until = R.at + 3000; R.rate = null; R.done = null; }, back);
   await frames2();
-  const r = await pour();
-  check(`a reload ${back} s into the window: the marbles and the tray are where the clock puts them at once`,
-    r.t >= back && r.t < back + 1 && r.marbles.every(m => m.clock < 1e-6) && Math.abs(r.tilt - r.clockTilt) < 1e-9, r);
-  if (back === 8) check('8 s in: all still in the tray, which is level', r.marbles.every(m => m.cup < 1e-6) && r.tilt === 0, r);
-  else if (back === 12) check('12 s in: none back in the tray', r.marbles.every(m => m.cup > 0.3), r);
-  else check(`${back} s in: mid-pour, not back in the tray: most marbles out of it, some not yet in their slots, the tray tipped`,
-    r.marbles.filter(m => m.cup > 0.3).length > r.marbles.length / 2 && r.marbles.some(m => m.slot > 0.05) && r.tilt > 0.5, r);
-}
-
-// the result arrives before the tray tips, or while it pours (Review Focus 3): every marble hops from its stand-in to
-// its own place in the pour (the slot its body starts from: body bi, slot bi) and from then on is where the pour has
-// that place. Every frame: no jumps; once a marble has hopped, until the pour is over, it is where the clock puts its
-// own place; at the end each is in its place. (A 60 s window, set 53.4 s in (the tray tips at 54 s) or 55 s in, with
-// the result cast at once: the pour runs as in a 15 s window, and the page's own window is far from closing.)
-for (const castAt of [53.4, 55]) {
-  await page.goto('http://localhost:5199/ball-race?mode=local&bettime=60');
-  await page.waitForFunction(() => window.__game?.race?.preview?.length);
-  await page.evaluate(() => __game.prepared);
-  await page.evaluate(castAt => { __game.race.pour.openedAt = performance.now() - castAt * 1000; }, castAt);
-  await frames2();
-  const log = await page.evaluate(async () => {
-    const { pourPose, pourTimes } = await import('/src/scenes/pour.js');
-    const r = __game.race, n = r.lineup.length, bet = r.pour.betSeconds, end = pourTimes(bet).end, out = [];
-    const before = r.preview.map((m, i) => ({ cup: m.mesh.position.distanceTo(pourPose(r.course, n, i, 0, bet)), slot: m.mesh.position.distanceTo(r.raceSim.slots[i]) }));
-    r.cast(__game.result);
-    return new Promise(done => {
-      const f = () => {
-        out.push({ t: r.pourT, now: performance.now(), state: r.state, m: r.marbles.map(m => ({ p: m.mesh.position.toArray(), home: m.home.toArray(), hopped: m.hopT >= 1,
-          own: r.pourT < end ? m.mesh.position.distanceTo(pourPose(r.course, n, m.bi, r.pourT, bet)) : null, slot: m.home.distanceTo(r.raceSim.slots[m.bi]) })) });
-        if (out.length > 2 && r.pourT > end + 0.1 && r.marbles.every(m => m.hopT >= 1)) done({ before, out });
-        else if (r.state === 'intro') requestAnimationFrame(f); else done({ before, out });
-      };
-      f();
-    });
+  const r = await page.evaluate(async () => {
+    const { rollPose, waitSpot } = await import('/src/scenes/pour.js');
+    const r = __game.race, n = r.lineup.length;
+    return { s: r.rollS, clock: Math.max(...r.marbles.map(m => m.mesh.position.distanceTo(rollPose(r.course, n, r.slotOf, m.q, r.rollS)))),
+      spot: Math.min(...r.marbles.map(m => m.mesh.position.distanceTo(waitSpot(r.course, n, m.q)))), slot: Math.max(...r.marbles.map(m => m.mesh.position.distanceTo(r.raceSim.slots[m.bi]))) };
   });
-  const D = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-  let jump = 0, hopped = 0, astray = 0;
-  for (let k = 1; k < log.out.length; k++) {
-    const dt = Math.max((log.out[k].now - log.out[k - 1].now) / 1000, 0.05);
-    log.out[k].m.forEach((m, i) => { jump = Math.max(jump, D(m.p, log.out[k - 1].m[i].p) * 0.05 / dt); });
-    for (const m of log.out[k].m) if (m.hopped && m.own !== null) { hopped++; astray = Math.max(astray, m.own); }
-  }
-  const last = log.out.at(-1), first = log.out[0];
-  const at = `cast ${castAt} s in`;
-  if (castAt < 54) check(`${at}: before the tray tips, every marble in it`, log.before.every(m => m.cup < 1e-6) && first.t < 54, log.before);
-  else check(`${at}: mid-pour, some marbles out of the tray and not yet in their slots`, log.before.some(m => m.cup > 0.3 && m.slot > 0.05), log.before);
-  check(`${at}: each marble's place is the slot its body starts from`, first.m.every(m => m.slot < 1e-4), first.m.map(m => m.slot));
-  check(`${at}: nothing jumps (under 0.6 in 0.05 s: ${jump.toFixed(3)})`, jump < 0.6, jump);
-  check(`${at}: once hopped, until the pour is over, each marble is where the clock puts its own place`, hopped > 0 && astray < 1e-6, { hopped, astray });
-  check(`${at}: and at the end each is in its place, bets still open`, last.state === 'intro' && last.t > 58.5 && last.m.every(m => D(m.p, m.home) < 1e-6), last);
+  check(`${back} s into the roll: every marble where the clock puts it (${r.s?.toFixed(2)} s), none back behind the bar`, r.s >= back && r.s < back + 1 && r.clock < 1e-9 && r.spot > 0.05, r);
 }
 
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed', errs.length ? errs : '');
