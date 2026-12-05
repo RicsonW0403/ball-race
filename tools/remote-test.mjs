@@ -119,12 +119,21 @@ check('both see the same cast', pa === pb, { pa, pb });
 
 // reloading mid-race: the race screen waits for the bets (for a moment) when they come after the recording
 await b.close();   // (two pages rendering in software are too slow for what is left of the race)
+// (the bets are held back until the recording has been served to the page: released from here, not by watching the
+// page, which software rendering keeps so busy that the watching alone can take longer than the page waits for them)
+let served;
+const recordingServed = new Promise(done => { served = done; });
+await a.route('**/api/game/rounds/*/recording', async r => {
+  const response = await r.fetch();
+  await r.fulfill({ response });
+  served();
+});
 await a.route(`**/api/game/rooms/${roomId}`, async r => {
-  await a.waitForFunction(() => window.__game?.race?.sim, null, { timeout: 20000, polling: 50 });
+  await recordingServed;
   await r.continue();
 });
 await a.reload();
-await a.waitForSelector('.standings .st', { state: 'attached', timeout: 30000 });
+await a.waitForSelector('.standings .st', { state: 'attached', timeout: 90000 });
 const screen = await a.evaluate(() => {
   const rows = [...document.querySelectorAll('.standings .st')];
   // each column's sequence, read back from the places beside the rows: the marbles' numbers, by place
@@ -134,6 +143,7 @@ const screen = await a.evaluate(() => {
 });
 check('after a reload mid-race the sequence has its column and the Single bet its red row', JSON.stringify(screen) === JSON.stringify({ cols: ['4 5'], me: ['moss'] }), screen);
 await a.unroute(`**/api/game/rooms/${roomId}`);
+await a.unroute('**/api/game/rounds/*/recording');
 if (shots) await a.screenshot({ path: `${shots}_reload.png` });
 
 // results
