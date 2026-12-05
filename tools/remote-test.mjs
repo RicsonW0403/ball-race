@@ -110,6 +110,7 @@ await b.waitForFunction(() => window.__game?.race?.state === 'racing' && __game.
 check('a bets request that never answers does not keep the race off the screen', held === 1 && (await b.evaluate(() => __game.race.state)) === 'racing', { held, state: await b.evaluate(() => __game.race.state) });
 const [ta, tb] = await Promise.all([a.evaluate(() => __game.race.time), b.evaluate(() => __game.race.time)]);
 check('late joiner is at the same race time (±0.5 s)', Math.abs(ta - tb) < 0.5, { ta, tb });
+check('and finds the tray put away', await b.evaluate(() => { const T = __game.race.course.tray; return !T.group.visible && !T.stand.visible; }), null);
 const pa = await a.evaluate(() => __game.race.marbles.map(m => m.def.id + ':' + m.place).join());
 const pb = await b.evaluate(() => __game.race.marbles.map(m => m.def.id + ':' + m.place).join());
 check('both see the same cast', pa === pb, { pa, pb });

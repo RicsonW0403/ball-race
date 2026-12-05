@@ -29,7 +29,7 @@ const DEBUG = params.has('ts') || params.has('debug');
 const log = e => { if (DEBUG) (window.__stalls ||= []).push(e); };   // telemetry for headless tests
 const PACE = params.has('pace') ? +params.get('pace') : undefined;   // debug: ?pace=N cruising speed, 0 = governor off
 const START_EASE = 1.2;   // seconds the chase camera takes to go from the start view (whole pack) to its usual framing
-const HOP = 1.8;          // a cast marble's hop from its stand-in to its own place in the pour takes 1 / HOP seconds
+const HOP = 2;            // a cast marble's hop from its stand-in to its own place in the pour takes 1 / HOP seconds
 
 export class RaceScene {
   constructor(renderer) {
@@ -175,7 +175,7 @@ export class RaceScene {
     // find it still going, and then every marble is put in its place); a hop still under way ends during the countdown
     if (this.pour && this.pourClock() < pourTimes(this.pour.betSeconds).end) for (const m of this.marbles) { m.hopT = 1; m.mesh.position.copy(m.home); }
     this.pour = null;
-    this.awayT = 0;   // and the tray is lifted clear (it is put away at GO)
+    this.closedAt = performance.now();   // and the tray is lifted clear (it is put away at GO)
     // the chase camera takes the direction of travel at once: someone joining mid-race may land on a level
     // that runs the other way from the start
     this.camSnap = true;
@@ -346,7 +346,7 @@ export class RaceScene {
       tiltTray(this.course, this.pourT, this.pour.betSeconds);
       this.preview.forEach((p, i) => p.mesh.position.copy(this.pourAt(i)));
     }
-    if (this.state === 'countdown') clearTray(this.course, this.awayT += dt);
+    if (this.state === 'countdown') clearTray(this.course, (performance.now() - this.closedAt) / 1000);
     // each cast marble: where the pour has its own place (at rest: where its body starts); until it has hopped there,
     // where its stand-in's is, and on the hop a blend of the two with a little arc over the rest
     if (this.marbles && (this.state === 'intro' || this.state === 'countdown')) for (const m of this.marbles) {

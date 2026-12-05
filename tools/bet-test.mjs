@@ -211,6 +211,7 @@ check('and a marble not in the bet has an empty cell, not red', blanks.length ==
 same('the columns are between the standings and the timer', await faults(), []);
 same('the camera button follows the Single bet', await page.evaluate(() => { document.querySelector('.cam-btn').click(); return __game.race.followId; }), 'moss');
 await underWay();
+check('off the gate the tray and its stand are put away', await page.evaluate(() => { const T = __game.race.course.tray; return !T.group.visible && !T.stand.visible; }), null);
 const times = [];
 const moved = [], orders = new Set();
 for (const t of [0.5, 5, 12.346]) {
@@ -279,18 +280,19 @@ const at14 = await pourAt(14);
 check('1 s before bets close every marble is in its slot (race.raceSim.slots), the tray where the clock has it',
   at14.t < 15 && at14.marbles.every(m => m.slot < 1e-6) && Math.abs(at14.tilt - at14.clockTilt) < 1e-9, at14);
 // a reload mid-window: local mode starts a new round on a reload, so the clock is set back to 8 s (the tray not yet
-// tipped) and then 10.5 s (mid-pour: the tray tips at 9 s and the last marbles reach their slots 2-4 s later) once the
+// tipped), 10.5 s (mid-pour: the tray tips at 9 s and the last marbles reach their slots 2-4 s later) and 12 s once the
 // page is up and has simulated the race; on the next frame the pour is where the clock puts it, not restarted from the tray
 await page.reload();
 await page.waitForFunction(() => window.__game?.race?.preview?.length);
 await page.evaluate(() => __game.prepared);
-for (const back of [8, 10.5]) {
+for (const back of [8, 10.5, 12]) {
   await page.evaluate(back => { __game.race.pour.openedAt = performance.now() - back * 1000; }, back);
   await frames2();
   const r = await pour();
   check(`a reload ${back} s into the window: the marbles and the tray are where the clock puts them at once`,
     r.t >= back && r.t < back + 1 && r.marbles.every(m => m.clock < 1e-6) && Math.abs(r.tilt - r.clockTilt) < 1e-9, r);
   if (back === 8) check('8 s in: all still in the tray, which is level', r.marbles.every(m => m.cup < 1e-6) && r.tilt === 0, r);
+  else if (back === 12) check('12 s in: none back in the tray', r.marbles.every(m => m.cup > 0.3), r);
   else check(`${back} s in: mid-pour, not back in the tray: most marbles out of it, some not yet in their slots, the tray tipped`,
     r.marbles.filter(m => m.cup > 0.3).length > r.marbles.length / 2 && r.marbles.some(m => m.slot > 0.05) && r.tilt > 0.5, r);
 }
