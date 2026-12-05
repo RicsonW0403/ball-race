@@ -16,7 +16,7 @@ import { Course, MARBLE_R } from '../src/track.js'
 // @ts-expect-error plain JS module
 import { rng } from '../src/rng.js'
 // @ts-expect-error plain JS module
-import { holdTilt, pourPose, pourTimes, tiltTray, trayTilt } from '../src/scenes/pour.js'
+import { holdTilt, pourPose, pourTimes, STAGGER, tiltTray, trayTilt } from '../src/scenes/pour.js'
 
 const WINDOWS = [5, 15, 60, 120]
 const sim = (track: string, seed: number, n = 7) => new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track, n })
@@ -128,9 +128,6 @@ const waiting = (f: Field, i: number, tilt: number) => {
   const q = new THREE.Vector3(L.cups[i], T.cupY - T.hinge.y, T.cupZ - T.hinge.z).applyAxisAngle(new THREE.Vector3(1, 0, 0), -tilt).add(T.hinge)
   return world(f.course, q.x, q.y, q.z)
 }
-/** A world point in the tray's frame (about its hinge, as if the tray hung level), with the tray tipped by tilt. */
-const inTray = (f: Field, p: any, tilt: number) => local(f.course, p).sub(f.course.tray.hinge).applyAxisAngle(new THREE.Vector3(1, 0, 0), tilt)
-
 it('the motion has no snaps: across and along the board the velocity changes by at most 0.5 u/s from one 1/120 s to the next', () => {
   // (square to the board it may stop at once, as a marble lands)
   for (const f of fields()) for (const bet of WINDOWS) {
@@ -138,44 +135,43 @@ it('the motion has no snaps: across and along the board the velocity changes by 
     const v = (k: number, i: number) => at[k + 1][i].clone().sub(at[k][i]).multiplyScalar(120)
     let worst = 0, where = ''
     for (let k = 0; k + 2 < ts.length; k++) for (let i = 0; i < f.n; i++) {
-      const a = v(k, i), b = v(k + 1, i), d = Math.max(Math.abs(b.x - a.x), Math.abs(b.z - a.z))
+      const a = v(k, i), b = v(k + 1, i), d = Math.hypot(b.x - a.x, b.z - a.z)
       if (d > worst) { worst = d; where = `marble ${i} at ${ts[k + 1].toFixed(3)}` }
     }
     expect(worst, `${f.track} ${f.seed} n ${f.n} bet ${bet}: ${where}`).toBeLessThanOrEqual(0.5)
   }
 })
 
-it('it is a pour, not a queue: with seven marbles, at some moment three or more are out of the tray and not yet in their slots', () => {
+it('it is a pour, not a queue: with seven marbles, at some moment three or more are out of the tray and not yet in their slots, and three roll on the board together', () => {
   for (const f of fields().filter((f) => f.n === 7)) {
-    let most = 0
+    let out = 0, rolling = 0
     for (const t of pouring(15, 1 / 120)) {
-      const tilt = trayTilt(t, 15), p = poses(f, t, 15)
-      most = Math.max(most, p.filter((q, i) => q.distanceTo(waiting(f, i, tilt)) > 1e-6 && q.distanceTo(f.slots[i]) > 1e-6).length)
+      const tilt = trayTilt(t, 15), p = poses(f, t, 15), moving = p.map((q, i) => q.distanceTo(f.slots[i]) > 1e-6)
+      out = Math.max(out, p.filter((q, i) => q.distanceTo(waiting(f, i, tilt)) > 1e-6 && moving[i]).length)
+      rolling = Math.max(rolling, p.filter((q, i) => moving[i] && Math.abs(local(f.course, q).y - (MARBLE_R + 0.01)) < 1e-6).length)
     }
-    expect(most, `${f.track} ${f.seed}`).toBeGreaterThanOrEqual(3)
+    expect(out, `${f.track} ${f.seed}`).toBeGreaterThanOrEqual(3)
+    expect(rolling, `${f.track} ${f.seed}`).toBeGreaterThanOrEqual(3)
   }
 })
 
-it('nothing waits on a slope: once the tray is tipped past what its lip can hold, a marble in it is against the lip or on its way', () => {
+it('nothing waits on a slope: once the tray is past what its lip can hold, the marbles go over it, each on its stagger', () => {
   for (const f of fields()) for (const bet of WINDOWS) {
-    const T = f.course.tray, r = T.cupY - (T.hinge.y - T.lip.height), hold = holdTilt(f.course)
+    const hold = holdTilt(f.course), { tip, end } = pourTimes(bet)
     expect(THREE.MathUtils.radToDeg(hold)).toBeGreaterThan(10)
     expect(THREE.MathUtils.radToDeg(hold)).toBeLessThan(45)
-    let checked = 0
-    for (const t of pouring(bet, 1 / 120)) {
-      const tilt = trayTilt(t, bet)
-      if (tilt <= hold) continue
-      const before = poses(f, t - 1 / 120, bet), was = trayTilt(t - 1 / 120, bet)
-      poses(f, t, bet).forEach((p, i) => {
-        const q = inTray(f, p, tilt)
-        if (q.z <= 0 || q.y > 0.3) return // (over the lip, or out of the tray)
-        checked++
-        const against = Math.abs(Math.hypot(q.y, q.z - T.lip.thickness) - r) < 1e-3
-        const moving = q.distanceTo(inTray(f, before[i], was)) > 1e-4
-        expect(against || moving, `${f.track} ${f.seed} n ${f.n} bet ${bet} at ${t.toFixed(3)}: ${i}`).toBe(true)
-      })
+    // when the tray tips past it
+    let a = tip, b = end
+    for (let k = 0; k < 60; k++) { const c = (a + b) / 2; if (trayTilt(c, bet) < hold) a = c; else b = c }
+    for (let i = 0; i < f.n; i++) {
+      // the first moment it is off its place against the lip
+      let left = Infinity
+      for (const t of span(tip, end, 1 / 480)) {
+        if (pourPose(f.course, f.n, i, t, bet).distanceTo(waiting(f, i, trayTilt(t, bet))) > 1e-6) { left = t; break }
+      }
+      expect(left, `${f.track} ${f.seed} n ${f.n} bet ${bet}: marble ${i}`).toBeGreaterThanOrEqual(b - 1 / 120)
+      expect(left, `${f.track} ${f.seed} n ${f.n} bet ${bet}: marble ${i}`).toBeLessThanOrEqual(b + i * STAGGER + 1 / 120)
     }
-    expect(checked).toBeGreaterThan(0)
   }
 })
 

@@ -12,18 +12,25 @@ const TILT = THREE.MathUtils.degToRad(50);   // the tray's pouring angle
 const TIP = 0.8, LEVEL = 0.6;   // seconds the tray takes to tip, and to come back level once the pour is over
 const POUR = 4.5;   // seconds from the tray starting to tip to the end of the pour
 const OVER = 0.25, FALL = 0.4;   // seconds a marble takes from the lip's back edge over it, and from there to the board
-const STAGGER = 0.08;   // seconds between one marble going over the lip and the next (at the soonest)
-const WAIT = 0.02;      // steps a marble's release is put off by while its way meets a marble still moving
-const LEAVE = THREE.MathUtils.degToRad(60);   // where a marble leaves the lip's edge: so far round from square to the
+export const STAGGER = 0.08;   // seconds between one marble going over the lip and the next
+const WAIT = 0.02;   // steps a marble goes over the lip later by, when no line keeps it clear (see schedule)
+// The lines a marble can take once over the lip, least changed first: where it lands along the board (start-board z;
+// never in front of where its way down meets a marble already there), and how much longer it takes to roll over the
+// lip and to fall. Each marble takes the first that keeps it clear of the marbles before it, rolling on the board no
+// faster than keeps it clear of them either (see follow).
+const LINES = [];
+for (const land of [-0.55, -0.45, -0.65, -0.35, -0.75]) for (const over of [1, 1.4, 1.8]) for (const fall of [1, 1.2, 1.4]) {
+  LINES.push({ land, over, fall, cost: 2 * Math.abs(land + 0.55) + (over - 1) + 2 * (fall - 1) });
+}
+LINES.sort((a, b) => a.cost - b.cost);
+const LEAVE = THREE.MathUtils.degToRad(75);   // where a marble leaves the lip's edge: so far round from square to the
                                               // board toward the gate (once the tray is fully tipped)
-const LAND = -0.55;   // where it lands along the board, unless that is less than two marbles' radii behind one already
-                      // there in its way down (then it lands against that one, where Course.settle has it meet it)
-// Rolling on the board: the speed it lands at (at most), its top speed, how fast it speeds up and slows down
-// (u/s²), and the most its velocity turns by where its way bends (u/s: it slows for a bend, as for the marble it
-// meets there). It slows to a stop in its slot.
-const ROLL = { land: 0.8, top: 1.5, up: 1.5, down: 3, turn: 0.3 };
+// Rolling on the board: the speed it lands at (at most), its top speed, how fast it speeds up and slows down, the
+// most its velocity turns by where its way bends (it slows for a bend, as for the marble it meets there), and the
+// least it slows to behind a marble in its way that is still moving (it doesn't stop). It slows to a stop in its slot.
+const ROLL = { land: 1.5, top: 2, up: 6, down: 10, turn: 0.3, least: 0.1 };   // (u/s, u/s², u/s, u/s)
 const CLEAR = 2 * MARBLE_R + 0.003;   // two marbles' centres never come closer (Course.settle's touch is 2R + 0.005)
-const DT = 1 / 480;                   // the step the schedule checks that at
+const DT = 1 / 480;                   // the step the schedule works in
 const ON_BOARD = MARBLE_R + 0.01;     // a marble's centre above the board (as Course.pileSlots)
 const X = new THREE.Vector3(1, 0, 0);
 
@@ -84,10 +91,12 @@ function plan(course, n, span) {
 // The pour of n marbles, in start-board coordinates, with times in seconds from the tray starting to tip.
 // over: the way over the lip, in the tray's frame about its hinge ({ y, z }, as the tray hangs level): from resting
 // against the lip round its back edge, across its top and round its front edge (the hinge) to where the marble leaves
-// it; every marble takes it at its cup's x. Then each marble's way on the board from where it lands ({ x, z }): down
-// the board and round the marbles already there to its slot (Course.settle's way), with its speed along it. Marble i
-// goes over the lip STAGGER after marble i - 1, the first as soon as the tray is past what the lip holds; one whose
-// way would come within CLEAR of a marble still moving waits against the lip, WAIT at a time, until it is clear.
+// it; every marble takes it at its cup's x. Marble i goes over the lip as soon as the tray is past what the lip holds,
+// STAGGER after marble i - 1, and takes the first of LINES that keeps it CLEAR of the marbles before it without
+// stopping on the board: it falls onto the board at its drop and rolls on to its slot the way Course.settle laid it,
+// round the marbles already there, slowing behind one in its way. If no line does (three marbles poured into one
+// lane, the last resting on the middle one: about 1 field in 250 of seven), it goes over the lip late, WAIT at a
+// time, until the first line does.
 function schedule(course, n, pace) {
   const T = course.tray, L = course.layout(n), { r, lip, t, meet } = shape(course);
   const over = [], arc = (z0, a, b) => {
@@ -97,21 +106,26 @@ function schedule(course, n, pace) {
   arc(t, Math.atan2(meet, r - lip), 0);   // from resting against the lip's back edge
   arc(0, 0, -(LEAVE - TILT));
   const hold = solve(s => tipped(s) - holdTilt(course), 0, TIP);
-  const P = { T, over: measured(over), hold, marbles: [], slots: course.pileSlots(n), seg: course.startSeg, overT: OVER / pace, fallT: FALL / pace };
-  const steps = [];   // each scheduled marble's position (start-board) every DT from the tip
+  const P = { T, over: measured(over), hold, pace, marbles: [], slots: course.pileSlots(n), seg: course.startSeg };
+  const steps = [];   // each scheduled marble's position (start-board) every DT from the tip, until it is in its slot
   for (let i = 0; i < n; i++) {
     const trace = [];
     course.settle(L.slots.slice(0, i), L.drops[i], L.sides[i], trace);
-    const land = Math.max(LAND, trace[0].z);
-    const m = { cup: L.cups[i], drop: L.drops[i], land, slot: L.slots[i], ...rolling([{ x: L.drops[i], z: land }, ...trace], pace) };
+    const m = { cup: L.cups[i], drop: L.drops[i], slot: L.slots[i] };
     P.marbles.push(m);
-    // the soonest it can go without meeting a marble still moving (once all before it are in their slots, it can)
-    const settled = Math.max(0, ...P.marbles.slice(0, i).map(q => q.arrive));
-    let go = Math.max(hold + i * STAGGER, i ? P.marbles[i - 1].release + STAGGER : 0);
-    for (;;) {
-      release(P, m, go);
-      if (go >= settled || clear(P, m, steps)) break;
-      go += WAIT;
+    const take = (line, go = hold + i * STAGGER) => {
+      m.land = Math.max(line.land, trace[0].z);
+      Object.assign(m, { overT: OVER * line.over / pace, fallT: FALL * line.fall / pace }, rolling([{ x: m.drop, z: m.land }, ...trace], pace));
+      release(P, m, go, steps);
+    };
+    if (!LINES.some(line => (take(line), !m.stopped && gap(P, m, steps, true) >= CLEAR))) {
+      // no line keeps it clear without stopping on the board: it goes over the lip late, as soon as one does
+      let go = hold + i * STAGGER;
+      for (;;) {
+        go += WAIT;
+        take(LINES[0], go);
+        if (gap(P, m, steps, true) >= CLEAR || go > 20) break;
+      }
     }
     const at = [];
     for (let k = 0; k * DT <= m.arrive + DT; k++) at.push(motion(P, m, k * DT));
@@ -121,16 +135,22 @@ function schedule(course, n, pace) {
   return P;
 }
 
-// Whether m, released as set, keeps CLEAR of every marble scheduled before it (steps) while it moves.
-function clear(P, m, steps) {
-  for (let k = Math.floor(m.release / DT); k * DT <= m.arrive + DT; k++) {
+// Where marble j (of steps) is at step k (in its slot once it has got there).
+const stepAt = (at, k) => at[Math.max(0, Math.min(k, at.length - 1))];
+
+// How close m, released as set, comes to the marbles scheduled before it (steps), from its release until it and they
+// are all in their slots: its closest approach, or (first) as soon as it is found closer than CLEAR, that.
+function gap(P, m, steps, first) {
+  let least = Infinity;
+  const last = Math.max(Math.ceil(m.arrive / DT) + 1, ...steps.map(at => at.length));
+  for (let k = Math.floor(m.release / DT); k <= last; k++) {
     const p = motion(P, m, k * DT);
     for (const at of steps) {
-      const q = at[Math.min(k, at.length - 1)];
-      if (p.distanceToSquared(q) < CLEAR * CLEAR) return false;
+      const d = p.distanceTo(stepAt(at, k));
+      if (d < least) { least = d; if (first && d < CLEAR) return d; }
     }
   }
-  return true;
+  return least;
 }
 
 // The root of f between a and b (f(a) < 0 < f(b)), by halving.
@@ -139,19 +159,49 @@ function solve(f, a, b) {
   return (a + b) / 2;
 }
 
-// Release m at time go: it goes over the lip from then, leaves it P.overT later (where, and how fast: the tray may
-// still be tipping), lands P.fallT after that and is in its slot when its roll is over.
-function release(P, m, go) {
+// Release m at time go: it goes over the lip from then, leaves it m.overT later (where, and how fast: the tray may
+// still be tipping), lands m.fallT after that, and rolls on to its slot (follow).
+function release(P, m, go, steps) {
   m.release = go;
-  const t1 = go + P.overT, h = 1e-4;
+  const t1 = go + m.overT, h = 1e-4;
   m.exit = overAt(P, m, t1);
   m.exitV = m.exit.clone().sub(overAt(P, m, t1 - h)).divideScalar(h);
-  m.arrive = t1 + P.fallT + m.time;
+  follow(m, t1 + m.fallT, steps);
+}
+
+// m's roll on the board from landing at t2: every DT it goes as fast as its way allows (ROLL), speeding up or slowing
+// down gently, unless from where that brings it, slowing down, it could not stop short of a marble before it (steps)
+// as that marble is then: then it slows down. Slowing below ROLL.least where its way doesn't, it would have to stop:
+// m.stopped says so (the line is not taken). Sets m.rolled (how far along its way it is every DT from landing) and
+// m.arrive.
+function follow(m, t2, steps) {
+  const { board, len } = m, down = ROLL.down * m.pace ** 2, up = ROLL.up * m.pace ** 2, k2 = Math.round(t2 / DT);
+  const near = (s, k) => {
+    const q = pointOn(board, s), p = new THREE.Vector3(q.x, ON_BOARD, q.z);
+    return steps.some(at => p.distanceToSquared(stepAt(at, k)) < CLEAR * CLEAR);
+  };
+  const rolled = [0];
+  let s = 0, v = board[0].v;
+  m.stopped = false;
+  for (let k = k2 + 1; s < len && rolled.length < 20 / DT; k++) {
+    let w = Math.min(v + up * DT, capOn(board, s + v * DT));
+    const ahead = Math.min(len, s + w * DT), stop = Math.min(len, ahead + w * w / (2 * down));
+    if (w > 0 && (near(ahead, k) || near((ahead + stop) / 2, k) || near(stop, k)) && !near(s, k)) {
+      w = Math.max(0, v - down * DT);
+      if (w < Math.min(ROLL.least * m.pace, capOn(board, s))) m.stopped = true;
+    }
+    s = Math.min(len, s + (v + w) / 2 * DT);
+    if (len - s < 1e-6) s = len;
+    v = w;
+    rolled.push(s);
+  }
+  m.rolled = rolled;
+  m.arrive = t2 + (rolled.length - 1) * DT;
 }
 
 // m on its way over the lip at s (from the tip), in start-board coordinates.
 function overAt(P, m, s) {
-  const u = (s - m.release) / P.overT;
+  const u = (s - m.release) / m.overT;
   return inTray(P.T, m.cup, along(P.over, u * u).at, tipped(s));
 }
 
@@ -159,11 +209,11 @@ function overAt(P, m, s) {
 // start-board coordinates.
 const inTray = (T, x, p, tilt) => new THREE.Vector3(x, p.y, p.z).applyAxisAngle(X, -tilt).add(T.hinge);
 
-// The way on the board (pts, { x, z }) with the speed along it: it lands at up to ROLL.land, speeds up and slows down
-// gently, slows for each bend so its velocity turns by at most ROLL.turn there, and comes to a stop at the end; all
-// pace times as fast (the turn at a bend as sharp).
-// Returns { board: the way in pieces of at most 1 cm, with the distance and speed at each point and the time it
-// reaches each, time: how long it takes, landV: the velocity it lands with ({ x, z }) }.
+// The way on the board (pts, { x, z }) with the most speed it may have along it: it lands at up to ROLL.land, speeds
+// up and slows down gently, slows for each bend so its velocity turns by at most ROLL.turn there, and comes to a stop
+// at the end; all pace times as fast (the turn at a bend as sharp). Returns { board: the way in pieces of at most
+// 1 cm, with the distance (s) and that speed (v) at each point, len: its length, landV: the velocity it lands with
+// ({ x, z }), pace }.
 function rolling(way, pace) {
   const land = ROLL.land * pace, top = ROLL.top * pace, up = ROLL.up * pace * pace, down = ROLL.down * pace * pace;
   const pts = [way[0]];
@@ -185,26 +235,20 @@ function rolling(way, pace) {
   const v = fine.map(p => p.cap);
   for (let k = fine.length - 2; k >= 0; k--) v[k] = Math.min(v[k], Math.sqrt(v[k + 1] ** 2 + 2 * down * (fine[k + 1].s - fine[k].s)));
   for (let k = 1; k < fine.length; k++) v[k] = Math.min(v[k], Math.sqrt(v[k - 1] ** 2 + 2 * up * (fine[k].s - fine[k - 1].s)));
-  let time = 0;
-  fine.forEach((p, k) => {
-    p.v = v[k];
-    if (k) time += 2 * (p.s - fine[k - 1].s) / (v[k] + v[k - 1]);
-    p.t = time;
-  });
+  fine.forEach((p, k) => { p.v = v[k]; });
   const d0 = pts.length > 1 ? dir(pts[0], pts[1]) : { x: 0, z: -1 };
-  return { board: fine, time, landV: { x: d0.x * v[0], z: d0.z * v[0] } };
+  return { board: fine, len: fine[fine.length - 1].s, landV: { x: d0.x * v[0], z: d0.z * v[0] }, pace };
 }
 
-// Where along its way on the board it is s seconds after landing.
-function rolled(board, s) {
+// The point of the board way s along it ({ x, z }), and the most speed it may have there.
+function on(board, s) {
   let lo = 0, hi = board.length - 1;
-  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (board[mid].t <= s) lo = mid; else hi = mid; }
-  const a = board[lo], b = board[hi], d = b.s - a.s;
-  if (d <= 0) return { x: b.x, z: b.z };
-  const acc = (b.v * b.v - a.v * a.v) / (2 * d), tt = Math.min(s - a.t, b.t - a.t);
-  const f = Math.min(1, (a.v * tt + acc * tt * tt / 2) / d);
-  return { x: a.x + (b.x - a.x) * f, z: a.z + (b.z - a.z) * f };
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (board[mid].s <= s) lo = mid; else hi = mid; }
+  const a = board[lo], b = board[hi], d = b.s - a.s, f = d > 0 ? Math.max(0, Math.min(1, (s - a.s) / d)) : 1;
+  return { x: a.x + (b.x - a.x) * f, z: a.z + (b.z - a.z) * f, v: a.v + (b.v - a.v) * f };
 }
+const pointOn = (board, s) => on(board, s);
+const capOn = (board, s) => on(board, Math.min(s, board[board.length - 1].s)).v;
 
 // A path (points with some of x, y, z) with the distance along it to each point.
 const measured = pts => {
@@ -237,7 +281,7 @@ const hermite = (a, va, b, vb, u) => {
 function motion(P, m, s) {
   if (s >= m.arrive) return new THREE.Vector3(m.slot.x, ON_BOARD, m.slot.z);
   if (s < m.release) return inTray(P.T, m.cup, P.over.pts[0], tipped(s));
-  const t1 = m.release + P.overT, F = P.fallT, t2 = t1 + F;
+  const t1 = m.release + m.overT, F = m.fallT, t2 = t1 + F;
   if (s < t1) return overAt(P, m, s);
   if (s < t2) {
     // across and along the board: from where and how fast it left the lip to where and how fast it lands; square
@@ -247,7 +291,8 @@ function motion(P, m, s) {
       e.y + v.y * F * u + (ON_BOARD - e.y - v.y * F) * u * u,
       hermite(e.z, v.z * F, m.land, m.landV.z * F, u));
   }
-  const at = rolled(m.board, s - t2);
+  const f = (s - t2) / DT, k = Math.min(Math.floor(f), m.rolled.length - 2), a = m.rolled[k], b = m.rolled[k + 1];
+  const at = pointOn(m.board, a + (b - a) * (f - k));
   return new THREE.Vector3(at.x, ON_BOARD, at.z);
 }
 
