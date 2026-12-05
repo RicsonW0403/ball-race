@@ -6,7 +6,7 @@
 //   screen: a labelled column for each sequence, with the place each marble was picked for beside its row (following
 //   the marble as the standings change), and times with two decimals; then the start: through betting the marbles wait
 //   behind the ramp's bar in number order, once bets close they roll into their own slots with no hop, in place when
-//   the countdown starts.
+//   the countdown starts; the race's name tags show from the countdown, not over the roll.
 // Usage: node tools/bet-test.mjs   (expects `npm run dev -- --port 5199`)
 import { chromium } from 'playwright';
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
@@ -282,7 +282,8 @@ const { frames: roll, slot, planned } = await page.evaluate(() => new Promise(do
   let until = null, slot = null;
   const f = () => {
     const now = performance.now();
-    out.push({ now, phase: __game.phase, state: r.state, s: r.rollS ?? null, p: meshes.map(m => m.position.toArray()) });
+    const tags = [...document.querySelectorAll('.tags .tag')].filter(e => e.style.display !== 'none').length;   // (name tags shown)
+    out.push({ now, phase: __game.phase, state: r.state, s: r.rollS ?? null, until, tags, p: meshes.map(m => m.position.toArray()) });
     if (r.roll && until === null) until = r.roll.until;
     // the first frame of the countdown slot: where each marble is, against its slot
     if (until !== null && now >= until && !slot) slot = { now, until, off: r.marbles ? Math.max(...r.marbles.map(m => m.mesh.position.distanceTo(r.raceSim.slots[m.bi]))) : null };
@@ -302,6 +303,10 @@ for (let k = 1; k < roll.length - 1; k++) {   // (the last frame is GO, where th
 check(`from bets closing to GO no marble moves more than 0.6 in a 20th of a second (${jump.toFixed(3)}, ${roll.length} frames)`, jump < 0.6 && roll.length > 20, { jump, jumpAt });
 check('when the countdown starts every marble is in its own slot', slot && slot.off !== null && slot.off < 1e-4, slot);
 check('the marbles rolled after bets closed (on the ramp, then in their slots)', roll.some(f => f.s !== null && f.s > 0.5 && f.s < 2), roll.map(f => f.s).filter((s, k) => k % 20 === 0));
+const tagged = roll.filter(f => f.tags && (f.until === null || f.now < f.until)), counted = roll.filter(f => f.until !== null && f.now >= f.until && f.state === 'countdown');
+check(`no name tags over the marbles until the countdown starts (${tagged.length} frames before it with tags)`, !tagged.length && roll.some(f => f.until !== null && f.now < f.until), tagged.slice(0, 3).map(f => ({ s: f.s, tags: f.tags, before: f.until - f.now })));
+// (each on a marble on screen: in the countdown's first frames the camera is still swinging round from the roll's view)
+check(`and from the countdown they are shown (${counted.filter(f => f.tags === 7).length} of ${counted.length} countdown frames with all 7)`, counted.length > 0 && counted.every(f => f.tags > 0) && counted.slice(5).every(f => f.tags === 7), counted.map(f => f.tags));
 check('off the gate the ramp is put away', await page.evaluate(() => !__game.race.course.ramp.group.visible), null);
 
 // (A page that comes to the roll part-way: tools/remote-test.mjs joins a server room's roll with a real page.)

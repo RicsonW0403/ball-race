@@ -260,6 +260,7 @@ export class RaceScene {
       tag.className = 'tag' + (m.isPick ? ' me' : '');
       tag.textContent = `${m.isPick ? '★ ' : ''}${m.def.no} ${m.def.name}`;
       tag.style.setProperty('--c', RARITY[m.def.rarity].color);
+      tag.style.display = 'none';   // (until updateTags places it)
       this.$tags.appendChild(tag);
       m.tag = tag;
     }
@@ -494,12 +495,13 @@ export class RaceScene {
     });
   }
 
+  // The name tags over the marbles: from the countdown (none over the roll), on every marble on screen and not finished.
   updateTags() {
     const w = this.renderer.domElement.clientWidth, h = this.renderer.domElement.clientHeight;
-    const v = new THREE.Vector3();
+    const v = new THREE.Vector3(), rolling = this.state === 'countdown' && this.rolling();
     for (const m of this.marbles) {
       v.copy(m.mesh.position); v.y += 0.38; v.project(this.camera);
-      const vis = !m.finished && v.z < 1 && Math.abs(v.x) < 1.1 && Math.abs(v.y) < 1.1;
+      const vis = !rolling && !m.finished && v.z < 1 && Math.abs(v.x) < 1.1 && Math.abs(v.y) < 1.1;
       m.tag.style.display = vis ? '' : 'none';
       if (vis) m.tag.style.transform = `translate(${(v.x * 0.5 + 0.5) * w}px, ${(-v.y * 0.5 + 0.5) * h}px) translate(-50%, -100%)`;
     }
