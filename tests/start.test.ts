@@ -190,7 +190,7 @@ it('nothing of the course hides a marble on its ride from the betting view: not 
       for (const sway of [0, 4.5, 13.5]) { // (the middle of the sway and both ends)
         const v = introView(sim.course, camera, true, sway, sim.slots, ndc(w, h, free))
         const eye = v.target.clone().add(v.offset)
-        for (const t of [0, 3, 5, 7, 9, 10, 11, 11.2, 11.5, 12, 12.5, 13, 13.5]) for (let i = 0; i < n; i++) {
+        for (const t of [0, 5, 9, 9.3, 9.5, 9.7, 10, 10.3, 10.6, 11, 11.5, 12, 13.5]) for (let i = 0; i < n; i++) {
           if (i === 0) { // (the tray tipped as it is then)
             tiltTray(sim.course, t, BET)
             sim.course.root.updateMatrixWorld(true)

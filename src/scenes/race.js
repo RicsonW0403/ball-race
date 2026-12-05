@@ -19,7 +19,7 @@ import { sfx } from '../sfx.js';
 import { wait } from '../anim.js';
 import { dotTexture } from '../textures.js';
 import { chaseOffset, followCamera, FULL, introView, LeadCalls, StartPhase, standings, startView } from './start.js';
-import { pourPose, pourTimes } from './pour.js';
+import { pourPose, pourTimes, tiltTray } from './pour.js';
 
 const params = new URLSearchParams(location.search);
 const TIME_SCALE = +(params.get('ts') || 1);   // debug: play the recording back faster
@@ -171,6 +171,7 @@ export class RaceScene {
     // bets are closed: the ride is over (it ends 1.5 s before they close; only bets closed early, by the test tools,
     // find a marble still riding, and it is put in its slot)
     for (const m of this.marbles) if (m.ride !== null) { m.ride = null; m.hopT = 1; m.mesh.position.copy(m.home); }
+    this.course.tray.group.rotation.x = 0;   // and the tray hangs level
     // the chase camera takes the direction of travel at once: someone joining mid-race may land on a level
     // that runs the other way from the start
     this.camSnap = true;
@@ -336,6 +337,7 @@ export class RaceScene {
     this.course.update(dt * TIME_SCALE);
     if (this.state === 'intro' && this.ride) {
       this.rideT = this.rideClock();
+      tiltTray(this.course, this.rideT, this.ride.betSeconds);
       this.preview.forEach((p, i) => p.mesh.position.copy(this.ridePose(i)));
     }
     if (this.marbles && (this.state === 'intro' || this.state === 'countdown')) for (const m of this.marbles) {

@@ -500,9 +500,10 @@ export class Course {
   // the track, hung over the pen on two posts just outside the rails, its pouring lip over the pen (TRAY). It tips about
   // its hinge, the lip's front top edge, so tipping only lifts its back: nothing of it comes near the board, the rails,
   // the gate (even lifted, as the race starts), the back rail or the START block, and no marble on the board waits or
-  // rolls under it (a camera above and downhill of it sees them all). The marbles wait in it at its cups, across it from -SPREAD to SPREAD, a marble's
-  // radius (and TRAY.clear) above its floor, just behind the lip. Only a picture: plain meshes, no colliders, no draws
-  // from the course's stream, the same for every field size.
+  // rolls under it (a camera above and downhill of it sees them all). The marbles wait in it at its cups, across it
+  // from -SPREAD to SPREAD, resting against the lip (the tray hangs square to the board, so it slopes toward the lip),
+  // TRAY.clear off its floor and the lip. Only a picture: plain meshes, no colliders, no draws from the course's
+  // stream, the same for every field size.
   // this.tray: group: the trough, a child of the start board's group placed at the hinge; its rotation.x = -tilt
   // tips it, the lip down (src/scenes/pour.js tiltTray). stand: the posts and the pins it hangs from (fixed). hinge,
   // cupY, cupZ: start-board coordinates (cupY above the board, cupZ along it). lip: the lip's height above the floor
@@ -510,7 +511,7 @@ export class Course {
   modTray() {
     const seg = this.startSeg, R = MARBLE_R, { z: HZ, y: HY, lip, wall, plank: t } = TRAY, Rc = R + TRAY.clear;
     const floorY = HY - lip, half = SPREAD + R + 0.04;   // the floor's top; the inside's half-width
-    const cupY = floorY + Rc, cupZ = HZ + t + Math.sqrt(Rc * Rc - (Rc - lip) ** 2) + 0.01;   // 1 cm short of the lip
+    const cupY = floorY + Rc, cupZ = HZ + t + Math.sqrt(Rc * Rc - (Rc - lip) ** 2);   // resting against the lip
     const backZ = cupZ + Rc + 0.07;   // the back wall's inner face
     const hinge = new THREE.Vector3(0, HY, HZ);
     const part = (parent, name, mat, x, y, z, w, h, d) => {   // a box centred at (x, y, z) in parent's frame

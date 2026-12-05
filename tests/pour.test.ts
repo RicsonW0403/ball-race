@@ -16,7 +16,7 @@ import { Course, MARBLE_R } from '../src/track.js'
 // @ts-expect-error plain JS module
 import { rng } from '../src/rng.js'
 // @ts-expect-error plain JS module
-import { pourPose, pourTimes, tiltTray, trayTilt } from '../src/scenes/pour.js'
+import { holdTilt, pourPose, pourTimes, tiltTray, trayTilt } from '../src/scenes/pour.js'
 
 const WINDOWS = [5, 15, 60, 120]
 const sim = (track: string, seed: number, n = 7) => new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track, n })
@@ -46,23 +46,23 @@ const pouring = (bet: number, dt: number) => {
 /** Start-board coordinates to world. */
 const world = (c: any, x: number, y: number, z: number) => new THREE.Vector3(x, y, z).applyQuaternion(c.startSeg.quat).add(c.startSeg.origin)
 
-it('pourTimes: the tray tips 2.5 s before the pour ends, and it ends 1.5 s before bets close', () => {
-  expect(pourTimes(5)).toEqual({ tip: 1, end: 3.5 })
-  expect(pourTimes(15)).toEqual({ tip: 11, end: 13.5 })
-  expect(pourTimes(60)).toEqual({ tip: 56, end: 58.5 })
-  expect(pourTimes(120)).toEqual({ tip: 116, end: 118.5 })
+it('pourTimes: the tray tips 4.5 s before the pour ends (3 s in a 5 s window), and it ends 1.5 s before bets close', () => {
+  expect(pourTimes(5)).toEqual({ tip: 0.5, end: 3.5 })
+  expect(pourTimes(15)).toEqual({ tip: 9, end: 13.5 })
+  expect(pourTimes(60)).toEqual({ tip: 54, end: 58.5 })
+  expect(pourTimes(120)).toEqual({ tip: 114, end: 118.5 })
 })
 
-it('the tray is level until it tips, about 50° from 0.4 s after that until the pour ends, and level again 0.6 s later', () => {
+it('the tray is level until it tips, about 50° from 0.8 s after that until the pour ends, and level again 0.6 s later', () => {
   for (const bet of WINDOWS) {
     const { tip, end } = pourTimes(bet), deg = (t: number) => THREE.MathUtils.radToDeg(trayTilt(t, bet))
     for (const t of [0, tip / 2, tip, end + 0.6, end + 1, bet]) expect(deg(t), `${bet} at ${t}`).toBe(0)
-    for (const t of [tip + 0.4, (tip + end) / 2, end]) expect(deg(t), `${bet} at ${t}`).toBeCloseTo(50, 6)
-    expect(deg(tip + 0.2)).toBeGreaterThan(5)
-    expect(deg(tip + 0.2)).toBeLessThan(45)
+    for (const t of [tip + 0.8, (tip + end) / 2, end]) expect(deg(t), `${bet} at ${t}`).toBeCloseTo(50, 6)
+    expect(deg(tip + 0.4)).toBeGreaterThan(5)
+    expect(deg(tip + 0.4)).toBeLessThan(45)
     let prev = 0
     for (const t of span(0, bet, 1 / 60)) {
-      expect(Math.abs(deg(t) - prev), `${bet} at ${t}`).toBeLessThan(5) // smooth, no jumps
+      expect(Math.abs(deg(t) - prev), `${bet} at ${t}`).toBeLessThan(2.5) // smooth, no jumps
       prev = deg(t)
     }
   }
@@ -117,6 +117,65 @@ it('the motion has no jumps', () => {
       prev = now
     }
     expect(worst, `${f.track} ${f.seed} n ${f.n} bet ${bet}`).toBeLessThan(0.15)
+  }
+})
+
+/** Start-board coordinates of a world point. */
+const local = (c: any, p: any) => p.clone().sub(c.startSeg.origin).applyQuaternion(c.startSeg.inv)
+/** Where slot i's marble waits in the tray with the tray tipped by tilt (world): at its cup, against the lip. */
+const waiting = (f: Field, i: number, tilt: number) => {
+  const T = f.course.tray, L = f.course.layout(f.n)
+  const q = new THREE.Vector3(L.cups[i], T.cupY - T.hinge.y, T.cupZ - T.hinge.z).applyAxisAngle(new THREE.Vector3(1, 0, 0), -tilt).add(T.hinge)
+  return world(f.course, q.x, q.y, q.z)
+}
+/** A world point in the tray's frame (about its hinge, as if the tray hung level), with the tray tipped by tilt. */
+const inTray = (f: Field, p: any, tilt: number) => local(f.course, p).sub(f.course.tray.hinge).applyAxisAngle(new THREE.Vector3(1, 0, 0), tilt)
+
+it('the motion has no snaps: across and along the board the velocity changes by at most 0.5 u/s from one 1/120 s to the next', () => {
+  // (square to the board it may stop at once, as a marble lands)
+  for (const f of fields()) for (const bet of WINDOWS) {
+    const ts = pouring(bet, 1 / 120), at = ts.map((t) => poses(f, t, bet).map((p) => local(f.course, p)))
+    const v = (k: number, i: number) => at[k + 1][i].clone().sub(at[k][i]).multiplyScalar(120)
+    let worst = 0, where = ''
+    for (let k = 0; k + 2 < ts.length; k++) for (let i = 0; i < f.n; i++) {
+      const a = v(k, i), b = v(k + 1, i), d = Math.max(Math.abs(b.x - a.x), Math.abs(b.z - a.z))
+      if (d > worst) { worst = d; where = `marble ${i} at ${ts[k + 1].toFixed(3)}` }
+    }
+    expect(worst, `${f.track} ${f.seed} n ${f.n} bet ${bet}: ${where}`).toBeLessThanOrEqual(0.5)
+  }
+})
+
+it('it is a pour, not a queue: with seven marbles, at some moment three or more are out of the tray and not yet in their slots', () => {
+  for (const f of fields().filter((f) => f.n === 7)) {
+    let most = 0
+    for (const t of pouring(15, 1 / 120)) {
+      const tilt = trayTilt(t, 15), p = poses(f, t, 15)
+      most = Math.max(most, p.filter((q, i) => q.distanceTo(waiting(f, i, tilt)) > 1e-6 && q.distanceTo(f.slots[i]) > 1e-6).length)
+    }
+    expect(most, `${f.track} ${f.seed}`).toBeGreaterThanOrEqual(3)
+  }
+})
+
+it('nothing waits on a slope: once the tray is tipped past what its lip can hold, a marble in it is against the lip or on its way', () => {
+  for (const f of fields()) for (const bet of WINDOWS) {
+    const T = f.course.tray, r = T.cupY - (T.hinge.y - T.lip.height), hold = holdTilt(f.course)
+    expect(THREE.MathUtils.radToDeg(hold)).toBeGreaterThan(10)
+    expect(THREE.MathUtils.radToDeg(hold)).toBeLessThan(45)
+    let checked = 0
+    for (const t of pouring(bet, 1 / 120)) {
+      const tilt = trayTilt(t, bet)
+      if (tilt <= hold) continue
+      const before = poses(f, t - 1 / 120, bet), was = trayTilt(t - 1 / 120, bet)
+      poses(f, t, bet).forEach((p, i) => {
+        const q = inTray(f, p, tilt)
+        if (q.z <= 0 || q.y > 0.3) return // (over the lip, or out of the tray)
+        checked++
+        const against = Math.abs(Math.hypot(q.y, q.z - T.lip.thickness) - r) < 1e-3
+        const moving = q.distanceTo(inTray(f, before[i], was)) > 1e-4
+        expect(against || moving, `${f.track} ${f.seed} n ${f.n} bet ${bet} at ${t.toFixed(3)}: ${i}`).toBe(true)
+      })
+    }
+    expect(checked).toBeGreaterThan(0)
   }
 })
 
@@ -181,7 +240,7 @@ const obb = (o: any) => {
 }
 
 it('the tray passes through nothing of the track at any tilt, nor the gate as it lifts', () => {
-  for (const track of Object.keys(TRACKS)) for (let seed = 1; seed <= 5; seed++) {
+  for (const track of Object.keys(TRACKS)) for (let seed = 1; seed <= 30; seed++) {
     const c = sim(track, seed).course, { tray } = startMeshes(c), mine = new Set(tray.map((m) => m.o))
     const course: any[] = []
     c.root.traverse((o: any) => o.isMesh && !mine.has(o) && o.geometry.type !== 'PlaneGeometry' && course.push(o))
@@ -196,12 +255,11 @@ it('the tray passes through nothing of the track at any tilt, nor the gate as it
         }
       }
     }
-    const { tip, end } = pourTimes(15)
-    for (const t of span(tip - 0.1, end + 0.7, 0.02)) {
-      tiltTray(c, t, 15)
-      check(`tilted ${THREE.MathUtils.radToDeg(trayTilt(t, 15)).toFixed(1)}°`)
+    for (let deg = 0; deg <= 50; deg++) {
+      c.tray.group.rotation.x = -THREE.MathUtils.degToRad(deg) // (as tiltTray tips it)
+      check(`tilted ${deg}°`)
     }
-    tiltTray(c, 0, 15)
+    c.tray.group.rotation.x = 0
     // the gate lifts and turns as the race starts (Course.update), under the level tray
     const gate = c.gate.mesh
     for (let g = 0; g <= 1 + 1e-9; g += 0.05) {
