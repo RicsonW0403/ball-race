@@ -55,13 +55,13 @@ export class LeadCalls {
 // rail) fits the screen.
 const INTRO_ZOOM = [2.3, 1.75];
 
-// The betting view (betting = true; see pourView) and the countdown: the countdown looks back up at the line-up from
-// downhill, swaying slowly from side to side (t: seconds of sway), high enough to see over the first obstacles.
-// zoom: the whole view pulled back from the line-up. camera: the scene's camera (its fov and aspect are used).
-// slots: where the field waits behind the gate (RaceSim.slots); free: the part of the screen the betting panel leaves
-// free (NDC: { left, right, bottom, top }).
-export function introView(course, camera, betting, t, slots = null, free = FULL) {
-  if (betting && slots) return pourView(course, camera, t, slots, free);
+// The betting view (betting = true; see pourView), the roll's once bets are closed (roll = true too) and the countdown:
+// the countdown looks back up at the line-up from downhill, swaying slowly from side to side (t: seconds of sway), high
+// enough to see over the first obstacles. zoom: the whole view pulled back from the line-up. camera: the scene's camera
+// (its fov and aspect are used). slots: where the field waits behind the gate (RaceSim.slots); free: the part of the
+// screen the betting panel leaves free (NDC: { left, right, bottom, top }).
+export function introView(course, camera, betting, t, slots = null, free = FULL, roll = false) {
+  if (betting && slots) return pourView(course, camera, t, slots, free, roll ? VIEW.roll : VIEW.betting);
   const aspect = camera.aspect, seg = course.startSeg, s = seg.origin, zoom = aspect < 1 ? INTRO_ZOOM[0] : INTRO_ZOOM[1] * Math.max(1, 16 / 9 / aspect);
   const drop = 0.2 * zoom, dist = (aspect < 1 ? 3.3 : 2.6) * zoom;
   const target = new THREE.Vector3(s.x, s.y + 0.1 - drop, s.z - 0.7);
@@ -70,13 +70,20 @@ export function introView(course, camera, betting, t, slots = null, free = FULL)
 }
 
 export const FULL = { left: -1, right: 1, bottom: -1, top: 1 };
-// The betting view's line of sight: from downhill, turned by turn (radians about the vertical) and rise up from level,
-// swaying by up to sway; what it shows fills fill of the free part of the screen. It looks down from high over the
-// gate, 34° or more off the ramp's normal (the ramp's floor is 44° from level), so the ramp shows as a slope rising
-// away behind the pen rather than face-on as an upright board; not from the side, which would line the waiting marbles
-// up behind each other and leave them smaller. (tests/start.test.ts checks the angle, that every marble is in plain
-// view all the while they wait and roll, and how big they are.)
-const VIEW = { turn: 0, rise: 1.4, sway: 0.12, fill: 0.9 };
+// The lines of sight of the betting view and of the roll's: from downhill, turned by turn (radians about the vertical)
+// and rise up from level, swaying by up to sway; what it shows fills fill of the free part of the screen. Both look
+// down from high over the gate, 34° or more off the ramp's normal (the ramp's floor is 44° from level), so the ramp
+// shows as a slope rather than face-on as an upright board. While bets are open the view is turned three-quarters, 20.6°
+// off the ramp's centre line and held there (a sway would take it under 20°), so one side rail and the frame under the
+// ramp's top show its slope. Once bets close the roll is seen straight down the ramp (once the marbles roll, the
+// slope shows plainly), which leaves the marbles in the pen bigger in landscape; the camera eases from one to the other
+// (race.js). Not further round to the side: the waiting marbles would line up behind each other and be smaller.
+// (tests/start.test.ts checks the angles, that every marble is in plain view all the while they wait and roll and as
+// the view changes, and how big they are.)
+const VIEW = {
+  betting: { turn: 0.36, rise: 1.4, sway: 0, fill: 0.97 },
+  roll: { turn: 0, rise: 1.4, sway: 0.12, fill: 0.9 },
+};
 const pourPoints = new WeakMap();   // slots -> the points the betting view keeps in frame
 
 // The betting view, and the roll's once bets are closed: the ramp the marbles wait on and roll down
@@ -84,16 +91,16 @@ const pourPoints = new WeakMap();   // slots -> the points the betting view keep
 // part of the screen: above the betting sheet on a phone, beside the panel in landscape, all of it once the panel is
 // away. It is aimed and pulled back so that all of the ramp, its bar up and dropped, the pen's corners and, a
 // marble's radius round each, every marble behind the bar and every slot are inside it. (Not the rest of the start
-// board: the run-up below the gate would leave the marbles small.)
-function pourView(course, camera, t, slots, free) {
+// board: the run-up below the gate would leave the marbles small.) V: its line of sight (VIEW.betting or VIEW.roll).
+function pourView(course, camera, t, slots, free, V) {
   let pts = pourPoints.get(slots);
   if (!pts) pourPoints.set(slots, pts = framed(course, slots));
-  const a = VIEW.turn + Math.sin(t * 0.35) * VIEW.sway, back = course.startSeg.fwd.clone().setY(0).normalize();
-  const dir = back.applyAxisAngle(UP, a).multiplyScalar(Math.cos(VIEW.rise)).setY(Math.sin(VIEW.rise));
+  const a = V.turn + Math.sin(t * 0.35) * V.sway, back = course.startSeg.fwd.clone().setY(0).normalize();
+  const dir = back.applyAxisAngle(UP, a).multiplyScalar(Math.cos(V.rise)).setY(Math.sin(V.rise));
   probe.fov = camera.fov; probe.aspect = camera.aspect; probe.near = camera.near; probe.far = camera.far;
   probe.updateProjectionMatrix();
   const cx = (free.left + free.right) / 2, cy = (free.bottom + free.top) / 2;
-  const hw = (free.right - free.left) / 2 * VIEW.fill, hh = (free.top - free.bottom) / 2 * VIEW.fill;
+  const hw = (free.right - free.left) / 2 * V.fill, hh = (free.top - free.bottom) / 2 * V.fill;
   const target = new THREE.Vector3();
   for (const p of pts) target.add(p);
   target.divideScalar(pts.length);

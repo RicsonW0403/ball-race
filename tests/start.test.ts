@@ -137,7 +137,9 @@ it('lead changes are still called once the race has opened up', async () => {
 const BETTING = [
   { w: 390, h: 844, fov: 62, free: [0, 390, 54, 344], wait: 16, roll: 22 },
   { w: 390, h: 844, fov: 62, free: [0, 390, 54, 279], wait: 16, roll: 22 }, // (Correct result)
-  { w: 360, h: 640, fov: 62, free: [0, 360, 54, 205], wait: 12.5, roll: 15 }, // (the pen and all of the ramp behind it fill the 151 px between the top bar and the sheet: 12.9)
+  // (the pen and all of the ramp behind it, seen three-quarters, fill the 151 px between the top bar and the sheet:
+  // 11.5; on so small a screen betting goes through the list on the sheet, which names every marble)
+  { w: 360, h: 640, fov: 62, free: [0, 360, 54, 205], wait: 11, roll: 15 },
   { w: 844, h: 390, fov: 48, free: [0, 506, 54, 390], wait: 27, roll: 27 },
   { w: 1280, h: 800, fov: 48, free: [0, 860, 54, 800], wait: 47, roll: 47 },
 ]
@@ -206,19 +208,22 @@ function look(camera: any, v: any) {
 const rampNormal = (course: any) => new THREE.Vector3(0, 1, 0).applyQuaternion(course.ramp.group.getWorldQuaternion(new THREE.Quaternion()))
 
 // Face-on, a ramp reads as an upright board (the spike's fault): the betting view, and the roll's after it, look at
-// it from well off its normal (from the side, or from above the gate), and from its top side, where the marbles are.
+// it from well off its normal (from above the gate), and from its top side, where the marbles are. While bets are open
+// the view is also turned three-quarters, 20° or more off the ramp's centre line (seen from above, its way down the
+// board), so one side rail and the frame under its top show the slope.
 it('the betting view shows the ramp as a slope', () => {
   for (const { w, h, fov, free } of BETTING) {
     const camera = new THREE.PerspectiveCamera(fov, w / h, 0.05, 200)
     for (const track of Object.keys(TRACKS)) for (const seed of [1, 2]) for (const n of [2, 3, 7]) {
       const sim = new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track, n })
-      const normal = rampNormal(sim.course)
+      const normal = rampNormal(sim.course), line = sim.course.startSeg.fwd.clone().setY(0).normalize()
       for (const [phase, rect] of [['betting', free], ['the roll', rollFree(w, h)]] as const) for (const t of SWAY) {
-        const v = introView(sim.course, camera, true, t, sim.slots, ndc(w, h, rect))
+        const v = introView(sim.course, camera, true, t, sim.slots, ndc(w, h, rect), phase === 'the roll')
         const deg = THREE.MathUtils.radToDeg(v.offset.clone().normalize().angleTo(normal))
-        const at = `${w}x${h} (free ${rect}) ${track} seed ${seed} n ${n}, ${phase}, sway at ${t} s: the view off the ramp's normal, degrees`
-        expect(deg, at).toBeGreaterThanOrEqual(25)
-        expect(deg, at).toBeLessThan(90)
+        const at = `${w}x${h} (free ${rect}) ${track} seed ${seed} n ${n}, ${phase}, sway at ${t} s`
+        expect(deg, `${at}: the view off the ramp's normal, degrees`).toBeGreaterThanOrEqual(25)
+        expect(deg, `${at}: the view off the ramp's normal, degrees`).toBeLessThan(90)
+        if (phase === 'betting') expect(THREE.MathUtils.radToDeg(v.offset.clone().setY(0).normalize().angleTo(line)), `${at}: the view off the ramp's centre line, degrees`).toBeGreaterThanOrEqual(20)
       }
     }
   }
@@ -258,7 +263,7 @@ it('the betting view shows the ramp, its legs and the pen (rail to rail, gate to
       const smallest = { wait: Infinity, roll: Infinity }
       for (const slotOf of resultsOf(n, seed)) for (const { t, s, at: marbles } of betAndRoll(sim.course, n, slotOf, 0.25)) {
         const phase = s === -Infinity ? 'wait' : 'roll', rect = ndc(w, h, phase === 'wait' ? free : rollFree(w, h))
-        const { right, up } = look(camera, introView(sim.course, camera, true, t, sim.slots, rect))
+        const { right, up } = look(camera, introView(sim.course, camera, true, t, sim.slots, rect, phase === 'roll'))
         // the ramp, its bar as it is then, and its legs
         poseRamp(sim.course, s, s === -Infinity ? null : rollPlan(sim.course, n, slotOf)) // (the whole bar, or its pieces in the roll)
         for (const g of [sim.course.ramp.group, sim.course.ramp.legs]) for (const p of corners(g)) inside(p.clone().project(camera), rect, `${at} at ${t} s: the ramp (${g.name})`)
@@ -296,8 +301,8 @@ it('nothing of the course, the ramp and its bar (whole, or each of its pieces) i
       sim.course.root.traverse((o: any) => o.isMesh && meshes.push(o))
       for (const sway of [0, 4.5, 13.5]) { // (the middle of the sway and both ends)
         // from the betting view while bets are open, and the roll's (the panel put away) after
-        const eyeOf = (rect: number[]) => { const v = introView(sim.course, camera, true, sway, sim.slots, ndc(w, h, rect)); return v.target.clone().add(v.offset) }
-        const eyes = { betting: eyeOf(free), roll: eyeOf(rollFree(w, h)) }
+        const eyeOf = (rect: number[], roll: boolean) => { const v = introView(sim.course, camera, true, sway, sim.slots, ndc(w, h, rect), roll); return v.target.clone().add(v.offset) }
+        const eyes = { betting: eyeOf(free, false), roll: eyeOf(rollFree(w, h), true) }
         // the whole window and the roll after it, 0.1 s apart: the wait behind the bar, the roll down the ramp, onto
         // the board and into the slots
         for (const slotOf of resultsOf(n, seed)) for (const { t, s, at: marbles } of betAndRoll(sim.course, n, slotOf, 0.1)) {
@@ -321,6 +326,51 @@ it('nothing of the course, the ramp and its bar (whole, or each of its pieces) i
   }
 }, 300_000)
 
+// When bets close the camera eases from the betting view (turned three-quarters, framed in the part of the screen the
+// panel left) to the roll's (straight down the ramp, framed in the screen below the top bar and above the caption
+// strip), as the scene does every frame, while the marbles start down: every marble stays inside the roll's free part
+// of the screen (the panel is away, and captions keep to the strip) all the way across.
+it('as bets close the camera eases from the betting view to the roll\'s, every marble on screen', () => {
+  for (const { w, h, fov, free } of BETTING) {
+    const camera = new THREE.PerspectiveCamera(fov, w / h, 0.05, 200)
+    const rect = ndc(w, h, rollFree(w, h))
+    for (const track of Object.keys(TRACKS)) for (const seed of [1, 2]) for (const n of [3, 7]) {
+      const sim = new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track, n })
+      for (const slotOf of resultsOf(n, seed)) for (const t0 of [0, 4.5, 13.5]) for (const dt of [1 / 60, 0.05]) {
+        const v0 = introView(sim.course, camera, true, t0, sim.slots, ndc(w, h, free))
+        const cam = { target: v0.target.clone(), pos: v0.target.clone().add(v0.offset) }
+        // (its heading: which way round the ramp it looks from, seen from above)
+        const heading = () => { const o = cam.pos.clone().sub(cam.target); return THREE.MathUtils.radToDeg(Math.atan2(o.x, o.z)) }
+        const turn = (a: number, b: number) => Math.abs(((a - b + 540) % 360) - 180)   // (the shorter way round)
+        const first = heading()
+        let step = 0
+        for (let s = 0; s < 2; s += dt) {
+          const v = introView(sim.course, camera, true, t0 + s, sim.slots, rect, true)
+          const before = heading()
+          followCamera(cam, v.target, v.offset, 1 - Math.exp(-dt * 8))
+          step = Math.max(step, turn(heading(), before))
+          const { right, up } = look(camera, { target: cam.target, offset: cam.pos.clone().sub(cam.target) })
+          for (let q = 0; q < n; q++) {
+            const p = rollPose(sim.course, n, slotOf, q, s)
+            for (const [sx, sy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+              const c = p.clone().addScaledVector(right, sx * MARBLE_R).addScaledVector(up, sy * MARBLE_R).project(camera)
+              const at = `${w}x${h} (free ${free}) ${track} seed ${seed} n ${n} [${slotOf}] sway ${t0} dt ${dt.toFixed(3)}, ${s.toFixed(2)} s after close: marble ${q} (${c.x.toFixed(3)}, ${c.y.toFixed(3)})`
+              expect(c.x, at).toBeGreaterThanOrEqual(rect.left)
+              expect(c.x, at).toBeLessThanOrEqual(rect.right)
+              expect(c.y, at).toBeGreaterThanOrEqual(rect.bottom)
+              expect(c.y, at).toBeLessThanOrEqual(rect.top)
+            }
+          }
+        }
+        // and eased round, not cut: it turns 13° or more in all (20.6° less the roll's sway), no frame more than 40% of that
+        const swing = turn(heading(), first), where = `${w}x${h} ${track} seed ${seed} n ${n} sway ${t0} dt ${dt.toFixed(3)}`
+        expect(swing, `${where}: the view's turn round the ramp, degrees`).toBeGreaterThan(13)
+        expect(step, `${where}: the most it turns in a frame, degrees (of ${swing.toFixed(1)})`).toBeLessThanOrEqual(0.4 * swing)
+      }
+    }
+  }
+}, 300_000)
+
 // When the roll is over the camera eases from the roll's view (high over the gate) to the countdown's (downhill,
 // looking back up at the line-up), as the scene does every frame: every marble, in its slot, stays on screen.
 it('from the roll to the countdown the camera keeps every marble on screen', () => {
@@ -329,7 +379,7 @@ it('from the roll to the countdown the camera keeps every marble on screen', () 
     for (const track of Object.keys(TRACKS)) for (const seed of [1, 2]) for (const n of [3, 7]) {
       const sim = new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track, n })
       for (const t0 of [0, 4.5, 13.5]) for (const dt of [1 / 60, 0.05]) {
-        const v0 = introView(sim.course, camera, true, t0, sim.slots, ndc(w, h, rollFree(w, h)))
+        const v0 = introView(sim.course, camera, true, t0, sim.slots, ndc(w, h, rollFree(w, h)), true)
         const cam = { target: v0.target.clone(), pos: v0.target.clone().add(v0.offset) }
         for (let t = t0; t < t0 + 2; t += dt) {
           const v = introView(sim.course, camera, false, t)

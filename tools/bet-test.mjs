@@ -311,7 +311,8 @@ const { frames: roll, slot, planned, tagCalls } = await page.evaluate(hudOver =>
   let until = null, slot = null;
   const f = () => {
     const now = performance.now();
-    out.push({ now, phase: __game.phase, state: r.state, s: r.rollS ?? null, until, over: until !== null && now < until ? eval(hudOver) : [], p: meshes.map(m => m.position.toArray()) });
+    const d = r.cam.pos.clone().sub(r.cam.target).normalize();   // (the camera's line of sight, reversed)
+    out.push({ now, phase: __game.phase, state: r.state, s: r.rollS ?? null, until, dir: d.toArray(), over: until !== null && now < until ? eval(hudOver) : [], p: meshes.map(m => m.position.toArray()) });
     if (r.roll && until === null) until = r.roll.until;
     // the first frame of the countdown slot: where each marble is, against its slot
     if (until !== null && now >= until && !slot) slot = { now, until, off: r.marbles ? Math.max(...r.marbles.map(m => m.mesh.position.distanceTo(r.raceSim.slots[m.bi]))) : null };
@@ -337,6 +338,15 @@ const rolled = tagCalls.filter(c => c.rolling), counted = tagCalls.filter(c => !
 check(`no name tags over the marbles until the countdown starts (${rolled.filter(c => c.shown).length} of ${rolled.length} placings over the roll with tags)`, rolled.length > 10 && rolled.every(c => !c.shown), rolled.filter(c => c.shown).slice(0, 3));
 check(`and from the countdown they are shown (${counted.filter(c => c.shown === 7).length} of ${counted.length} countdown placings with all 7; the first ${(counted[0]?.now - counted[0]?.until).toFixed(1)} ms after it starts)`,
   counted.length > 10 && counted.every(c => c.shown === 7) && counted[0].now >= counted[0].until && tagCalls.indexOf(counted[0]) === rolled.length, counted.filter(c => c.shown !== 7).slice(0, 3));
+// as bets close the camera turns from the betting view (three-quarters) to the roll's (straight down the ramp): eased
+// over many frames, no frame turning it by much
+// (its heading: which way round the ramp it looks from, seen from above)
+const heading = d => Math.atan2(d[0], d[2]) * 180 / Math.PI, turn = (a, b) => Math.abs(((a - b + 540) % 360) - 180);   // (the shorter way round)
+const toCount = roll.filter(f => f.state !== 'racing' && (f.until === null || f.now < f.until));
+let step = 0;
+for (let k = 1; k < toCount.length; k++) step = Math.max(step, turn(heading(toCount[k].dir), heading(toCount[k - 1].dir)));
+const swing = turn(heading(toCount.at(-1).dir), heading(toCount[0].dir));
+check(`as bets close the camera eases round to the roll's view (${swing.toFixed(1)}° round in all, at most ${step.toFixed(1)}° in a frame)`, swing > 13 && step <= 0.4 * swing, { swing, step });
 const covered = roll.filter(f => f.over.length);
 check(`nothing of the race HUD is over a marble from bets closing to the countdown (${roll.filter(f => f.until !== null && f.now < f.until).length} frames)`, !covered.length, covered.slice(0, 3).map(f => ({ s: f.s, over: f.over })));
 check('off the gate the ramp is put away', await page.evaluate(() => !__game.race.course.ramp.group.visible), null);

@@ -525,7 +525,8 @@ export class RaceScene {
     if (this.state === 'intro' || this.state === 'countdown') {
       this.introT += dt;
       const betting = this.state === 'intro' || this.rolling();   // (the betting view until the marbles are in place)
-      ({ target, offset } = introView(this.course, this.camera, betting, this.introT, this.raceSim.slots, betting ? this.freeView() : FULL));
+      // (the betting view while bets are open, the roll's once they close: eased from one to the other below)
+      ({ target, offset } = introView(this.course, this.camera, betting, this.introT, this.raceSim.slots, betting ? this.freeView() : FULL, this.roll !== null));
     } else {
       const ranked = this.ranking();
       const active = ranked.filter(m => !m.finished);
