@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+> **As built** (where it differs from the plan below): `ROLL_SECONDS` is 5, not 3 (the roll's 99th percentile over many line-ups and results is 4.8 s). The bar is a piece for each lane, and each piece drops into the floor as its marble is let go; it does not lift. Each marble rolls straight down its own lane of the ramp. The betting camera is a three-quarter view of the ramp that eases round to the roll's framing (straight down the ramp) when bets close. At 360×640 a waiting marble is at least 11 px across.
+
 **Goal:** Replace the tipping tray with a ramp: during betting the marbles wait in a row at the top of a sloped ramp behind the start board, held by a bar; the bar lifts and they roll down together, over the ramp's lip onto the board, and spread to their places in the line-up.
 
 **Architecture:** Visual only, as the tray was: the line-up (`Course.layout(n)`, `pileSlots`) is unchanged and still drawn from the course stream; the ramp is plain meshes with no colliders and no draws, and every pose is a pure function of the betting window's clock. The ramp reuses the pour's schedule (`src/scenes/pour.js`): over the lip, the fall, the collision-free roll on the board; only what comes before the lip changes (a roll down the ramp instead of a tipping tray), and the tray's tip/level becomes the bar's lift.
