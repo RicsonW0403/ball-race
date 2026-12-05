@@ -6,8 +6,8 @@
 //      simulation is done (the game server only reveals it when bets close).
 //   3. play(): the recording is played back as the race, with camera, commentary and HUD.
 // Between prepare() and play() the scene previews the start (the betting window): the marbles wait at the top of the
-// ramp behind the start board, and near the close of bets its bar lifts and they roll down it onto the board behind
-// the gate (src/scenes/pour.js, on the window's clock). Until the race is cast, stand-ins are poured in number order;
+// ramp behind the start board, and near the close of bets its bar drops out of their way and they roll down it onto
+// the board behind the gate (src/scenes/pour.js, on the window's clock). Until the race is cast, stand-ins are poured in number order;
 // once it is, every marble hops from its stand-in to its own place in the pour (the slot its body starts from in the
 // simulation) and goes on from there, so a result cast before or during the pour never makes a marble jump. Once bets
 // are closed the ramp is lifted clear, out of the way of the chase camera off the gate.

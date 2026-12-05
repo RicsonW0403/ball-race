@@ -214,7 +214,7 @@ it('the betting view shows the ramp, its legs and the pen (rail to rail, gate to
   }
 })
 
-it('nothing of the course hides a marble from the betting view during the pour', () => {
+it('nothing of the course, the ramp and its bar included, hides a marble from the betting view at any moment of the window', () => {
   const rays = new THREE.Raycaster()
   for (const { w, h, fov, free } of BETTING) {
     const camera = new THREE.PerspectiveCamera(fov, w / h, 0.05, 200)
@@ -225,7 +225,9 @@ it('nothing of the course hides a marble from the betting view during the pour',
       for (const sway of [0, 4.5, 13.5]) { // (the middle of the sway and both ends)
         const v = introView(sim.course, camera, true, sway, sim.slots, ndc(w, h, free))
         const eye = v.target.clone().add(v.offset)
-        for (const t of [0, 5, 9, 9.3, 9.5, 9.7, 9.9, 10, 10.15, 10.3, 10.6, 11, 11.5, 12, 12.5, 13, 13.5, 14.5]) {
+        // the whole window, 0.1 s apart: the wait behind the bar, the roll down the ramp, the pour onto the board
+        for (let k = 0; k <= BET * 10; k++) {
+          const t = k / 10
           poseRamp(sim.course, t, BET) // (its bar as it is then)
           sim.course.root.updateMatrixWorld(true)
           const visible = meshes.filter(shown)

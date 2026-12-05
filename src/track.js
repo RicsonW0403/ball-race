@@ -15,6 +15,8 @@ export const TRACK_W = 4.5;   // wide enough that the track fills the camera's v
 export const ZONE_W = TRACK_W / 3;   // a speed zone's strip: a third of the track, anywhere across it
 const K = TRACK_W / 3;         // modules were first laid out for a 3-unit track; lateral sizes scale by this
 const WALL_T = 0.15, WALL_H = 0.75, BOARD_T = 0.2;   // rails clear a marble kicked up at race pace
+// The trestle legs under each board: across from its centre line, in from each end (along it), and how thick
+const LEG = { x: TRACK_W / 2 + 0.25, in: 0.4, w: 0.18 };
 export const GROUP = { BOARD: 1, OBST: 2, MARBLE: 4 };
 
 export const MODULE_INFO = {
@@ -185,8 +187,8 @@ export class Course {
       seg.joinStart.push(rail); seg.joinEnd.push(rail);
     }
     // trestle legs down to the floor, like a workbench
-    for (const z of kind === 'runin' ? [-0.4] : [-0.4, -L + 0.4]) for (const s of [-1, 1]) {
-      this.legs.push({ p: new THREE.Vector3(s * (TRACK_W / 2 + 0.25), 0, z).applyQuaternion(quat).add(origin), band: this.band, seg: seg.index });
+    for (const z of kind === 'runin' ? [-LEG.in] : [-LEG.in, -L + LEG.in]) for (const s of [-1, 1]) {
+      this.legs.push({ p: new THREE.Vector3(s * LEG.x, 0, z).applyQuaternion(quat).add(origin), band: this.band, seg: seg.index });
     }
     return seg;
   }
@@ -355,7 +357,7 @@ export class Course {
       // or a mid-course bowl's plate further down (the plate is wider than the rails)
       if (this.bowls.some(B => !B.final && B.center.y < p.y - 0.5 && Math.abs(p.x - B.center.x) < B.half + 0.15 && Math.abs(p.z - B.center.z) < B.half + 0.15)) continue;
       const h = p.y - this.floorY;
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.18, h, 0.18), this.matDark);
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(LEG.w, h, LEG.w), this.matDark);
       leg.position.set(p.x, this.floorY + h / 2, p.z); leg.castShadow = true;
       this.addVis(leg, seg, band);
     }
@@ -500,22 +502,24 @@ export class Course {
   // piece of track, its floor and rails the board's own, set RAMP.tilt up from the board behind the pen, its lip (the
   // front top edge of its floor) over the back of the pen (RAMP), its top end behind the START block. The marbles wait
   // across it at its cups, from -SPREAD to SPREAD, RAMP.travel up from the lip, held by a steel bar across it just
-  // downhill of them that lifts to let them go (in the guides beside its rails). START is painted across it between
-  // the bar and the lip. It stands on legs outside the start board's rails: a post beside each rail under the lip,
-  // pinned to the ramp's side, and a post each side under its top end, carrying a crossbeam under it, the posts on
-  // each side joined at their feet. Nothing of it comes near the board, the rails, the gate (even lifted, as the race
-  // starts), the back rail or the START block. Only a picture: plain meshes, no colliders, no draws from the course's
-  // stream, the same for every field size.
+  // downhill of them, which drops into a slot across the floor to let them go (two rods under it run down through the
+  // slot). START is painted across it between the bar and the lip. It stands on a frame each side, outside the start
+  // board's rails, resting on the start board's own trestle leg there: a sill from the top of that leg back under the
+  // ramp, a post on it under the lip pinned to the ramp's side, a post on it under the top end carrying a crossbeam
+  // under the ramp, and a brace from the trestle leg up to the sill. Nothing of it comes near the board, the rails, the
+  // gate (even lifted, as the race starts), the back rail or the START block. Only a picture: plain meshes, no
+  // colliders, no draws from the course's stream, the same for every field size.
   // this.ramp: group: the ramp, a child of the start board's group placed at the lip, its rotation.x = -RAMP.tilt (its
   // own frame: x across, y square to the floor, 0 on it, z up it from the lip). legs: what it stands on (start-board
-  // coordinates). bar: the bar (in the ramp's frame); its position.y is barY down and barY + barLift lifted
-  // (src/scenes/pour.js poseRamp). hinge: the lip, cupY, cupZ: where a waiting marble's centre is (start-board
-  // coordinates: y above the board, z along it). lip: its height above the board and the floor's thickness.
+  // coordinates). bar: the bar (in the ramp's frame, its rods its children); its position.y is barY up, holding the
+  // marbles, and barDown down in the slot, its top just under the floor (src/scenes/pour.js poseRamp). hinge: the lip.
+  // cupY, cupZ: where a waiting marble's centre is (start-board coordinates: y above the board, z along it). lip: its
+  // height above the board and the floor's thickness.
   modRamp() {
     const seg = this.startSeg, R = MARBLE_R, { z: HZ, y: HY, tilt, travel, plank: P, rail: H, bar: rb } = RAMP, Rc = R + RAMP.clear;
     const half = SPREAD + R + 0.04, RT = WALL_T;   // the inside's half-width; the rails' thickness
     const backZ = travel + Rc + 0.05, len = backZ + RT;   // the top end's inner face; the length of the ramp
-    const barZ = travel - Rc - rb, barLift = R + rb + 0.04;   // the bar just downhill of the waiting marbles; it lifts clear of them
+    const barZ = travel - Rc - rb, slot = rb + 0.005;   // the bar just downhill of the waiting marbles; the slot's half-width
     const hinge = new THREE.Vector3(0, HY, HZ);
     const onBoard = (y, z) => new THREE.Vector3(0, y, z).applyAxisAngle(new THREE.Vector3(1, 0, 0), -tilt).add(hinge);   // ramp frame to start board
     const cup = onBoard(Rc, travel);
@@ -529,41 +533,62 @@ export class Course {
     group.name = 'ramp';
     group.position.copy(hinge);
     group.rotation.x = -tilt;
-    const fm = this.matBoard.clone(); fm.map = this.matBoard.map.clone(); fm.map.repeat.set(1, len / 3); fm.map.needsUpdate = true;
-    part(group, 'ramp floor', fm, 0, -P / 2, len / 2, 2 * (half + RT), P, len);
+    // the floor, in two with the slot between them
+    for (const [z0, z1] of [[0, barZ - slot], [barZ + slot, len]]) {
+      const fm = this.matBoard.clone(); fm.map = this.matBoard.map.clone(); fm.map.repeat.set(1, (z1 - z0) / 3); fm.map.needsUpdate = true;
+      part(group, 'ramp floor', fm, 0, -P / 2, (z0 + z1) / 2, 2 * (half + RT), P, z1 - z0);
+    }
     for (const s of [-1, 1]) part(group, 'ramp rail', this.matRail, s * (half + RT / 2), (H - P) / 2, len / 2, RT, H + P, len);
     part(group, 'ramp back', this.matRail, 0, H / 2, backZ + RT / 2, 2 * half, H, RT);
-    // the bar, and its guides outside the rails (it lifts between them)
-    const gx = half + RT + 0.03, gh = Rc + barLift + rb + 0.05;
-    for (const s of [-1, 1]) part(group, 'ramp bar guide', this.matDark, s * gx, (gh - P) / 2, barZ, 0.05, gh + P, 0.05);
-    const bar = new THREE.Mesh(new THREE.CylinderGeometry(rb, rb, 2 * (gx - 0.027), 12), this.matSteel);
+    // the bar, rail to rail, and the rods under it
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(rb, rb, 2 * half - 0.004, 12), this.matSteel);
     bar.rotation.z = Math.PI / 2; bar.position.set(0, Rc, barZ); bar.name = 'ramp bar'; bar.castShadow = true;
     group.add(bar);
+    const rodL = 0.3;
+    for (const s of [-1, 1]) {   // (in the bar's frame: its x is the ramp's y, its y the ramp's -x)
+      const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, rodL, 8), this.matSteel);
+      rod.rotation.z = -Math.PI / 2; rod.position.set(-rodL / 2, -s * (half - 0.4), 0); rod.name = 'ramp bar rod'; rod.castShadow = true;
+      bar.add(rod);
+    }
     // START, painted across it between the bar and the lip, to be read from downhill
     const sign = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 0.7), paintMat('START'));
-    sign.rotation.set(-Math.PI / 2, 0, Math.PI); sign.position.set(0, 0.002, (barZ - rb) / 2 + 0.1); sign.name = 'ramp sign';
+    sign.rotation.set(-Math.PI / 2, 0, Math.PI); sign.position.set(0, 0.002, (barZ - slot) / 2 + 0.1); sign.name = 'ramp sign';
     sign.receiveShadow = true;
     group.add(sign);
     // the crossbeam under its top end
-    const postX = TRACK_W / 2 + WALL_T + 0.005 + 0.04, topZ = len - 0.12;
+    const postX = LEG.x, topZ = len - 0.12;
     part(group, 'ramp beam', this.matDark, 0, -P - 0.04, topZ, 2 * (postX + 0.04), 0.08, 0.08);
     seg.group.add(group);
-    // the legs: a post just outside each of the board's rails, up from the rail's foot, under the lip (with a pin across
-    // to the ramp's side) and under the crossbeam, and a sill along the foot from one to the other
+    // the frames it stands on, one each side over the start board's first trestle leg (its top face level, at the
+    // board's top, so a hair under the sill's foot)
     const legs = new THREE.Group();
     legs.name = 'ramp legs';
-    const pin = onBoard(0.05, 0.15), beam = onBoard(-P - 0.04, topZ), foot = -BOARD_T;
+    const pin = onBoard(0.05, 0.15), beam = onBoard(-P - 0.04, topZ), sillY = 0.02, sillT = 0.08, sill0 = -LEG.in - LEG.w / 2 + 0.02;
+    const toSeg = w => w.clone().sub(seg.origin).applyQuaternion(seg.inv);
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(seg.inv);   // the world's up, in start-board coordinates
     for (const s of [-1, 1]) {
-      part(legs, 'ramp leg', this.matDark, s * postX, (foot + pin.y + 0.06) / 2, pin.z, 0.08, pin.y + 0.06 - foot, 0.08);
-      part(legs, 'ramp leg', this.matDark, s * postX, (foot + beam.y) / 2, beam.z, 0.08, beam.y - foot, 0.08);
-      part(legs, 'ramp sill', this.matDark, s * postX, foot + 0.04, (pin.z + beam.z) / 2, 0.08, 0.08, beam.z - pin.z + 0.08);
+      const x = s * postX, top = sillY + sillT;
+      part(legs, 'ramp sill', this.matDark, x, sillY + sillT / 2, (sill0 + beam.z + 0.04) / 2, 0.08, sillT, beam.z + 0.04 - sill0);
+      part(legs, 'ramp leg', this.matDark, x, (top + pin.y + 0.06) / 2, pin.z, 0.08, pin.y + 0.06 - top, 0.08);
+      part(legs, 'ramp leg', this.matDark, x, (top + beam.y) / 2, beam.z, 0.08, beam.y - top, 0.08);
       const a = half + RT, b = postX - 0.04;
       const p = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, b - a, 10), this.matSteel);
       p.rotation.z = Math.PI / 2; p.position.set(s * (a + b) / 2, pin.y, pin.z); p.name = 'ramp pin'; p.castShadow = true;
       legs.add(p);
+      // the brace: from the trestle leg's uphill face, 0.5 down it, up to the sill's underside 0.7 along the board;
+      // its square end clear of the leg's face by a hair at its nearest corner
+      const legTop = new THREE.Vector3(x, 0, -LEG.in).applyQuaternion(seg.quat).add(seg.origin), head = new THREE.Vector3(x, sillY, 0.7);
+      let foot = null, dir = null;
+      for (let k = 0, m = 0.03; k < 3; k++) {
+        foot = toSeg(legTop.clone().add(new THREE.Vector3(0, -0.5, LEG.w / 2 + m)));
+        dir = head.clone().sub(foot).normalize();
+        m = 0.035 * Math.abs(dir.dot(up)) + 0.003;   // (the end's corners reach this far toward the face)
+      }
+      const L = head.distanceTo(foot), brace = part(legs, 'ramp brace', this.matDark, x, (foot.y + head.y) / 2, (foot.z + head.z) / 2, 0.07, 0.07, L);
+      brace.rotation.x = Math.atan2(-(head.y - foot.y), head.z - foot.z);
     }
     seg.group.add(legs);
-    this.ramp = { group, legs, bar, hinge, cupY: cup.y, cupZ: cup.z, barY: Rc, barLift, lip: { height: HY, thickness: P } };
+    this.ramp = { group, legs, bar, hinge, cupY: cup.y, cupZ: cup.z, barY: Rc, barDown: -rb - 0.005, lip: { height: HY, thickness: P } };
   }
 
   // Physics and visuals are split: the pre-simulation drops the collider at t=0, playback lifts the stick at GO.

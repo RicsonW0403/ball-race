@@ -1,6 +1,6 @@
 // The ramp start: while bets are placed the marbles wait in a row at the top of a ramp behind the start board's pen,
-// held by a steel bar, one at each cup; the bar lifts and they roll down it together, speeding up all the way, over
-// its lip onto the board, and on to their places in the line-up (Course.pileSlots). It is only a picture: no physics
+// held by a steel bar, one at each cup; the bar drops into a slot and they roll down it together, speeding up all the
+// way, fly off its lip onto the board, and roll on to their places in the line-up (Course.pileSlots). It is only a picture: no physics
 // bodies, no draws from the course's stream, and the race is the same with or without it.
 
 import { expect, it } from 'vitest'
@@ -45,7 +45,7 @@ function fields(): Field[] {
 const poses = (f: Field, t: number, bet: number) => f.slots.map((_, i) => pourPose(f.course, f.n, i, t, bet))
 /** Sample times from a to b, dt apart (b included). */
 const span = (a: number, b: number, dt: number) => Array.from({ length: Math.floor((b - a) / dt + 1e-9) + 1 }, (_, k) => a + k * dt)
-/** Sample times over the start (from just before the bar lifts to after the pour is over), dt apart. */
+/** Sample times over the start (from just before the bar drops to after the pour is over), dt apart. */
 const pouring = (bet: number, dt: number) => {
   const { lift, end } = pourTimes(bet)
   return span(Math.max(0, lift - 0.1), Math.min(bet, end + 0.7), dt)
@@ -59,7 +59,7 @@ const onRamp = (c: any, p: any) => local(c, p).sub(c.ramp.hinge).applyAxisAngle(
 /** A waiting marble's centre above the ramp's floor. */
 const RC = MARBLE_R + RAMP.clear
 
-it('pourTimes: the bar lifts 6 s before the pour ends (never in the first half second), and it ends 1.5 s before bets close', () => {
+it('pourTimes: the bar drops 6 s before the pour ends (never in the first half second), and it ends 1.5 s before bets close', () => {
   expect(pourTimes(5)).toMatchObject({ lift: 0.5, end: 3.5 })
   expect(pourTimes(15)).toMatchObject({ lift: 7.5, end: 13.5 })
   expect(pourTimes(60)).toMatchObject({ lift: 52.5, end: 58.5 })
@@ -117,7 +117,7 @@ it('every course has the ramp: 32° up from its lip over the back of the pen, a 
   }
 })
 
-it('every marble waits behind the bar, at its cup and against it, until the bar lifts', () => {
+it('every marble waits behind the bar, at its cup and against it, until the bar drops', () => {
   for (const f of fields()) for (const bet of WINDOWS) {
     const L = f.course.layout(f.n), T = f.course.ramp, { lift } = pourTimes(bet), rb = T.bar.geometry.parameters.radiusTop
     for (const t of [0, lift / 2, lift - 1e-3, lift]) {
@@ -135,7 +135,7 @@ it('every marble waits behind the bar, at its cup and against it, until the bar 
   }
 })
 
-it('they all start down the ramp within 0.6 s of the bar lifting, in slot order; only a marble the schedule holds back (at most one a field) goes later', () => {
+it('they all start down the ramp within 0.6 s of the bar dropping, in slot order; only a marble the schedule holds back (at most one a field) goes later', () => {
   let late = 0, held = 0
   for (const f of fields()) for (const bet of WINDOWS) {
     const { lift, end } = pourTimes(bet), starts = rampStarts(f.course, f.n, bet), L = f.course.layout(f.n), T = f.course.ramp
@@ -176,10 +176,37 @@ it('nothing stops on the slope: from leaving the bar to the lip a marble speeds 
   }
 })
 
-it('everyone is in their slot 1.5 s before close, and stays there', () => {
+it('off the lip it flies like a throw: along the board it never slows by more than 0.5 u/s per 1/120 s nor below the slower of its speeds off the lip and on landing, and it falls faster every moment until it lands', () => {
+  for (const f of fields()) for (const bet of [5, 15, 60]) {
+    const starts = rampStarts(f.course, f.n, bet), { end } = pourTimes(bet), dt = 1 / 120
+    for (let i = 0; i < f.n; i++) {
+      const at = `${f.track} ${f.seed} n ${f.n} bet ${bet}: marble ${i}`
+      // its centre every dt from leaving its cup, and which of those are in the air (off the ramp, not yet down)
+      const ts = span(starts[i].start, end, dt), q = ts.map((t) => local(f.course, pourPose(f.course, f.n, i, t, bet)))
+      const air = q.map((p) => {
+        const r = onRamp(f.course, world(f.course, p.x, p.y, p.z))
+        return !(Math.abs(r.y - RC) < 1e-6 && r.z > -0.05) && Math.abs(p.y - ON_BOARD) > 1e-6
+      })
+      const a = air.indexOf(true), b = air.indexOf(false, a) // (the first air sample; the first down)
+      expect(a, at).toBeGreaterThan(0)
+      expect(b - a, at).toBeGreaterThan(5)
+      const v = (k: number) => q[k + 1].clone().sub(q[k]).divideScalar(dt)
+      const across = (k: number) => Math.hypot(v(k).x, v(k).z)
+      const off = across(a - 1), on = across(b - 1), least = Math.min(off, on)
+      for (let k = a; k + 1 < b; k++) {
+        const where = `${at} at ${ts[k].toFixed(3)}`
+        expect(across(k), where).toBeGreaterThanOrEqual(across(k - 1) - 0.5)
+        expect(across(k), where).toBeGreaterThanOrEqual(least - 0.02) // (its speeds there straddle the lip and the landing)
+        expect(-v(k).y, where).toBeGreaterThan(-v(k - 1).y)
+      }
+    }
+  }
+})
+
+it('everyone is in their slot by 1.5 s before close (already just before it), and stays there', () => {
   for (const f of fields()) for (const bet of WINDOWS) {
     const slots = f.course.pileSlots(f.n)
-    for (const t of [bet - 1.5, bet - 1, bet - 0.5, bet]) poses(f, t, bet).forEach((p, i) => {
+    for (const t of [bet - 1.5 - 1e-3, bet - 1.5, bet - 1, bet - 0.5, bet]) poses(f, t, bet).forEach((p, i) => {
       expect(p.distanceTo(slots[i]), `${f.track} ${f.seed} n ${f.n} bet ${bet} at ${t}: ${i}`).toBeLessThan(1e-6)
     })
   }
@@ -212,7 +239,7 @@ it('the motion has no snaps: the velocity changes by at most 0.5 u/s from one 1/
   }
 })
 
-it('they roll down together: with seven marbles, at some moment all seven are off their cups and not yet over the lip, and three roll on the board together', () => {
+it('they roll down together: with seven marbles, at some moment all seven (all but one held back) are off their cups and not yet over the lip, and three roll on the board together', () => {
   for (const f of fields().filter((f) => f.n === 7)) {
     let onSlope = 0, rolling = 0
     const L = f.course.layout(f.n), T = f.course.ramp
@@ -221,7 +248,8 @@ it('they roll down together: with seven marbles, at some moment all seven are of
       onSlope = Math.max(onSlope, p.filter((q, i) => q.distanceTo(world(f.course, L.cups[i], T.cupY, T.cupZ)) > 1e-6 && onRamp(f.course, q).z >= 0).length)
       rolling = Math.max(rolling, p.filter((q, i) => moving[i] && Math.abs(local(f.course, q).y - ON_BOARD) < 1e-6).length)
     }
-    expect(onSlope, `${f.track} ${f.seed}`).toBeGreaterThanOrEqual(6)
+    const held = rampStarts(f.course, f.n, 15).filter((s: any) => s.late).length
+    expect(onSlope, `${f.track} ${f.seed}`).toBeGreaterThanOrEqual(7 - held)
     expect(rolling, `${f.track} ${f.seed}`).toBeGreaterThanOrEqual(3)
   }
 })
@@ -286,7 +314,7 @@ const obb = (o: any) => {
   return new OBB().fromBox3(o.geometry.boundingBox).applyMatrix4(o.matrixWorld)
 }
 
-it('the ramp passes through nothing of the track, its bar down or lifted, nor the gate as it lifts', () => {
+it('the ramp passes through nothing of the track, its bar up or down, nor the gate as it lifts, and stands on legs that stand on something', () => {
   for (const track of Object.keys(TRACKS)) for (let seed = 1; seed <= 30; seed++) {
     const c = sim(track, seed).course, { ramp } = startMeshes(c), mine = new Set(ramp.map((m) => m.o))
     const course: any[] = []
@@ -307,14 +335,41 @@ it('the ramp passes through nothing of the track, its bar down or lifted, nor th
       poseRamp(c, t, 15)
       check(`at ${t} s`)
     }
-    // its own parts: the bar, down or lifted, clear of the ramp's floor and rails
-    const parts = ramp.filter(({ o }) => o !== c.ramp.bar && c.ramp.group.getObjectById(o.id) && o.name !== 'ramp sign')
-    for (const t of [0, (lift + end) / 2]) {
+    // its own parts: the bar and its rods, up or dropped, clear of the ramp's floor and rails
+    const bar: any[] = []
+    c.ramp.bar.traverse((o: any) => o.isMesh && bar.push(o))
+    const parts = ramp.filter(({ o }) => !bar.includes(o) && c.ramp.group.getObjectById(o.id) && o.name !== 'ramp sign')
+    for (const t of [0, lift + 0.05, lift + 0.15, (lift + end) / 2]) {
       poseRamp(c, t, 15)
       c.root.updateMatrixWorld(true)
-      for (const { o } of parts) expect(obb(c.ramp.bar).intersectsOBB(obb(o)), `${track} seed ${seed} at ${t}: the bar in ${o.name}`).toBe(false)
+      for (const a of bar) for (const { o } of parts) expect(obb(a).intersectsOBB(obb(o)), `${track} seed ${seed} at ${t}: the ${a.name} in ${o.name}`).toBe(false)
     }
     poseRamp(c, 0, 15)
+    // what it stands on: every leg, sill and brace has its foot (its lowest end) on something, another of them or
+    // the course itself, and the lowest rest on the course
+    c.root.updateMatrixWorld(true)
+    const solid = [...course.filter((o) => !mine.has(o)), ...ramp.map(({ o }) => o)]
+    let onCourse = 0
+    c.ramp.legs.traverse((o: any) => {
+      if (!o.isMesh || !/leg|sill|brace/.test(o.name)) return
+      o.geometry.computeBoundingBox()
+      const { min, max } = o.geometry.boundingBox, corners: any[] = []
+      for (const x of [min.x, max.x]) for (const y of [min.y, max.y]) for (const z of [min.z, max.z]) corners.push(new THREE.Vector3(x, y, z).applyMatrix4(o.matrixWorld))
+      const foot = corners.sort((p, q) => p.y - q.y).slice(0, 4) // (the end it stands on)
+      let best = Infinity, by: any = null
+      for (const s of solid) {
+        if (s === o) continue
+        s.geometry.computeBoundingBox()
+        const inv = s.matrixWorld.clone().invert()
+        for (const p of foot) {
+          const d = s.geometry.boundingBox.distanceToPoint(p.clone().applyMatrix4(inv))
+          if (d < best) { best = d; by = s }
+        }
+      }
+      expect(best, `${track} seed ${seed}: the foot of ${o.name} stands on nothing`).toBeLessThan(0.05)
+      if (!mine.has(by)) onCourse++
+    })
+    expect(onCourse, `${track} seed ${seed}: legs resting on the course`).toBeGreaterThanOrEqual(2)
     // the gate lifts and turns as the race starts (Course.update)
     const gate = c.gate.mesh
     for (let g = 0; g <= 1 + 1e-9; g += 0.05) {

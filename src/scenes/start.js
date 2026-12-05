@@ -79,7 +79,7 @@ const pourPoints = new WeakMap();   // slots -> the points the betting view keep
 // The betting view: the ramp the marbles roll down while bets are placed (src/scenes/pour.js), its legs, and the
 // pen they are poured into, rail to rail from the gate to the back rail, in the free part of the screen: above the
 // betting sheet on a phone, beside the panel in landscape. It is aimed and pulled back so that all of the ramp, its
-// bar down and lifted, the pen's corners and, a marble's radius round each, every marble behind the bar and every
+// bar up and dropped, the pen's corners and, a marble's radius round each, every marble behind the bar and every
 // slot are inside it. (Not the rest of the start board: the run-up below the gate would leave the marbles small.)
 function pourView(course, camera, t, slots, free) {
   let pts = pourPoints.get(slots);
@@ -114,7 +114,7 @@ function framed(course, slots) {
     pts.push(new THREE.Vector3(x, 0, z).applyQuaternion(seg.quat).add(seg.origin));
   }
   const bar = T.bar.position.y, { lift, end } = pourTimes(60);
-  for (const t of [0, (lift + end) / 2]) {   // the bar down, and lifted
+  for (const t of [0, (lift + end) / 2]) {   // the bar up, and dropped
     poseRamp(course, t, 60);
     pts.push(...corners(T.group));
   }
