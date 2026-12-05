@@ -9,9 +9,9 @@
 // out of its way, so that every two of them keep clear of each other. Every marble is in its slot IN_PLACE seconds
 // after the bar drops, so the ramp can be put away before the countdown. The roll slot (ROLL_SECONDS) runs from bets
 // closing to the countdown.
-// Pure functions of the roll's clock (seconds from the bar starting to drop) and the result, so a player who joins or
-// reloads mid-roll sees the marbles where everyone else does. Only a picture: nothing here touches the physics or
-// draws from the course's stream.
+// Pure functions of the roll's clock (seconds from the bar starting to drop) and the result: every page works out the
+// same roll (a page that gets the result late plays it from the bar, faster, to end with everyone else's; see
+// src/scenes/race.js). Only a picture: nothing here touches the physics or draws from the course's stream.
 import * as THREE from 'three';
 import { MARBLE_R, RAMP, SPREAD } from '../track.js';
 
