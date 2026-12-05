@@ -53,17 +53,17 @@ export const GATE_Z = -1.2;              // the starting gate's position on the 
 export const START_RUN_UP = DIMS.start[0] + GATE_Z;
 const GATE_T = 0.06;                     // half the gate collider's depth: its uphill face is at GATE_Z + GATE_T
 const PEN_BACK = 0.025;                  // the back rail's downhill face, the far end of the pen behind the gate
-// The pour (Course.layout): the tray's cups sit evenly from -SPREAD to SPREAD across the start board's centre line (the
+// The pour (Course.layout): the ramp's cups sit evenly from -SPREAD to SPREAD across the start board's centre line (the
 // end cups at ±SPREAD), and a marble lands up to DRIFT either side of its cup. A marble that rests behind the gate row
 // sits at least NEST behind it: one nestled shallowly in a hollow nearly a marble wide is pinched between the two
 // holding it as the pack fans out and squeezed up off the board.
 export const SPREAD = 1.75, DRIFT = 0.5;
 const NEST = MARBLE_R;
 const RAIL_ROOM = 0.1;   // a marble lands at least this much clear of a rail (so an end marble doesn't wait against one)
-// The tray (modTray), in start-board coordinates: its hinge, the front top edge of its pouring lip, z along the board
-// and y above it; the lip's height above the tray's floor; its walls' height above the floor; its planks' thickness;
-// and how far a marble in it keeps clear of it.
-const TRAY = { z: -0.1, y: 1.12, lip: 0.04, wall: 0.12, plank: 0.03, clear: 0.003 };
+// The ramp (modRamp), in start-board coordinates: its lip, the front top edge of its floor, z along the board and y
+// above it; its slope up from the lip (from the board); how far up it, from the lip, the marbles wait behind the bar;
+// its floor's thickness; its rails' height above the floor; how far a marble on it keeps clear of it; the bar's radius.
+export const RAMP = { z: -0.1, y: 0.8, tilt: THREE.MathUtils.degToRad(32), travel: 1.8, plank: 0.06, rail: 0.16, clear: 0.003, bar: 0.03 };
 const OBST_H = 0.42;                     // obstacle height: taller than a marble (0.4), so marbles can't hop them
 // [start, end] of each speed zone's strip, in distance along its board
 const ZONE_STRIP = { slow: [1.5, 5.5], boost: [1.5, 6.5] };
@@ -338,7 +338,7 @@ export class Course {
     // The course starts at y=0 and runs downhill, so the floor goes in last, a little below the finish cup.
     this.floorY = this.funnel.cupY - 2.5;
     this.addLegs();
-    this.modTray();
+    this.modRamp();
     this.addRoom();
     // A static body left without shapes (a segment with nothing in its obstacle body) has no bounding box: the SAP
     // broadphase sorts it as if at the world origin but ends its sweep at it by its position, so two marbles either
@@ -390,15 +390,15 @@ export class Course {
       halfWidth: TRACK_W / 2, depth: PEN_BACK - front };
   }
 
-  // Where n marbles wait: spread across the board behind the gate, as poured from the tray. See layout().
+  // Where n marbles wait: spread across the board behind the gate, as poured off the ramp. See layout().
   // The same slots every time it is asked (fresh vectors).
   pileSlots(n) {
     const seg = this.startSeg;
     return this.layout(n).slots.map(p => new THREE.Vector3(p.x, MARBLE_R + 0.01, p.z).applyQuaternion(seg.quat).add(seg.origin));
   }
 
-  // How n marbles are poured out of the tray onto the start board, in start-board coordinates:
-  // { cups, drops, sides, slots }. The tray has n cups evenly from -SPREAD to SPREAD; which cup each marble pours from
+  // How n marbles are poured off the ramp onto the start board, in start-board coordinates:
+  // { cups, drops, sides, slots }. The ramp has n cups evenly from -SPREAD to SPREAD; which cup each marble pours from
   // is a shuffle. Slot i's marble pours from the cup at x = cups[i], lands at drops[i] (up to DRIFT either side of it,
   // RAIL_ROOM clear of the rails), slides down the board toward the gate, and on meeting a marble already there rolls
   // round it downhill until it rests against two marbles, or a marble and the gate or a rail (settle(); off one it
@@ -496,54 +496,74 @@ export class Course {
     return { x, z };
   }
 
-  // The tray the marbles are poured from while bets are placed (see src/scenes/pour.js): a plain shallow trough across
-  // the track, hung over the pen on two posts just outside the rails, its pouring lip over the pen (TRAY). It tips about
-  // its hinge, the lip's front top edge, so tipping only lifts its back: nothing of it comes near the board, the rails,
-  // the gate (even lifted, as the race starts), the back rail or the START block, and no marble on the board waits or
-  // rolls under it (a camera above and downhill of it sees them all). The marbles wait in it at its cups, across it
-  // from -SPREAD to SPREAD, resting against the lip (the tray hangs square to the board, so it slopes toward the lip),
-  // TRAY.clear off its floor and the lip. Only a picture: plain meshes, no colliders, no draws from the course's
+  // The ramp the marbles roll down onto the start board while bets are placed (see src/scenes/pour.js): a short, steep
+  // piece of track, its floor and rails the board's own, set RAMP.tilt up from the board behind the pen, its lip (the
+  // front top edge of its floor) over the back of the pen (RAMP), its top end behind the START block. The marbles wait
+  // across it at its cups, from -SPREAD to SPREAD, RAMP.travel up from the lip, held by a steel bar across it just
+  // downhill of them that lifts to let them go (in the guides beside its rails). START is painted across it between
+  // the bar and the lip. It stands on legs outside the start board's rails: a post beside each rail under the lip,
+  // pinned to the ramp's side, and a post each side under its top end, carrying a crossbeam under it, the posts on
+  // each side joined at their feet. Nothing of it comes near the board, the rails, the gate (even lifted, as the race
+  // starts), the back rail or the START block. Only a picture: plain meshes, no colliders, no draws from the course's
   // stream, the same for every field size.
-  // this.tray: group: the trough, a child of the start board's group placed at the hinge; its rotation.x = -tilt
-  // tips it, the lip down (src/scenes/pour.js tiltTray). stand: the posts and the pins it hangs from (fixed). hinge,
-  // cupY, cupZ: start-board coordinates (cupY above the board, cupZ along it). lip: the lip's height above the floor
-  // and its thickness.
-  modTray() {
-    const seg = this.startSeg, R = MARBLE_R, { z: HZ, y: HY, lip, wall, plank: t } = TRAY, Rc = R + TRAY.clear;
-    const floorY = HY - lip, half = SPREAD + R + 0.04;   // the floor's top; the inside's half-width
-    const cupY = floorY + Rc, cupZ = HZ + t + Math.sqrt(Rc * Rc - (Rc - lip) ** 2);   // resting against the lip
-    const backZ = cupZ + Rc + 0.07;   // the back wall's inner face
+  // this.ramp: group: the ramp, a child of the start board's group placed at the lip, its rotation.x = -RAMP.tilt (its
+  // own frame: x across, y square to the floor, 0 on it, z up it from the lip). legs: what it stands on (start-board
+  // coordinates). bar: the bar (in the ramp's frame); its position.y is barY down and barY + barLift lifted
+  // (src/scenes/pour.js poseRamp). hinge: the lip, cupY, cupZ: where a waiting marble's centre is (start-board
+  // coordinates: y above the board, z along it). lip: its height above the board and the floor's thickness.
+  modRamp() {
+    const seg = this.startSeg, R = MARBLE_R, { z: HZ, y: HY, tilt, travel, plank: P, rail: H, bar: rb } = RAMP, Rc = R + RAMP.clear;
+    const half = SPREAD + R + 0.04, RT = WALL_T;   // the inside's half-width; the rails' thickness
+    const backZ = travel + Rc + 0.05, len = backZ + RT;   // the top end's inner face; the length of the ramp
+    const barZ = travel - Rc - rb, barLift = R + rb + 0.04;   // the bar just downhill of the waiting marbles; it lifts clear of them
     const hinge = new THREE.Vector3(0, HY, HZ);
+    const onBoard = (y, z) => new THREE.Vector3(0, y, z).applyAxisAngle(new THREE.Vector3(1, 0, 0), -tilt).add(hinge);   // ramp frame to start board
+    const cup = onBoard(Rc, travel);
     const part = (parent, name, mat, x, y, z, w, h, d) => {   // a box centred at (x, y, z) in parent's frame
       const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
       m.position.set(x, y, z); m.name = name; m.castShadow = true; m.receiveShadow = true;
       parent.add(m);
       return m;
     };
-    // the trough, in its own frame (the hinge at its origin)
     const group = new THREE.Group();
-    group.name = 'tray';
+    group.name = 'ramp';
     group.position.copy(hinge);
-    const y = v => v - HY, z = v => v - HZ, len = backZ + t - HZ;
-    part(group, 'tray floor', this.matStick, 0, y(floorY - t / 2), z(HZ + len / 2), 2 * (half + t), t, len);
-    part(group, 'tray lip', this.matStick, 0, y(floorY + lip / 2), z(HZ + t / 2), 2 * half, lip, t);
-    part(group, 'tray back', this.matStick, 0, y(floorY + wall / 2), z(backZ + t / 2), 2 * half, wall, t);
-    for (const s of [-1, 1]) part(group, 'tray end', this.matStick, s * (half + t / 2), y(floorY - t + (wall + t) / 2), z(HZ + len / 2), t, wall + t, len);
+    group.rotation.x = -tilt;
+    const fm = this.matBoard.clone(); fm.map = this.matBoard.map.clone(); fm.map.repeat.set(1, len / 3); fm.map.needsUpdate = true;
+    part(group, 'ramp floor', fm, 0, -P / 2, len / 2, 2 * (half + RT), P, len);
+    for (const s of [-1, 1]) part(group, 'ramp rail', this.matRail, s * (half + RT / 2), (H - P) / 2, len / 2, RT, H + P, len);
+    part(group, 'ramp back', this.matRail, 0, H / 2, backZ + RT / 2, 2 * half, H, RT);
+    // the bar, and its guides outside the rails (it lifts between them)
+    const gx = half + RT + 0.03, gh = Rc + barLift + rb + 0.05;
+    for (const s of [-1, 1]) part(group, 'ramp bar guide', this.matDark, s * gx, (gh - P) / 2, barZ, 0.05, gh + P, 0.05);
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(rb, rb, 2 * (gx - 0.027), 12), this.matSteel);
+    bar.rotation.z = Math.PI / 2; bar.position.set(0, Rc, barZ); bar.name = 'ramp bar'; bar.castShadow = true;
+    group.add(bar);
+    // START, painted across it between the bar and the lip, to be read from downhill
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 0.7), paintMat('START'));
+    sign.rotation.set(-Math.PI / 2, 0, Math.PI); sign.position.set(0, 0.002, (barZ - rb) / 2 + 0.1); sign.name = 'ramp sign';
+    sign.receiveShadow = true;
+    group.add(sign);
+    // the crossbeam under its top end
+    const postX = TRACK_W / 2 + WALL_T + 0.005 + 0.04, topZ = len - 0.12;
+    part(group, 'ramp beam', this.matDark, 0, -P - 0.04, topZ, 2 * (postX + 0.04), 0.08, 0.08);
     seg.group.add(group);
-    // the stand: a post just outside each rail, up from the rail's foot to above the hinge, and a pin across from it
-    // to the tray's end at the hinge
-    const stand = new THREE.Group();
-    stand.name = 'tray stand';
-    const postX = TRACK_W / 2 + WALL_T + 0.005 + 0.04, top = HY + 0.06;
+    // the legs: a post just outside each of the board's rails, up from the rail's foot, under the lip (with a pin across
+    // to the ramp's side) and under the crossbeam, and a sill along the foot from one to the other
+    const legs = new THREE.Group();
+    legs.name = 'ramp legs';
+    const pin = onBoard(0.05, 0.15), beam = onBoard(-P - 0.04, topZ), foot = -BOARD_T;
     for (const s of [-1, 1]) {
-      part(stand, 'tray post', this.matDark, s * postX, (top - BOARD_T) / 2, HZ, 0.08, top + BOARD_T, 0.08);
-      const a = half + t, b = postX - 0.04;
-      const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, b - a, 10), this.matSteel);
-      pin.rotation.z = Math.PI / 2; pin.position.set(s * (a + b) / 2, HY, HZ); pin.name = 'tray pin'; pin.castShadow = true;
-      stand.add(pin);
+      part(legs, 'ramp leg', this.matDark, s * postX, (foot + pin.y + 0.06) / 2, pin.z, 0.08, pin.y + 0.06 - foot, 0.08);
+      part(legs, 'ramp leg', this.matDark, s * postX, (foot + beam.y) / 2, beam.z, 0.08, beam.y - foot, 0.08);
+      part(legs, 'ramp sill', this.matDark, s * postX, foot + 0.04, (pin.z + beam.z) / 2, 0.08, 0.08, beam.z - pin.z + 0.08);
+      const a = half + RT, b = postX - 0.04;
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, b - a, 10), this.matSteel);
+      p.rotation.z = Math.PI / 2; p.position.set(s * (a + b) / 2, pin.y, pin.z); p.name = 'ramp pin'; p.castShadow = true;
+      legs.add(p);
     }
-    seg.group.add(stand);
-    this.tray = { group, stand, hinge, cupY, cupZ, lip: { height: lip, thickness: t } };
+    seg.group.add(legs);
+    this.ramp = { group, legs, bar, hinge, cupY: cup.y, cupZ: cup.z, barY: Rc, barLift, lip: { height: HY, thickness: P } };
   }
 
   // Physics and visuals are split: the pre-simulation drops the collider at t=0, playback lifts the stick at GO.
@@ -1231,6 +1251,15 @@ function signMat(text) {
   g.fillText(text, 256, 88);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   return new THREE.MeshStandardMaterial({ map: t, roughness: 0.6 });
+}
+
+// Text painted on a board: dark letters, nothing round them.
+function paintMat(text) {
+  const [c, g] = makeCanvas(512, 160);
+  g.fillStyle = '#2a2420'; g.font = 'bold 120px "Comic Sans MS", "Chalkboard SE", system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(text, 256, 88);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.MeshStandardMaterial({ map: t, transparent: true, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -2 });
 }
 
 // Speed zone strip: red and white bands with SLOW, or yellow chevrons pointing downhill on dark blue.

@@ -7,7 +7,7 @@
 import * as THREE from 'three';
 import { DRIFT_IN } from '../sim/core.js';
 import { MARBLE_R } from '../track.js';
-import { pourPose, pourTimes, trayTilt } from './pour.js';
+import { poseRamp, pourPose, pourTimes } from './pour.js';
 
 // No lead-change calls before every marble's pace has its full drift.
 export const LEAD_CALLS_FROM = DRIFT_IN[1];
@@ -76,11 +76,11 @@ export const FULL = { left: -1, right: 1, bottom: -1, top: 1 };
 const VIEW = { turn: 0.15, rise: 0.9, sway: 0.12, fill: 0.9 };
 const pourPoints = new WeakMap();   // slots -> the points the betting view keeps in frame
 
-// The betting view: the tray the marbles are poured from while bets are placed (src/scenes/pour.js), its stand, and the
+// The betting view: the ramp the marbles roll down while bets are placed (src/scenes/pour.js), its legs, and the
 // pen they are poured into, rail to rail from the gate to the back rail, in the free part of the screen: above the
-// betting sheet on a phone, beside the panel in landscape. It is aimed and pulled back so that all of the tray,
-// level and fully tipped, the pen's corners and, a marble's radius round each, every marble in the tray and every slot
-// are inside it. (Not the rest of the start board: the run-up below the gate would leave the marbles small.)
+// betting sheet on a phone, beside the panel in landscape. It is aimed and pulled back so that all of the ramp, its
+// bar down and lifted, the pen's corners and, a marble's radius round each, every marble behind the bar and every
+// slot are inside it. (Not the rest of the start board: the run-up below the gate would leave the marbles small.)
 function pourView(course, camera, t, slots, free) {
   let pts = pourPoints.get(slots);
   if (!pts) pourPoints.set(slots, pts = framed(course, slots));
@@ -107,19 +107,19 @@ function pourView(course, camera, t, slots, free) {
 
 // The points the betting view keeps in frame (see pourView), in world coordinates.
 function framed(course, slots) {
-  const T = course.tray, n = slots.length, pen = course.startPen(), seg = course.startSeg;
-  const pts = [...slots.map((_, k) => pourPose(course, n, k, 0, 60)), ...slots];   // the marbles in the tray, and in their slots
+  const T = course.ramp, n = slots.length, pen = course.startPen(), seg = course.startSeg;
+  const pts = [...slots.map((_, k) => pourPose(course, n, k, 0, 60)), ...slots];   // the marbles behind the bar, and in their slots
   const c = pen.center.clone().sub(seg.origin).applyQuaternion(seg.quat.clone().invert());
   for (const x of [-pen.halfWidth, pen.halfWidth]) for (const z of [c.z - pen.depth / 2, c.z + pen.depth / 2]) {
     pts.push(new THREE.Vector3(x, 0, z).applyQuaternion(seg.quat).add(seg.origin));
   }
-  const rot = T.group.rotation.x, { tip, end } = pourTimes(60);
-  for (const t of [0, (tip + end) / 2]) {   // level, and at its pouring angle (halfway through the pour it has long since tipped that far: TIP is less than half of POUR)
-    T.group.rotation.x = -trayTilt(t, 60);
+  const bar = T.bar.position.y, { lift, end } = pourTimes(60);
+  for (const t of [0, (lift + end) / 2]) {   // the bar down, and lifted
+    poseRamp(course, t, 60);
     pts.push(...corners(T.group));
   }
-  T.group.rotation.x = rot;
-  pts.push(...corners(T.stand));
+  T.bar.position.y = bar;
+  pts.push(...corners(T.legs));
   return pts;
 }
 

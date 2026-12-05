@@ -1,30 +1,32 @@
-// The pour in the betting view: the marbles wait in the tray hung over the start board (Course.tray, built in
-// src/track.js), one at each of its cups (Course.layout(n).cups), resting against its lip; near the close of bets the
-// tray tips, and once it is past what the lip can hold they roll over it nearly together, fall onto the board where
-// the line-up was poured (layout drops) and roll on to their places in it (layout slots, Course.pileSlots), round
-// the marbles already there just as Course.settle laid it out. Pure functions of the betting window's clock, so a
-// player who joins or reloads mid-window sees the tray and the marbles where everyone else does. Only a picture:
-// nothing here touches the physics or draws from the course's stream.
+// The start in the betting view: the marbles wait in a row at the top of the ramp behind the start board (Course.ramp,
+// built in src/track.js), one at each of its cups (Course.layout(n).cups), held by its bar; near the close of bets the
+// bar lifts and they roll down the ramp nearly together, speeding up all the way, off its lip, fall onto the board where
+// the line-up was poured (layout drops) and roll on to their places in it (layout slots, Course.pileSlots), round the
+// marbles already there just as Course.settle laid it out. Pure functions of the betting window's clock, so a player
+// who joins or reloads mid-window sees the ramp and the marbles where everyone else does. Only a picture: nothing here
+// touches the physics or draws from the course's stream.
 import * as THREE from 'three';
-import { MARBLE_R } from '../track.js';
+import { MARBLE_R, RAMP } from '../track.js';
 
-const TILT = THREE.MathUtils.degToRad(50);   // the tray's pouring angle
-const TIP = 0.8, LEVEL = 0.6;   // seconds the tray takes to tip, and to come back level once the pour is over
-const POUR = 4.5;   // seconds from the tray starting to tip to the end of the pour
-const OVER = 0.25, FALL = 0.4;   // seconds a marble takes from the lip's back edge over it, and from there to the board
-export const STAGGER = 0.08;   // seconds between one marble going over the lip and the next
-const WAIT = 0.02;   // steps a marble goes over the lip later by, when no line keeps it clear (see schedule)
-// The lines a marble can take once over the lip, least changed first: where it lands along the board (start-board z;
-// never in front of where its way down meets a marble already there), and how much longer it takes to roll over the
-// lip and to fall. Each marble takes the first that keeps it clear of the marbles before it, rolling on the board no
-// faster than keeps it clear of them either (see follow).
+const BEFORE = 6;   // seconds from the bar lifting to the end of the pour (all a window has, if it has less)
+const DOWN = 1.6;   // seconds a marble takes down the ramp, from the bar to the lip (less in a window shorter than BEFORE)
+// How fast a marble goes off the lip: so many times its average speed down the ramp (from 1.5 to 3 it speeds up all
+// the way down; at 1.5 it would be at its top speed just as it reaches the lip).
+const END = 1.6;
+const BAR = { up: 0.25, down: 0.6 };   // seconds the bar takes to lift, and to come back down once the pour is over
+const FALL = 0.4;   // seconds a marble takes from the lip to the board
+export const STAGGER = 0.08;   // seconds between one marble starting down the ramp and the next
+const WAIT = 0.02;   // steps a marble starts down the ramp later by, when no line keeps it clear (see schedule)
+// The lines a marble can take, least changed first: where it lands along the board (start-board z; never in front
+// of where its way down meets a marble already there), how much longer it takes down the ramp (ROLL_LAG a step) and
+// how much longer it takes to fall. Each marble takes the first that keeps it clear of the marbles before it, rolling
+// on the board no faster than keeps it clear of them either (see follow).
 const LINES = [];
-for (const land of [-0.55, -0.45, -0.65, -0.35, -0.75]) for (const over of [1, 1.4, 1.8]) for (const fall of [1, 1.2, 1.4]) {
-  LINES.push({ land, over, fall, cost: 2 * Math.abs(land + 0.55) + (over - 1) + 2 * (fall - 1) });
+for (const land of [-0.55, -0.45, -0.65, -0.35, -0.75]) for (const roll of [1, 1.4, 1.8]) for (const fall of [1, 1.2, 1.4]) {
+  LINES.push({ land, roll, fall, cost: 2 * Math.abs(land + 0.55) + (roll - 1) + 2 * (fall - 1) });
 }
 LINES.sort((a, b) => a.cost - b.cost);
-const LEAVE = THREE.MathUtils.degToRad(75);   // where a marble leaves the lip's edge: so far round from square to the
-                                              // board toward the gate (once the tray is fully tipped)
+const ROLL_LAG = 0.25;   // a line's way down the ramp takes ROLL_LAG * (roll - 1) seconds longer (at pace 1)
 // Rolling on the board: the speed it lands at (at most), its top speed, how fast it speeds up and slows down, the
 // most its velocity turns by where its way bends (it slows for a bend, as for the marble it meets there), and the
 // least it slows to behind a marble in its way that is still moving (it doesn't stop). It slows to a stop in its slot.
@@ -32,51 +34,56 @@ const ROLL = { land: 1.5, top: 2, up: 6, down: 10, turn: 0.3, least: 0.1 };   //
 const CLEAR = 2 * MARBLE_R + 0.003;   // two marbles' centres never come closer (Course.settle's touch is 2R + 0.005)
 const DT = 1 / 480;                   // the step the schedule works in
 const ON_BOARD = MARBLE_R + 0.01;     // a marble's centre above the board (as Course.pileSlots)
+const RC = MARBLE_R + RAMP.clear;     // a marble's centre above the ramp's floor
+const PAST = 0.04;   // how far past the lip a marble keeps to the ramp's line before it falls (going too fast to follow
+                     // the edge round, it leaves it as it passes over it)
 const X = new THREE.Vector3(1, 0, 0);
 
-// When the tray tips and when the pour is over (every marble in its slot), in seconds from the window opening: it
-// ends 1.5 s before bets close and the tray tips 4.5 s before that (never in the first half second).
+// When the bar lifts, when the first marble goes off the lip (tip) and when the pour is over (every marble in its
+// slot), in seconds from the window opening: it ends 1.5 s before bets close and the bar lifts BEFORE seconds before
+// that (never in the first half second); the way down the ramp takes DOWN, or as much less as the window is short.
 export function pourTimes(betSeconds) {
-  const end = betSeconds - 1.5;
-  return { tip: Math.max(0.5, end - POUR), end };
+  const end = betSeconds - 1.5, lift = Math.max(0.5, end - BEFORE);
+  return { lift, tip: lift + DOWN * Math.min(1, (end - lift) / BEFORE), end };
 }
 
 const ease = u => u * u * (3 - 2 * u);
-const tipped = s => TILT * ease(Math.min(1, Math.max(0, s / TIP)));   // the tilt s seconds after it starts to tip
 
-// The tray's tilt (radians, the lip down) t seconds into the window: level until it tips, at its pouring angle TIP
-// seconds later, held there until the pour is over, then level again LEVEL seconds after that.
-export function trayTilt(t, betSeconds) {
-  const { tip, end } = pourTimes(betSeconds);
-  if (t <= tip) return 0;
-  if (t < end) return tipped(t - tip);
-  return tipped(end - tip) * (1 - ease(Math.min(1, (t - end) / LEVEL)));
+// The bar's height t seconds into the window, as a share of its lift (0 down, 1 lifted): down until the bar lifts, up
+// BAR.up later (fast at first, so it is clear of the first marble as it starts), held there until the pour is over,
+// then down again BAR.down after that.
+function barUp(t, betSeconds) {
+  const { lift, end } = pourTimes(betSeconds);
+  if (t <= lift) return 0;
+  if (t < end) { const u = Math.min(1, (t - lift) / BAR.up); return 1 - (1 - u) * (1 - u); }
+  return 1 - ease(Math.min(1, (t - end) / BAR.down));
 }
 
-// Tip the course's tray to where it is t seconds into the window.
-export function tiltTray(course, t, betSeconds) {
-  course.tray.group.rotation.x = -trayTilt(t, betSeconds);
+// Set the course's ramp (its bar) to where it is t seconds into the window.
+export function poseRamp(course, t, betSeconds) {
+  const T = course.ramp;
+  T.bar.position.y = T.barY + T.barLift * barUp(t, betSeconds);
 }
 
-// Once bets are closed the tray and its stand are lifted clear, straight up, out of the countdown's picture, and put
-// away there: from behind the pack, where the chase camera swings round to off the gate, the tray hung over the pen
+// Once bets are closed the ramp and its legs are lifted clear, straight up, out of the countdown's picture, and put
+// away there: from behind the pack, where the chase camera swings round to off the gate, the ramp behind the pen
 // would hide the line-up. AWAY: how long it takes (seconds; the countdown is longer) and how high it goes.
 export const AWAY = { time: 1.2, height: 6 };
 
-// Lift the course's tray and stand to where they are s seconds after bets closed (s = Infinity: put away; s = 0: in
-// place). Its tilt is left as it is.
-export function clearTray(course, s) {
-  const { group, stand, hinge } = course.tray, u = Math.min(1, Math.max(0, s / AWAY.time));
+// Lift the course's ramp and legs to where they are s seconds after bets closed (s = Infinity: put away; s = 0: in
+// place). Its bar is left as it is.
+export function clearRamp(course, s) {
+  const { group, legs, hinge } = course.ramp, u = Math.min(1, Math.max(0, s / AWAY.time));
   const lift = _up.set(0, 1, 0).applyQuaternion(_iq.copy(course.startSeg.quat).invert()).multiplyScalar(AWAY.height * u * u);
   group.position.copy(hinge).add(lift);
-  stand.position.copy(lift);
-  group.visible = stand.visible = u < 1;
+  legs.position.copy(lift);
+  group.visible = legs.visible = u < 1;
 }
 const _up = new THREE.Vector3(), _iq = new THREE.Quaternion();
 
 // Once the race is cast, each marble hops from its stand-in's place in the pour to its own (src/scenes/race.js): both
 // ends move with the pour, the marble eased from one to the other with a little arc (HOP.arc) over the rest. A hop
-// takes HOP.min seconds, or longer for one over 1.8 apart (across the tray about 0.9 s), so that on top of the pour's
+// takes HOP.min seconds, or longer for one over 1.8 apart (across the ramp about 0.9 s), so that on top of the pour's
 // own motion no marble moves more than about half a unit in a 20th of a second (tests/cast.test.ts).
 export const HOP = { min: 0.45, speed: 4, arc: 0.45 };   // (s, u/s: the hop's average speed at most)
 
@@ -92,69 +99,49 @@ export function hopPose(from, to, u, out = new THREE.Vector3()) {
   return out;
 }
 
-// The tray's shape as the marbles meet it: r, a marble's centre to the floor and the lip's edges; lip, its height
-// and thickness; meet, how far behind the lip's back face a marble resting against it is.
-function shape(course) {
-  const T = course.tray, lip = T.lip.height, r = T.cupY - (T.hinge.y - lip);
-  return { r, lip, t: T.lip.thickness, meet: Math.sqrt(r * r - (r - lip) ** 2) };
-}
+const plans = new WeakMap();   // course -> "n span down" -> the pour
 
-// The tilt past which the lip no longer holds a marble resting against it: its centre is then downhill of the lip's
-// edge. (The tray hangs square to the start board, which slopes down toward the gate.)
-export function holdTilt(course) {
-  const { r, lip, meet } = shape(course);
-  return Math.atan2(meet, r - lip) - course.startSeg.slope;
-}
-
-const plans = new WeakMap();   // course -> "n span" -> the pour
-
-// The pour of n marbles (see schedule) for a pour span seconds long, from the tip to the end. A window too short for
-// it at its usual pace has the marbles go faster once released (pace), just fast enough that the last is in its slot
-// by the end. Worked out the first time it is asked, then kept.
-function plan(course, n, span) {
+// The pour of n marbles (see schedule) for a pour span seconds long from the tip to the end, the way down the ramp
+// taking down seconds. A window too short for it at its usual pace has the marbles go faster once off the lip (pace),
+// just fast enough that the last is in its slot by the end. Worked out the first time it is asked, then kept.
+function plan(course, n, span, down) {
   let byN = plans.get(course);
   if (!byN) plans.set(course, byN = new Map());
-  const key = `${n} ${span}`;
+  const key = `${n} ${span} ${down}`;
   if (byN.has(key)) return byN.get(key);
   let P;
-  for (let pace = 1; pace <= 3; pace += 0.1) if ((P = schedule(course, n, pace)).last <= span) break;
+  for (let pace = 1; pace <= 3; pace += 0.1) if ((P = schedule(course, n, pace, down)).last <= span) break;
   byN.set(key, P);
   return P;
 }
 
-// The pour of n marbles, in start-board coordinates, with times in seconds from the tray starting to tip.
-// over: the way over the lip, in the tray's frame about its hinge ({ y, z }, as the tray hangs level): from resting
-// against the lip round its back edge, across its top and round its front edge (the hinge) to where the marble leaves
-// it; every marble takes it at its cup's x. Marble i goes over the lip as soon as the tray is past what the lip holds,
-// STAGGER after marble i - 1, and takes the first of LINES that keeps it CLEAR of the marbles before it without
-// stopping on the board: it falls onto the board at its drop and rolls on to its slot the way Course.settle laid it,
-// round the marbles already there, slowing behind one in its way. If no line does (three marbles poured into one
-// lane, the last resting on the middle one: about 1 field in 75 of seven, one marble 0.4-0.8 s late), it goes over the lip late, WAIT at a
-// time, until the first line does.
-function schedule(course, n, pace) {
-  const T = course.tray, L = course.layout(n), { r, lip, t, meet } = shape(course);
-  const over = [], arc = (z0, a, b) => {
-    const k = Math.max(1, Math.ceil(Math.abs(b - a) / 0.05));
-    for (let j = 0; j <= k; j++) { const f = a + (b - a) * j / k; over.push({ y: r * Math.cos(f), z: z0 + r * Math.sin(f) }); }
-  };
-  arc(t, Math.atan2(meet, r - lip), 0);   // from resting against the lip's back edge
-  arc(0, 0, -(LEAVE - TILT));
-  const hold = solve(s => tipped(s) - holdTilt(course), 0, TIP);
-  const P = { T, over: measured(over), hold, pace, marbles: [], slots: course.pileSlots(n), seg: course.startSeg };
+// The pour of n marbles, in start-board coordinates, with times in seconds from the tip (the first marble going off the lip).
+// Marble i starts down the ramp from its cup STAGGER after marble i - 1 (the first as the bar lifts, down seconds before
+// the tip) and rolls down it speeding up all the way, going off the lip down seconds later (or as much more as its
+// line's roll asks) going END times its average speed for down seconds (v); it falls onto the board at its drop and
+// rolls on to its slot the way Course.settle laid it, round the marbles already there, slowing behind one in its way.
+// It takes the first of LINES that keeps it CLEAR of the marbles before it without stopping on the board. If none does
+// (three marbles poured into one lane, the last resting on the middle one: about 1 field in 90 of seven, more in a
+// short window), it starts down the ramp late, WAIT at a time, until the first line does, as if caught on the bar (late;
+// one marble, 0.5-0.8 s after its turn); once it starts it rolls on like the rest.
+function schedule(course, n, pace, down) {
+  const T = course.ramp, L = course.layout(n), v = END * (RAMP.travel + PAST) / down;
+  const P = { T, down, v, pace, dir: new THREE.Vector3(0, 0, -1).applyAxisAngle(X, -RAMP.tilt), marbles: [], slots: course.pileSlots(n), seg: course.startSeg };
   const steps = [];   // each scheduled marble's position (start-board) every DT from the tip, until it is in its slot
   for (let i = 0; i < n; i++) {
     const trace = [];
     course.settle(L.slots.slice(0, i), L.drops[i], L.sides[i], trace);
-    const m = { cup: L.cups[i], drop: L.drops[i], slot: L.slots[i] };
+    const m = { cup: L.cups[i], drop: L.drops[i], slot: L.slots[i], late: false };
     P.marbles.push(m);
-    const take = (line, go = hold + i * STAGGER) => {
+    const take = (line, go = i * STAGGER) => {
       m.land = Math.max(line.land, trace[0].z);
-      Object.assign(m, { overT: OVER * line.over / pace, fallT: FALL * line.fall / pace }, rolling([{ x: m.drop, z: m.land }, ...trace], pace));
-      release(P, m, go, steps);
+      Object.assign(m, { fallT: FALL * line.fall / pace }, rolling([{ x: m.drop, z: m.land }, ...trace], pace));
+      release(P, m, go - down, go + ROLL_LAG * (line.roll - 1) / pace, steps);
     };
     if (!LINES.some(line => (take(line), !m.stopped && gap(P, m, steps, true) >= CLEAR))) {
-      // no line keeps it clear without stopping on the board: it goes over the lip late, as soon as one does
-      let go = hold + i * STAGGER;
+      // no line keeps it clear without stopping on the board: it starts down the ramp late, as soon as one does
+      let go = i * STAGGER;
+      m.late = true;
       for (;;) {
         go += WAIT;
         take(LINES[0], go);
@@ -172,12 +159,12 @@ function schedule(course, n, pace) {
 // Where marble j (of steps) is at step k (in its slot once it has got there).
 const stepAt = (at, k) => at[Math.max(0, Math.min(k, at.length - 1))];
 
-// How close m, released as set, comes to the marbles scheduled before it (steps), from its release until it and they
-// are all in their slots: its closest approach, or (first) as soon as it is found closer than CLEAR, that.
+// How close m, released as set, comes to the marbles scheduled before it (steps), from the tip until it and they are
+// all in their slots: its closest approach, or (first) as soon as it is found closer than CLEAR, that.
 function gap(P, m, steps, first) {
   let least = Infinity;
   const last = Math.max(Math.ceil(m.arrive / DT) + 1, ...steps.map(at => at.length));
-  for (let k = Math.floor(m.release / DT); k <= last; k++) {
+  for (let k = 0; k <= last; k++) {
     const p = motion(P, m, k * DT);
     for (const at of steps) {
       const d = p.distanceTo(stepAt(at, k));
@@ -187,20 +174,11 @@ function gap(P, m, steps, first) {
   return least;
 }
 
-// The root of f between a and b (f(a) < 0 < f(b)), by halving.
-function solve(f, a, b) {
-  for (let k = 0; k < 50; k++) { const c = (a + b) / 2; if (f(c) < 0) a = c; else b = c; }
-  return (a + b) / 2;
-}
-
-// Release m at time go: it goes over the lip from then, leaves it m.overT later (where, and how fast: the tray may
-// still be tipping), lands m.fallT after that, and rolls on to its slot (follow).
-function release(P, m, go, steps) {
-  m.release = go;
-  const t1 = go + m.overT, h = 1e-4;
-  m.exit = overAt(P, m, t1);
-  m.exitV = m.exit.clone().sub(overAt(P, m, t1 - h)).divideScalar(h);
-  follow(m, t1 + m.fallT, steps);
+// Send m down the ramp: it leaves its cup at start, is PAST the lip at release, going P.v straight down the ramp, falls
+// onto the board m.fallT later and rolls on to its slot (follow).
+function release(P, m, start, release, steps) {
+  Object.assign(m, { start, release, exit: inRamp(P.T, m.cup, -PAST), exitV: P.dir.clone().multiplyScalar(P.v) });
+  follow(m, release + m.fallT, steps);
 }
 
 // m's roll on the board from landing at t2: every DT it goes as fast as its way allows (ROLL), speeding up or slowing
@@ -233,15 +211,8 @@ function follow(m, t2, steps) {
   m.arrive = t2 + (rolled.length - 1) * DT;
 }
 
-// m on its way over the lip at s (from the tip), in start-board coordinates.
-function overAt(P, m, s) {
-  const u = (s - m.release) / m.overT;
-  return inTray(P.T, m.cup, along(P.over, u * u).at, tipped(s));
-}
-
-// A point in the tray's frame ({ y, z } about the hinge) at across-track x, with the tray tipped by tilt, in
-// start-board coordinates.
-const inTray = (T, x, p, tilt) => new THREE.Vector3(x, p.y, p.z).applyAxisAngle(X, -tilt).add(T.hinge);
+// The centre of a marble on the ramp at across-track x, z up it from the lip, in start-board coordinates.
+const inRamp = (T, x, z) => new THREE.Vector3(x, RC, z).applyAxisAngle(X, -RAMP.tilt).add(T.hinge);
 
 // The way on the board (pts, { x, z }) with the most speed it may have along it: it lands at up to ROLL.land, speeds
 // up and slows down gently, slows for each bend so its velocity turns by at most ROLL.turn there, and comes to a stop
@@ -284,39 +255,25 @@ function on(board, s) {
 const pointOn = (board, s) => on(board, s);
 const capOn = (board, s) => on(board, Math.min(s, board[board.length - 1].s)).v;
 
-// A path (points with some of x, y, z) with the distance along it to each point.
-const measured = pts => {
-  const run = [0], d = (a, b, c) => (b[c] ?? 0) - (a[c] ?? 0);
-  for (let j = 1; j < pts.length; j++) run.push(run[j - 1] + Math.hypot(d(pts[j - 1], pts[j], 'x'), d(pts[j - 1], pts[j], 'y'), d(pts[j - 1], pts[j], 'z')));
-  return { pts, run, len: run[run.length - 1] };
-};
-
-// The point a share k (0..1) of the way along a path, by distance: { x, y, z } (whichever it has).
-function along({ pts, run, len }, k) {
-  const s = k * len;
-  let lo = 0, hi = pts.length - 1;
-  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (run[mid] <= s) lo = mid; else hi = mid; }
-  const a = pts[lo], b = pts[hi], span = run[hi] - run[lo], f = span > 0 ? Math.min(1, (s - run[lo]) / span) : 1;
-  const at = {};
-  for (const c of ['x', 'y', 'z']) if (c in a) at[c] = a[c] + (b[c] - a[c]) * f;
-  return { at };
-}
-
 // Hermite: from a going va to b going vb, a share u of the way (va, vb: per the whole way).
 const hermite = (a, va, b, vb, u) => {
   const u2 = u * u, u3 = u2 * u;
   return a * (2 * u3 - 3 * u2 + 1) + va * (u3 - 2 * u2 + u) + b * (3 * u2 - 2 * u3) + vb * (u3 - u2);
 };
 
-// Marble m at s seconds from the tip (start-board coordinates; a new vector). Until its release it rests against the
-// lip at its cup, tipping with the tray; then it rolls over the lip, speeding up; falls onto the board at its drop,
-// drifting across from its cup as it falls, and lands rolling along the board as fast as it goes on; rolls on to
-// its slot; and from then on stays there.
+// Marble m at s seconds from the tip (start-board coordinates; a new vector). Until it starts it waits at its cup
+// against the bar; then it rolls down the ramp, from rest, speeding up all the way to PAST the lip, where it is going
+// P.v (a Hermite from 0 to that speed: END times the average speed of a way down taking P.down, and the speed never
+// falls while it takes no more than twice that); falls onto the board at its drop, drifting across from its cup as it
+// falls, and lands rolling along the board as fast as it goes on; rolls on to its slot; and from then on stays there.
 function motion(P, m, s) {
   if (s >= m.arrive) return new THREE.Vector3(m.slot.x, ON_BOARD, m.slot.z);
-  if (s < m.release) return inTray(P.T, m.cup, P.over.pts[0], tipped(s));
-  const t1 = m.release + m.overT, F = m.fallT, t2 = t1 + F;
-  if (s < t1) return overAt(P, m, s);
+  if (s < m.start) return inRamp(P.T, m.cup, RAMP.travel);
+  if (s < m.release) {
+    const D = m.release - m.start, way = RAMP.travel + PAST;
+    return inRamp(P.T, m.cup, RAMP.travel - way * hermite(0, 0, 1, P.v * D / way, (s - m.start) / D));
+  }
+  const t1 = m.release, F = m.fallT, t2 = t1 + F;
   if (s < t2) {
     // across and along the board: from where and how fast it left the lip to where and how fast it lands; square
     // to the board: falling from the lip (as if under a steady pull), landing at whatever speed that gives
@@ -330,9 +287,22 @@ function motion(P, m, s) {
   return new THREE.Vector3(at.x, ON_BOARD, at.z);
 }
 
+// The pour for a field of n in a window betSeconds long.
+const pourFor = (course, n, betSeconds) => {
+  const { lift, tip, end } = pourTimes(betSeconds);
+  return plan(course, n, end - tip, tip - lift);
+};
+
 // Slot i's marble of n, t seconds into the betting window (betSeconds long), in world coordinates (a new vector).
 export function pourPose(course, n, i, t, betSeconds) {
-  const { tip, end } = pourTimes(betSeconds), P = plan(course, n, end - tip);
+  const { tip, end } = pourTimes(betSeconds), P = pourFor(course, n, betSeconds);
   if (t >= end) return P.slots[i].clone();
   return motion(P, P.marbles[i], t - tip).applyQuaternion(P.seg.quat).add(P.seg.origin);
+}
+
+// When each slot's marble of n starts down the ramp (seconds into the window), and whether the schedule held it back
+// (late: it starts after the others, as if caught on the bar).
+export function rampStarts(course, n, betSeconds) {
+  const { tip } = pourTimes(betSeconds);
+  return pourFor(course, n, betSeconds).marbles.map(m => ({ start: tip + m.start, late: m.late }));
 }

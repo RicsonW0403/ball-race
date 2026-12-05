@@ -5,12 +5,12 @@
 //      k-th is given the look of the marble the result says finishes k-th. The result can arrive after the
 //      simulation is done (the game server only reveals it when bets close).
 //   3. play(): the recording is played back as the race, with camera, commentary and HUD.
-// Between prepare() and play() the scene previews the start (the betting window): the marbles wait in the tray over
-// the start board, and near the close of bets it tips and pours them onto the board behind the gate (src/scenes/pour.js,
-// on the window's clock). Until the race is cast, stand-ins are poured in number order; once it is, every marble hops
-// from its stand-in to its own place in the pour (the slot its body starts from in the simulation) and goes on from
-// there, so a result cast before or during the pour never makes a marble jump. Once bets are closed the tray is lifted
-// clear, out of the way of the chase camera off the gate.
+// Between prepare() and play() the scene previews the start (the betting window): the marbles wait at the top of the
+// ramp behind the start board, and near the close of bets its bar lifts and they roll down it onto the board behind
+// the gate (src/scenes/pour.js, on the window's clock). Until the race is cast, stand-ins are poured in number order;
+// once it is, every marble hops from its stand-in to its own place in the pour (the slot its body starts from in the
+// simulation) and goes on from there, so a result cast before or during the pour never makes a marble jump. Once bets
+// are closed the ramp is lifted clear, out of the way of the chase camera off the gate.
 // Physics is real, so the race looks natural, but the finishing order is always the given result.
 import * as THREE from 'three';
 import { MARBLE_R, MODULE_INFO } from '../track.js';
@@ -21,7 +21,7 @@ import { sfx } from '../sfx.js';
 import { wait } from '../anim.js';
 import { dotTexture } from '../textures.js';
 import { chaseOffset, followCamera, FULL, introView, LeadCalls, StartPhase, standings, startView } from './start.js';
-import { clearTray, hopPose, hopTime, pourPose, pourTimes, tiltTray } from './pour.js';
+import { clearRamp, hopPose, hopTime, poseRamp, pourPose, pourTimes } from './pour.js';
 
 const params = new URLSearchParams(location.search);
 const TIME_SCALE = +(params.get('ts') || 1);   // debug: play the recording back faster
@@ -136,7 +136,7 @@ export class RaceScene {
     this.pose(0);
     for (const m of this.marbles) m.home = m.mesh.position.clone();
     // each marble takes over its own place in the pour (body bi starts from slot bi), hopping there from where its
-    // stand-in is: in the tray, over the lip, in the air or on the board, wherever the pour has got to
+    // stand-in is: behind the bar, on the ramp, in the air or on the board, wherever the pour has got to
     for (const m of this.marbles) {
       const i = this.preview.findIndex(p => p.def.id === m.def.id), pv = this.preview[i];
       m.standIn = pv ? i : m.bi;
@@ -174,7 +174,7 @@ export class RaceScene {
     // find it still going, and then every marble is put in its place); a hop still under way ends during the countdown
     if (this.pour && this.pourClock() < pourTimes(this.pour.betSeconds).end) for (const m of this.marbles) { m.hopT = 1; m.mesh.position.copy(m.home); }
     this.pour = null;
-    this.closedAt = performance.now();   // and the tray is lifted clear (it is put away at GO)
+    this.closedAt = performance.now();   // and the ramp is lifted clear (it is put away at GO)
     // the chase camera takes the direction of travel at once: someone joining mid-race may land on a level
     // that runs the other way from the start
     this.camSnap = true;
@@ -242,7 +242,7 @@ export class RaceScene {
   // Join a race already under way at t seconds: everything before t happens silently.
   startAt(t) {
     for (const m of this.marbles) { m.hopT = 1; m.mesh.position.copy(m.home); }
-    clearTray(this.course, Infinity);
+    clearRamp(this.course, Infinity);
     this.course.openGate();
     this.state = 'racing';
     this.goAt = performance.now() - t * 1000 / TIME_SCALE;
@@ -274,7 +274,7 @@ export class RaceScene {
     this.$count.textContent = 'GO!'; this.$count.className = 'countdown pop go';
     sfx.go();
     for (const m of this.marbles) { m.hopT = 1; m.mesh.position.copy(m.home); }
-    clearTray(this.course, Infinity);
+    clearRamp(this.course, Infinity);
     this.course.openGate();
     this.state = 'racing';
     this.time = 0;
@@ -342,10 +342,10 @@ export class RaceScene {
     this.course.update(dt * TIME_SCALE);
     if (this.state === 'intro' && this.pour) {
       this.pourT = this.pourClock();
-      tiltTray(this.course, this.pourT, this.pour.betSeconds);
+      poseRamp(this.course, this.pourT, this.pour.betSeconds);
       this.preview.forEach((p, i) => p.mesh.position.copy(this.pourAt(i)));
     }
-    if (this.state === 'countdown') clearTray(this.course, (performance.now() - this.closedAt) / 1000);
+    if (this.state === 'countdown') clearRamp(this.course, (performance.now() - this.closedAt) / 1000);
     // each cast marble: where the pour has its own place (at rest: where its body starts); until it has hopped there,
     // where its stand-in's is, and on the hop a blend of the two with a little arc over the rest
     if (this.marbles && (this.state === 'intro' || this.state === 'countdown')) for (const m of this.marbles) {
