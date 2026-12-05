@@ -21,7 +21,7 @@ import { sfx } from '../sfx.js';
 import { wait } from '../anim.js';
 import { dotTexture } from '../textures.js';
 import { chaseOffset, followCamera, FULL, introView, LeadCalls, StartPhase, standings, startView } from './start.js';
-import { clearTray, pourPose, pourTimes, tiltTray } from './pour.js';
+import { clearTray, hopPose, hopTime, pourPose, pourTimes, tiltTray } from './pour.js';
 
 const params = new URLSearchParams(location.search);
 const TIME_SCALE = +(params.get('ts') || 1);   // debug: play the recording back faster
@@ -29,7 +29,6 @@ const DEBUG = params.has('ts') || params.has('debug');
 const log = e => { if (DEBUG) (window.__stalls ||= []).push(e); };   // telemetry for headless tests
 const PACE = params.has('pace') ? +params.get('pace') : undefined;   // debug: ?pace=N cruising speed, 0 = governor off
 const START_EASE = 1.2;   // seconds the chase camera takes to go from the start view (whole pack) to its usual framing
-const HOP = 2;            // a cast marble's hop from its stand-in to its own place in the pour takes 1 / HOP seconds
 
 export class RaceScene {
   constructor(renderer) {
@@ -354,10 +353,9 @@ export class RaceScene {
       if (m.hopT >= 1) { m.mesh.position.copy(own); continue; }
       const from = this.pourAt(m.standIn);
       if ((m.hopDelay -= dt) > 0) { m.mesh.position.copy(from); continue; }
-      m.hopT = Math.min(1, m.hopT + dt * HOP);
-      const e = m.hopT * m.hopT * (3 - 2 * m.hopT);
-      m.mesh.position.lerpVectors(from, own, e);
-      m.mesh.position.y += Math.sin(Math.PI * m.hopT) * 0.45;
+      if (m.hopT === 0) m.hopTime = hopTime(from.distanceTo(own));   // (as far as it is when the hop starts)
+      m.hopT = Math.min(1, m.hopT + dt / m.hopTime);
+      hopPose(from, own, m.hopT, m.mesh.position);
     }
     if (this.state === 'racing' || this.state === 'ending') {
       // race time follows the clock (not frame deltas), so playback stays in step with the server's race

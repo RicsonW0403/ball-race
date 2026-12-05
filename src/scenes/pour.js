@@ -74,6 +74,24 @@ export function clearTray(course, s) {
 }
 const _up = new THREE.Vector3(), _iq = new THREE.Quaternion();
 
+// Once the race is cast, each marble hops from its stand-in's place in the pour to its own (src/scenes/race.js): both
+// ends move with the pour, the marble eased from one to the other with a little arc (HOP.arc) over the rest. A hop
+// takes HOP.min seconds, or longer for one over 1.8 apart (across the tray about 0.9 s), so that on top of the pour's
+// own motion no marble moves more than about half a unit in a 20th of a second (tests/cast.test.ts).
+export const HOP = { min: 0.45, speed: 4, arc: 0.45 };   // (s, u/s: the hop's average speed at most)
+
+// How long a hop between places d apart (when it starts) takes, in seconds.
+export const hopTime = d => Math.max(HOP.min, d / HOP.speed);
+
+// Where a hopping marble is u of the way through its hop (0..1), from `from` (where its stand-in's place is now) to `to`
+// (where its own is now), into out.
+export function hopPose(from, to, u, out = new THREE.Vector3()) {
+  const e = u * u * (3 - 2 * u);
+  out.lerpVectors(from, to, e);
+  out.y += Math.sin(Math.PI * u) * HOP.arc;
+  return out;
+}
+
 // The tray's shape as the marbles meet it: r, a marble's centre to the floor and the lip's edges; lip, its height
 // and thickness; meet, how far behind the lip's back face a marble resting against it is.
 function shape(course) {

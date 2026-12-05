@@ -174,7 +174,7 @@ function look(camera: any, v: any) {
   return { right: new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0), up: new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1) }
 }
 
-it('the betting view shows the tray and the whole board in the part of the screen the panel leaves free', () => {
+it('the betting view shows the tray, its stand and the pen (rail to rail, gate to back rail) in the part of the screen the panel leaves free', () => {
   for (const { w, h, fov, free, px } of BETTING) {
     const camera = new THREE.PerspectiveCamera(fov, w / h, 0.05, 200)
     const rect = ndc(w, h, free)
@@ -278,8 +278,13 @@ it('the tray hides no marble from the countdown, nor from the chase camera off t
             for (const q of corners(T.group).concat(corners(T.stand))) expect(q.project(camera).y, `${at} countdown sway ${sway}: the tray put away in view`).toBeGreaterThan(1)
           }
         }
-        // GO: the countdown view swings round to the start view, eased every frame as the scene does; and from the
-        // start view itself (where the swing settles: a page that joins at GO starts there)
+        // GO: the scene puts the tray away (clearTray(course, Infinity) in runCountdown and startAt; that it does is
+        // checked in the browser by tools/bet-test.mjs and tools/remote-test.mjs). So this part checks that, put away,
+        // nothing of it is left in the way: the countdown view swings round to the start view, eased every frame as
+        // the scene does; and from the start view itself (where the swing settles: a page that joins at GO starts there)
+        clearTray(course, Infinity)
+        T.group.rotation.x = -tilt
+        course.root.updateMatrixWorld(true)
         for (const sway of [0, 2.5, 4.5, 13.5]) {
           const intro = introView(course, camera, false, sway)
           const cam = { target: intro.target.clone(), pos: intro.target.clone().add(intro.offset) }
