@@ -9,13 +9,13 @@
 // the top of the ramp behind the start board, in number order, held by its bar (stand-ins: which marble is which body
 // is not known yet, and a marble in its own slot would give the result away to anyone reading the recording). Once
 // bets are closed (close()) and the result is cast, the roll (src/scenes/pour.js): each stand-in becomes its marble
-// where it is, so nothing ever jumps; the roll is worked out over a few frames, and then the bar drops and each marble
-// rolls down the ramp straight into its own slot (the one its body starts from in the simulation). It starts from the
-// bar as soon as it can (the result reaches each page a moment after bets close, later on a slow network or for a
-// player who joins during the roll slot), quicker than the roll's own clock, so that it is over when it would have
-// been had it started as bets closed (everyone then sees the same), or, failing that, by the end of the roll slot; a
-// result that comes after the slot puts the marbles in their slots at once. Once they are in place the ramp is lifted
-// clear, out of the way of the chase camera off the gate.
+// where it is, so nothing ever jumps, the bar drops and the marbles roll down the ramp into their own slots (the ones
+// their bodies start from in the simulation), on the roll's clock from bets closing, played as much faster as it
+// takes to fit the roll slot (rollRate). A page that was there as bets closed but got the result late plays the roll
+// from the bar, faster, to end with everyone else's (or by the end of the slot); if even RATE_MOST is not fast enough,
+// the marbles are put in their slots at once. A page that first sees the round after bets closed shows no stand-ins:
+// once it has the result it shows the marbles where the clock has them. Once the last marble is off the lip the ramp
+// is lifted clear (by GO), out of the way of the chase camera off the gate.
 // Physics is real, so the race looks natural, but the finishing order is always the given result.
 import * as THREE from 'three';
 import { MARBLE_R, MODULE_INFO } from '../track.js';
@@ -26,7 +26,7 @@ import { sfx } from '../sfx.js';
 import { wait } from '../anim.js';
 import { dotTexture } from '../textures.js';
 import { chaseOffset, followCamera, FULL, introView, LeadCalls, StartPhase, standings, startView } from './start.js';
-import { clearRamp, planRoll, poseRamp, ROLL_SECONDS, rollPlan, rollPose, rollRate, waitSpot } from './pour.js';
+import { AWAY, clearRamp, poseRamp, ROLL_SECONDS, rollPlan, rollPose, rollRate, waitSpot } from './pour.js';
 
 const params = new URLSearchParams(location.search);
 const TIME_SCALE = +(params.get('ts') || 1);   // debug: play the recording back faster
@@ -34,7 +34,6 @@ const DEBUG = params.has('ts') || params.has('debug');
 const log = e => { if (DEBUG) (window.__stalls ||= []).push(e); };   // telemetry for headless tests
 const PACE = params.has('pace') ? +params.get('pace') : undefined;   // debug: ?pace=N cruising speed, 0 = governor off
 const START_EASE = 1.2;   // seconds the chase camera takes to go from the start view (whole pack) to its usual framing
-const PLAN_MS = 25;       // milliseconds a frame spends working out the roll (pour.js planRoll) once the race is cast
 
 export class RaceScene {
   constructor(renderer) {
@@ -78,6 +77,7 @@ export class RaceScene {
     this.state = 'intro';   // preview the line-up while the race is simulated and bets are placed
     this.introT = 0;
     this.roll = null;
+    this.stagedAt = performance.now();
     // stand-ins, waiting behind the bar in number order until the race is cast
     this.preview = lineup.map((def, q) => {
       const mesh = makeMarble(def, MARBLE_R);
@@ -90,49 +90,46 @@ export class RaceScene {
     return token;
   }
 
-  // Bets are closed: at (performance.now() time) they closed, and the roll slot ends at until (the countdown starts
-  // then). Called again once a later until is known, it moves the end of the slot.
-  close({ at, until = at + ROLL_SECONDS * 1000 }) {
+  // Bets are closed: at (performance.now() time) they closed, the roll slot ends at until (the countdown starts then)
+  // and the race starts at goAt (if known). Called again once later times are known, it moves them; how the roll is
+  // played, once settled, stays. A page staged after bets closed (present: false) shows no stand-ins.
+  close({ at, until = at + ROLL_SECONDS * 1000, goAt = null }) {
     if (!this.course) return;
-    if (this.roll) { this.roll.until = until; return; }
-    this.roll = { at, until, castAt: this.castAt ?? null, rate: null, done: null };
-    // joining after the roll slot, with the race not yet cast: nothing behind the bar, to be put in place later
-    if (!this.marbles && performance.now() >= until) for (const p of this.preview) p.mesh.visible = false;
+    if (this.roll) { Object.assign(this.roll, { until, goAt: goAt ?? this.roll.goAt }); return; }
+    this.roll = { at, until, goAt, present: this.stagedAt < at, castAt: this.castAt ?? null, rate: null, origin: null, placed: false, offAt: null };
+    if (!this.roll.present) for (const p of this.preview) p.mesh.visible = false;
+    this.settle();
+  }
+
+  // How the roll is played, once bets are closed and the race cast (see the top): from origin (performance.now()
+  // time), rate times as fast as its own clock; or placed (the marbles in their slots at once). offAt: when the last
+  // marble leaves the lip (the ramp is lifted from then).
+  settle() {
+    const R = this.roll;
+    if (!R || R.castAt === null || R.rate !== null || R.placed) return;
+    const P = rollPlan(this.course, this.lineup.length, this.slotOf), slot = (R.until - R.at) / 1000, late = (R.castAt - R.at) / 1000;
+    const rate = R.present && late > 0 ? rollRate(P, late, (R.until - R.castAt) / 1000, slot) : rollRate(P, 0, 0, slot);
+    if (rate === null) { R.placed = true; R.offAt = R.castAt; return; }
+    R.rate = rate;
+    R.origin = R.present && late > 0 ? R.castAt : R.at;   // (a page there as bets closed starts from the bar)
+    R.offAt = R.origin + P.off / rate * 1000;
   }
 
   // Seconds into the roll at now (see src/scenes/pour.js): -Infinity before it starts (bets open, or the race not yet
-  // cast and its roll worked out); Infinity once a cast after the roll slot has put the marbles in their slots. On the
-  // clock from bets closing if the race was cast and its roll worked out by then (only when bets are closed early,
-  // as the test tools do); otherwise from then (castAt: the time it takes to work out is part of it), faster, to be
-  // over when it would have been on time where it can, or by the end of the slot (rollRate); after the slot, at once.
+  // cast), Infinity once the marbles have been put in their slots at once.
   rollClock(now = performance.now()) {
     const R = this.roll;
-    if (!R || R.castAt === null) return -Infinity;
-    if (R.castAt <= R.at) return (now - R.at) / 1000;
-    if (R.castAt >= R.until) return Infinity;
-    if (R.rate === null) R.rate = rollRate(rollPlan(this.course, this.lineup.length, this.slotOf), (R.castAt - R.at) / 1000, (R.until - R.castAt) / 1000);
-    return R.rate === Infinity ? Infinity : (now - R.castAt) / 1000 * R.rate;
+    if (!R || R.placed) return R?.placed ? Infinity : -Infinity;
+    if (R.rate === null) return -Infinity;
+    return (now - R.origin) / 1000 * R.rate;
   }
 
   // Whether the roll still has the scene: bets closed, and its slot not yet over or the marbles not yet in place.
   rolling(now = performance.now()) {
     const R = this.roll;
     if (!R) return false;
-    if (now < R.until || R.castAt === null) return true;
-    const s = this.rollClock(now);
-    return s < Infinity && s < rollPlan(this.course, this.lineup.length, this.slotOf).last;
-  }
-
-  // Work on the roll for up to ms milliseconds; once it is worked out the race counts as cast from then.
-  plan(ms) {
-    const end = performance.now() + ms;
-    while (this.planning && performance.now() < end) {
-      if (!this.planning.next().done) continue;
-      this.planning = null;
-      this.castAt = performance.now();
-      if (this.roll) this.roll.castAt = this.castAt;
-      this.placeMarbles();
-    }
+    if (now < R.until || (R.rate === null && !R.placed)) return true;
+    return !R.placed && this.rollClock(now) < rollPlan(this.course, this.lineup.length, this.slotOf).last;
   }
 
   // Local mode: stage, then simulate the race here.
@@ -177,30 +174,27 @@ export class RaceScene {
       m.mesh = this.preview[m.q].mesh;
     }
     this.preview = [];
-    if (this.roll && performance.now() >= this.roll.until) {
-      // cast after the roll slot: into their slots at once
-      this.castAt = this.roll.castAt = performance.now();
-      this.placeMarbles();
-      return;
-    }
-    // the roll into their slots, worked out over the next frames (they wait behind the bar till then)
-    this.planning = planRoll(this.course, this.lineup.length, this.slotOf);
-    this.plan(PLAN_MS);
+    // the roll into their slots (worked out at once); from here on the race is cast
+    rollPlan(this.course, this.lineup.length, this.slotOf);
+    this.castAt = performance.now();
+    if (this.roll) { this.roll.castAt = this.castAt; this.settle(); }
+    this.placeMarbles();
   }
 
-  // Put the cast marbles and the bar where the roll has them now (see rollClock); once the marbles are all in place,
-  // the ramp lifts clear.
+  // Put the cast marbles and the bar where the roll has them now (see rollClock); once the last is off the lip, the
+  // ramp lifts clear, done by GO.
   placeMarbles(now = performance.now()) {
-    const s = this.rollClock(now), n = this.lineup.length, R = this.roll, last = s === Infinity ? 0 : rollPlan(this.course, n, this.slotOf).last;
+    const s = this.rollClock(now), n = this.lineup.length, R = this.roll, shown = !R || R.present || R.rate !== null || R.placed;
     for (const m of this.marbles) {
       if (s === Infinity) m.mesh.position.copy(this.raceSim.slots[m.bi]);
       else m.mesh.position.copy(rollPose(this.course, n, this.slotOf, m.q, s));
-      m.mesh.visible = true;
+      m.mesh.visible = shown;
     }
     poseRamp(this.course, s);
-    this.rollS = s;   // (the roll's time of the last pose: the test tools compare the marbles with where it puts them)
-    if (R && s >= last && R.done === null) R.done = s === Infinity ? now : now - (s - last) / (R.castAt <= R.at ? 1 : R.rate) * 1000;
-    clearRamp(this.course, R && R.done !== null ? (now - R.done) / 1000 : 0);
+    this.rollS = s; this.rollNow = now;   // (the roll's time of the last pose, and when: for the test tools)
+    if (!R || R.offAt === null || now < R.offAt) { clearRamp(this.course, 0); return; }
+    const time = R.goAt === null ? AWAY.time : Math.max(0.05, Math.min(AWAY.time, (R.goAt - R.offAt) / 1000));
+    clearRamp(this.course, (now - R.offAt) / 1000 * AWAY.time / time);
   }
 
   // Set every mesh to the recorded transform at time t (interpolated between 60 Hz frames).
@@ -226,7 +220,8 @@ export class RaceScene {
   // end then. If it's already past, the countdown is skipped and playback jumps to the right moment.
   play({ picks = [], follow = null, sequences = [], onDone, goAt = null }) {
     this.onDone = onDone;
-    if (!this.roll) this.close({ at: performance.now() });   // (bets are closed by now; the roll goes on into the countdown slot)
+    if (!this.roll) this.close({ at: performance.now(), until: goAt ?? performance.now() + ROLL_SECONDS * 1000, goAt });   // (bets are closed by now)
+    else if (goAt !== null) this.roll.goAt = goAt;
     // the chase camera takes the direction of travel at once: someone joining mid-race may land on a level
     // that runs the other way from the start
     this.camSnap = true;
@@ -293,7 +288,6 @@ export class RaceScene {
 
   // Join a race already under way at t seconds: everything before t happens silently.
   startAt(t) {
-    this.planning = null;
     for (const m of this.marbles) m.mesh.visible = true;
     clearRamp(this.course, Infinity);
     this.course.openGate();
@@ -326,7 +320,6 @@ export class RaceScene {
     }
     this.$count.textContent = 'GO!'; this.$count.className = 'countdown pop go';
     sfx.go();
-    this.planning = null;
     for (const m of this.marbles) { m.mesh.position.copy(m.home); m.mesh.visible = true; }
     clearRamp(this.course, Infinity);
     this.course.openGate();
@@ -395,8 +388,7 @@ export class RaceScene {
     dt = Math.min(dt, 0.05);
     this.course.update(dt * TIME_SCALE);
     // until GO: the cast marbles where the roll has them
-    if (this.planning) this.plan(PLAN_MS);
-    else if (this.marbles && (this.state === 'intro' || this.state === 'countdown')) this.placeMarbles();
+    if (this.marbles && (this.state === 'intro' || this.state === 'countdown')) this.placeMarbles();
     if (this.state === 'racing' || this.state === 'ending') {
       // race time follows the clock (not frame deltas), so playback stays in step with the server's race
       this.time = this.goAt === null ? this.time : Math.min((performance.now() - this.goAt) / 1000 * TIME_SCALE, this.sim.duration);
@@ -609,7 +601,6 @@ export class RaceScene {
     this.marbles = null;
     this.sim = null;
     this.pendingResult = null;
-    this.planning = null;
     this.castAt = null;
     this.roll = null;
     this.state = null;

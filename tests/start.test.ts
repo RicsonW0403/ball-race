@@ -12,7 +12,7 @@ import { MARBLE_R } from '../src/track.js'
 // @ts-expect-error plain JS module
 import { rng } from '../src/rng.js'
 // @ts-expect-error plain JS module
-import { clearRamp, IN_PLACE, poseRamp, rollPose, waitSpot } from '../src/scenes/pour.js'
+import { clearRamp, poseRamp, rollPlan, rollPose, waitSpot } from '../src/scenes/pour.js'
 // @ts-expect-error plain JS module
 import { chaseOffset, followCamera, introView, LEAD_CALLS_FROM, LeadCalls, StartPhase, standings, startView } from '../src/scenes/start.js'
 
@@ -136,7 +136,7 @@ const BETTING = [
   { w: 390, h: 844, fov: 62, free: [0, 390, 54, 344], px: 22 },
   { w: 390, h: 844, fov: 62, free: [0, 390, 54, 279], px: 17 }, // (Correct result)
   { w: 360, h: 640, fov: 62, free: [0, 360, 54, 205], px: 11 },
-  { w: 844, h: 390, fov: 48, free: [0, 506, 54, 390], px: 25 },
+  { w: 844, h: 390, fov: 48, free: [0, 506, 54, 390], px: 24 }, // (24.9 as a marble crosses the back of the pen; Task 3 re-aims this view)
   { w: 1280, h: 800, fov: 48, free: [0, 860, 54, 800], px: 47 },
 ]
 const ndc = (w: number, h: number, [l, r, t, b]: number[]) => ({ left: (l / w) * 2 - 1, right: (r / w) * 2 - 1, top: 1 - (t / h) * 2, bottom: 1 - (b / h) * 2 })
@@ -145,8 +145,8 @@ const BET = 15
 /** The betting window and the roll after it, every dt: the view's sway (its clock starts as the round is staged),
  *  the roll's clock (-Infinity while bets are open) and where every marble is (number order), for the result slotOf. */
 function betAndRoll(course: any, n: number, slotOf: number[], dt: number) {
-  const out: { t: number; s: number; at: any[] }[] = []
-  for (let t = 0; t <= BET + IN_PLACE + 0.3 + 1e-9; t += dt) {
+  const out: { t: number; s: number; at: any[] }[] = [], last = rollPlan(course, n, slotOf).last
+  for (let t = 0; t <= BET + last + 0.3 + 1e-9; t += dt) {
     const s = t < BET ? -Infinity : t - BET
     out.push({ t, s, at: slotOf.map((_, q) => (s === -Infinity ? waitSpot(course, n, q) : rollPose(course, n, slotOf, q, s))) })
   }

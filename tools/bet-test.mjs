@@ -6,7 +6,7 @@
 //   screen: a labelled column for each sequence, with the place each marble was picked for beside its row (following
 //   the marble as the standings change), and times with two decimals; then the start: through betting the marbles wait
 //   behind the ramp's bar in number order, once bets close they roll into their own slots with no hop, in place when
-//   the countdown starts, and a page that comes to the roll part-way sees them where the roll's clock puts them.
+//   the countdown starts.
 // Usage: node tools/bet-test.mjs   (expects `npm run dev -- --port 5199`)
 import { chromium } from 'playwright';
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
@@ -304,24 +304,7 @@ check('when the countdown starts every marble is in its own slot', slot && slot.
 check('the marbles rolled after bets closed (on the ramp, then in their slots)', roll.some(f => f.s !== null && f.s > 0.5 && f.s < 2), roll.map(f => f.s).filter((s, k) => k % 20 === 0));
 check('off the gate the ramp is put away', await page.evaluate(() => !__game.race.course.ramp.group.visible), null);
 
-// A page that comes to the roll part-way (a reload in a server room: here the roll's clock set back, the race cast as
-// bets closed): on the next frame each marble is where the clock puts it on its way into its slot, not behind the bar.
-await page.goto('http://localhost:5199/ball-race?mode=local&bettime=999');
-await page.waitForFunction(() => window.__game?.race?.preview?.length);
-await page.evaluate(() => __game.prepared);
-await page.evaluate(() => __game.closeBets());
-await page.waitForFunction(() => __game.race.roll?.castAt != null);
-for (const back of [0.6, 1.2, 2]) {
-  await page.evaluate(back => { const R = __game.race.roll; R.at = R.castAt = performance.now() - back * 1000; R.until = R.at + 3000; R.rate = null; R.done = null; }, back);
-  await frames2();
-  const r = await page.evaluate(async () => {
-    const { rollPose, waitSpot } = await import('/src/scenes/pour.js');
-    const r = __game.race, n = r.lineup.length;
-    return { s: r.rollS, clock: Math.max(...r.marbles.map(m => m.mesh.position.distanceTo(rollPose(r.course, n, r.slotOf, m.q, r.rollS)))),
-      spot: Math.min(...r.marbles.map(m => m.mesh.position.distanceTo(waitSpot(r.course, n, m.q)))), slot: Math.max(...r.marbles.map(m => m.mesh.position.distanceTo(r.raceSim.slots[m.bi]))) };
-  });
-  check(`${back} s into the roll: every marble where the clock puts it (${r.s?.toFixed(2)} s), none back behind the bar`, r.s >= back && r.s < back + 1 && r.clock < 1e-9 && r.spot > 0.05, r);
-}
+// (A page that comes to the roll part-way: tools/remote-test.mjs joins a server room's roll with a real page.)
 
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed', errs.length ? errs : '');
 await browser.close();

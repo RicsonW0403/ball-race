@@ -23,6 +23,7 @@ import { pathToFileURL } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import { jackpotSplit } from './bets.ts'
 import { roundRules, type RoundRules } from './rules.ts'
+import { ROLL_SECONDS } from './roll.ts'
 import { SimPool, type SimResult } from './sim-pool.ts'
 import { sameCourse, type Room, type Store } from './store.ts'
 import type { ReservedSql } from 'postgres'
@@ -86,9 +87,7 @@ interface PreparedRace {
   sim: SimResult
 }
 const BET_GRACE_MS = 300 // bets arriving this close to closes_at are refused
-/** Seconds from bets closing to the countdown: the marbles roll from behind the ramp's bar into their places in the
- *  line-up (src/scenes/pour.js, whose ROLL_SECONDS is the same). */
-export const ROLL_SECONDS = 3
+export { ROLL_SECONDS }
 
 function shuffle<T>(a: T[]): T[] {
   const out = [...a]

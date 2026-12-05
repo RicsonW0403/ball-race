@@ -1,8 +1,11 @@
 // The ramp start: while bets are placed the marbles wait in a row at the top of a ramp behind the start board's pen,
-// in number order, held by a steel bar; once bets close and the result is known, the bar drops into a slot and each
-// marble rolls down the ramp, across it to where its own slot was poured, flies off its lip onto the board and rolls
-// on to its slot in the line-up (Course.pileSlots), every marble clear of every other all the way. It is only a
-// picture: no physics bodies, no draws from the course's stream, and the race is the same with or without it.
+// in number order, held by a steel bar; once bets close and the result is known, the bar drops and each marble rolls
+// straight down its lane, over the lip into the back of the pen, across it and down into its slot in the line-up
+// (Course.pileSlots), every marble clear of every other all the way. The roll is built, not searched for: these
+// tests check it for every result of seven marbles on several line-ups (among them every one of seven seen in
+// 300 drawn with two marbles behind the gate row), for every result of fewer, and for results on line-ups drawn from
+// seeds never looked at while it was built. It is only a picture: no physics bodies, no draws from the course's
+// stream, and the race is the same with or without it.
 
 import { expect, it } from 'vitest'
 // @ts-expect-error no types for three
@@ -10,7 +13,7 @@ import * as THREE from 'three'
 // @ts-expect-error no types for three
 import { OBB } from 'three/examples/jsm/math/OBB.js'
 import { TRACKS } from '../server/courses.ts'
-import { ROLL_SECONDS as SERVER_ROLL } from '../server/engine.ts'
+import { ROLL_SECONDS } from '../server/roll.ts'
 // @ts-expect-error plain JS module
 import { drawCourse, F, RaceSim } from '../src/sim/core.js'
 // @ts-expect-error plain JS module
@@ -18,47 +21,43 @@ import { Course, MARBLE_R, RAMP, SPREAD, TRACK_W } from '../src/track.js'
 // @ts-expect-error plain JS module
 import { rng } from '../src/rng.js'
 // @ts-expect-error plain JS module
-import { IN_PLACE, poseRamp, ROLL_SECONDS, rollPlan, rollPose, waitSpot } from '../src/scenes/pour.js'
+import { poseRamp, RATE_MOST, rollLocal, rollPlan, rollPose, waitSpot } from '../src/scenes/pour.js'
 
 const ON_BOARD = MARBLE_R + 0.01
 const sim = (track: string, seed: number, n = 7) => new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track, n })
-
-type Field = { track: string; seed: number; n: number; course: any; slots: any[] }
-type Roll = Field & { slotOf: number[]; at: string }
-let fieldCache: Field[] | null = null
-/** Every track, seeds 1..10, fields of 2..7 (a course of its own for each: the line-up is drawn for its field). */
-function fields(): Field[] {
-  if (fieldCache) return fieldCache
-  const out: Field[] = []
-  for (const track of Object.keys(TRACKS)) for (let seed = 1; seed <= 10; seed++) for (let n = 2; n <= 7; n++) {
-    const s = sim(track, seed, n)
-    out.push({ track, seed, n, course: s.course, slots: s.slots })
+/** Every order of 0..n-1. */
+function perms(n: number) {
+  const out: number[][] = [], a = Array.from({ length: n }, (_, i) => i)
+  const go = (k: number) => {
+    if (k === n) { out.push([...a]); return }
+    for (let i = k; i < n; i++) { [a[k], a[i]] = [a[i], a[k]]; go(k + 1); [a[k], a[i]] = [a[i], a[k]] }
   }
-  return (fieldCache = out)
+  go(0)
+  return out
 }
-/** Which slot each marble (number order) goes to, for a field: the reversed one and 20 drawn ones. */
-function results(f: Field) {
-  const r = rng(f.seed * 1000 + f.n * 10 + f.track.length), out = [Array.from({ length: f.n }, (_, q) => f.n - 1 - q)]
-  for (let k = 0; k < 20; k++) {
-    const p = Array.from({ length: f.n }, (_, q) => q)
-    for (let i = f.n - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [p[i], p[j]] = [p[j], p[i]] }
+/** count drawn orders of 0..n-1 (the reversed one first). */
+function drawn(n: number, count: number, seed: number) {
+  const r = rng(seed), out = [Array.from({ length: n }, (_, q) => n - 1 - q)]
+  while (out.length < count) {
+    const p = Array.from({ length: n }, (_, q) => q)
+    for (let i = n - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [p[i], p[j]] = [p[j], p[i]] }
     out.push(p)
   }
   return out
 }
-let rollCache: Roll[] | null = null
-/** Every field with each of its results. */
-function rolls(): Roll[] {
-  if (rollCache) return rollCache
-  return (rollCache = fields().flatMap((f) => results(f).map((slotOf) => ({ ...f, slotOf, at: `${f.track} ${f.seed} n ${f.n} [${slotOf}]` }))))
-}
-/** A few of them (the first three seeds, the reversed result and four drawn ones), for the slower checks. */
-const someRolls = () => rolls().filter((r) => r.seed <= 3 && results(r).slice(0, 5).some((s) => s.join() === r.slotOf.join()))
 
-/** Every marble's position (number order) s seconds into the roll. */
-const poses = (r: Roll, s: number) => r.slotOf.map((_, q) => rollPose(r.course, r.n, r.slotOf, q, s))
-/** Sample times from a to b, dt apart (b included). */
-const span = (a: number, b: number, dt: number) => Array.from({ length: Math.floor((b - a) / dt + 1e-9) + 1 }, (_, k) => a + k * dt)
+type Field = { track: string; seed: number; n: number; course: any; slots: any[] }
+/** The brief's set: every track, seeds 1..10, fields of 2..7 (a course of its own for each; built one at a time, so
+ *  that no more of them are kept than are in use). */
+function* fields(): Generator<Field> {
+  for (const track of Object.keys(TRACKS)) for (let seed = 1; seed <= 10; seed++) for (let n = 2; n <= 7; n++) {
+    const s = sim(track, seed, n)
+    yield { track, seed, n, course: s.course, slots: s.slots }
+  }
+}
+/** Each of them with the reversed result and 20 drawn ones. */
+const results = (f: Field) => drawn(f.n, 21, f.seed * 1000 + f.n * 10 + f.track.length)
+
 /** Start-board coordinates to world. */
 const world = (c: any, x: number, y: number, z: number) => new THREE.Vector3(x, y, z).applyQuaternion(c.startSeg.quat).add(c.startSeg.origin)
 /** Start-board coordinates of a world point. */
@@ -67,13 +66,81 @@ const local = (c: any, p: any) => p.clone().sub(c.startSeg.origin).applyQuaterni
 const onRamp = (c: any, p: any) => local(c, p).sub(c.ramp.hinge).applyAxisAngle(new THREE.Vector3(1, 0, 0), RAMP.tilt)
 /** A waiting marble's centre above the ramp's floor. */
 const RC = MARBLE_R + RAMP.clear
-/** The latest a marble starts down the ramp after the bar starts to drop. */
-const START_MOST = 0.6
+/** Sample times from a to b, dt apart (b included). */
+const span = (a: number, b: number, dt: number) => Array.from({ length: Math.floor((b - a) / dt + 1e-9) + 1 }, (_, k) => a + k * dt)
 
-it('the roll slot is as long here as on the server, and every marble is in its slot half a second before it ends', () => {
-  expect(ROLL_SECONDS).toBe(3)
-  expect(SERVER_ROLL).toBe(ROLL_SECONDS)
-  expect(IN_PLACE).toBe(ROLL_SECONDS - 0.5)
+/** The plan step everything is sampled on: played RATE_MOST times as fast, two steps are 1/120 s. */
+const H = RATE_MOST / 240
+const PLAN_MOST = 20 // ms: the longest a roll may take to work out (node)
+
+/** Work out the roll of n marbles to slotOf on course and check it all through. Returns what it found worst. */
+function check(course: any, n: number, slotOf: number[], at: string) {
+  const t0 = performance.now(), P = rollPlan(course, n, slotOf), ms = performance.now() - t0
+  const fail = (what: string) => { throw new Error(`${at}: ${what}`) }
+  if (P.stuck) fail('a way that never clears')
+  if (ms > PLAN_MOST) fail(`took ${ms.toFixed(1)} ms to work out`)
+  // it fits the slot played at most RATE_MOST times as fast
+  if (P.last / ROLL_SECONDS > RATE_MOST + 1e-9) fail(`over in ${P.last.toFixed(3)} s: ${(P.last / ROLL_SECONDS).toFixed(3)} times as fast as the clock`)
+  // every marble's centre every H (start-board coordinates), and how close two come
+  const K = Math.ceil(P.last / H) + 2, xs = new Float64Array(K * n * 3), p = new THREE.Vector3()
+  for (let k = 0; k < K; k++) for (let q = 0; q < n; q++) { rollLocal(P, q, k * H, p); xs.set([p.x, p.y, p.z], (k * n + q) * 3) }
+  const X = (k: number, q: number) => (k * n + q) * 3
+  let closest = Infinity
+  for (let k = 0; k < K; k++) for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+    const a = X(k, i), b = X(k, j), d = Math.hypot(xs[a] - xs[b], xs[a + 1] - xs[b + 1], xs[a + 2] - xs[b + 2])
+    if (d < closest) closest = d
+    if (d < 2 * MARBLE_R - 0.01) fail(`marbles ${i} and ${j} ${d.toFixed(4)} apart at ${(k * H).toFixed(3)} s`)
+  }
+  // in its slot at the end
+  for (let q = 0; q < n; q++) {
+    const m = P.of[q], end = xs.subarray(X(K - 1, q), X(K - 1, q) + 3)
+    if (Math.hypot(end[0] - m.slot.x, end[1] - ON_BOARD, end[2] - m.slot.z) > 1e-9) fail(`marble ${q} not in its slot at the end`)
+  }
+  // no snaps, played RATE_MOST times as fast: the velocity changes by at most 0.5 u/s from one 1/120 s to the next
+  // (square to the board it may stop at once, as a marble lands); every other step is 1/120 s
+  let snap = 0
+  for (let q = 0; q < n; q++) for (let k = 0; k + 4 < K; k += 2) {
+    const v = (j: number, c: number) => (xs[X(j + 2, q) + c] - xs[X(j, q) + c]) * 120
+    const down = (j: number) => Math.abs(xs[X(j, q) + 1] - ON_BOARD) < 1e-9
+    const landing = down(k) !== down(k + 4)
+    const d = Math.hypot(v(k + 2, 0) - v(k, 0), landing ? 0 : v(k + 2, 1) - v(k, 1), v(k + 2, 2) - v(k, 2))
+    snap = Math.max(snap, d)
+    if (d > 0.5) fail(`marble ${q} snaps by ${d.toFixed(3)} u/s at ${(k * H).toFixed(3)} s, played ${RATE_MOST} times as fast`)
+  }
+  // nothing slows on the slope: from leaving its spot to leaving the ramp's line, its speed (3D) only rises
+  for (let q = 0; q < n; q++) {
+    const m = P.of[q], dt = 1 / 480, a = new THREE.Vector3(), b = new THREE.Vector3()
+    let prev = 0
+    rollLocal(P, q, m.start, a)
+    for (let s = m.start + dt; s <= m.release + 1e-9; s += dt) {
+      rollLocal(P, q, s, b)
+      const v = b.distanceTo(a) / dt
+      if (v < prev - 1e-6) fail(`marble ${q} slows on the ramp at ${s.toFixed(4)} s: ${v.toFixed(4)} after ${prev.toFixed(4)}`)
+      prev = v; a.copy(b)
+    }
+    if (prev < 1) fail(`marble ${q} hardly rolled down the ramp`)
+    // touching down: just before and just after it lands it is where its speed then takes it
+    const t2 = m.land, e = 1e-6, A = rollLocal(P, q, t2 - e), B = rollLocal(P, q, t2 + e)
+    if (A.distanceTo(B) > 20 * e) fail(`marble ${q} jumps as it lands at ${t2.toFixed(3)}`)
+  }
+  return { ms, last: P.last, closest, snap }
+}
+
+/** Check every result for n marbles on a line-up; the worst found. */
+function everyResult(track: string, seed: number, n: number, results = perms(n)) {
+  const course = sim(track, seed, n).course
+  let ms = 0, last = 0, closest = Infinity, snap = 0
+  for (const slotOf of results) {
+    const w = check(course, n, slotOf, `${track} ${seed} n ${n} [${slotOf}]`)
+    ms = Math.max(ms, w.ms); last = Math.max(last, w.last); closest = Math.min(closest, w.closest); snap = Math.max(snap, w.snap)
+  }
+  console.log(`${track} ${seed} n ${n}: ${results.length} results; plans up to ${ms.toFixed(1)} ms, over by ${last.toFixed(2)} s, closest ${closest.toFixed(3)}, snap ${snap.toFixed(3)}`)
+  return { ms, last }
+}
+
+it('the roll slot is the server\'s, and the most a roll is played faster to fit it', () => {
+  expect(ROLL_SECONDS).toBe(5)
+  expect(RATE_MOST).toBe(1.25)
 })
 
 it('every course has the ramp: 32° up from its lip over the back of the pen, a piece of the track with its rails, a steel bar and legs, and START on it', () => {
@@ -135,130 +202,49 @@ it('during betting every marble waits behind the bar in number order, against it
       expect(Math.abs(Math.hypot(r.y - bar.y, r.z - bar.z) - (MARBLE_R + rb)), at).toBeLessThan(0.01)
     }
     // the same spots whatever the result, until bets close (the roll's clock is -Infinity before, 0 as they close)
-    for (const slotOf of results(f).slice(0, 4)) for (const s of [-Infinity, -1, 0]) poses({ ...f, slotOf, at: '' }, s).forEach((p, q) => {
+    for (const slotOf of drawn(f.n, 4, f.seed)) for (const s of [-Infinity, -1, 0]) slotOf.map((_, q) => rollPose(f.course, f.n, slotOf, q, s)).forEach((p, q) => {
       expect(p.distanceTo(waitSpot(f.course, f.n, q)), `${f.track} ${f.seed} n ${f.n} [${slotOf}] at ${s}: marble ${q}`).toBeLessThan(1e-9)
     })
   }
 }, 120_000)
+
+it('the bar drops into its slot as the roll starts, and stays down', () => {
+  for (const f of [...fields()].slice(0, 6)) {
+    const T = f.course.ramp, y = (s: number) => (poseRamp(f.course, s), T.bar.position.y)
+    expect(y(-Infinity)).toBe(T.barY)
+    expect(y(0)).toBe(T.barY)
+    let prev = y(0)
+    for (const s of span(0.01, 0.2, 0.01)) { expect(y(s)).toBeLessThan(prev); prev = y(s) }
+    for (const s of [0.2, 1, ROLL_SECONDS, Infinity]) expect(y(s)).toBeCloseTo(T.barDown, 12)
+  }
+})
+
+// Every result of seven marbles, on line-ups with two marbles behind the gate row (each of the three seen in 300
+// drawn: the case where one may have to pass the other's slot) and on three drawn from seeds not looked at.
+for (const [track, seed] of [['medium', 38], ['long', 51], ['long', 74], ['short', 901], ['medium', 902], ['long', 903]] as [string, number][]) {
+  it(`every result of seven on ${track} ${seed}: clear all the way, in place, fits the slot, speeding up down the ramp, no snaps, worked out in ${PLAN_MOST} ms`, () => {
+    if (seed < 100) expect(sim(track, seed).course.layout(7).slots.filter((p: any) => p.z > -0.9).length).toBe(2)
+    everyResult(track, seed, 7)
+  }, 600_000)
+}
+
+it('every result of two to six marbles, on a line-up of each track drawn from seeds not looked at', () => {
+  for (const [track, seed] of [['short', 911], ['medium', 912], ['long', 913]] as [string, number][]) for (let n = 2; n <= 6; n++) everyResult(track, seed, n)
+}, 600_000)
+
+it('results of seven on line-ups drawn from seeds not looked at (1001..1040, every track; the reversed result and nine drawn)', () => {
+  for (const track of Object.keys(TRACKS)) for (let seed = 1001; seed <= 1040; seed++) everyResult(track, seed, 7, drawn(7, 10, seed))
+}, 600_000)
+
+it('the brief\'s rolls: every track, seeds 1..10, two to seven marbles, the reversed result and 20 drawn', () => {
+  for (const f of fields()) everyResult(f.track, f.seed, f.n, results(f))
+}, 900_000)
 
 it('nobody is in a real slot before close', () => {
   for (const f of fields()) for (let q = 0; q < f.n; q++) for (const slot of f.slots) {
     expect(waitSpot(f.course, f.n, q).distanceTo(slot), `${f.track} ${f.seed} n ${f.n}: marble ${q}`).toBeGreaterThan(1)
   }
 })
-
-it('the bar drops into its slot as the roll starts, and stays down', () => {
-  for (const f of fields().slice(0, 6)) {
-    const T = f.course.ramp, y = (s: number) => (poseRamp(f.course, s), T.bar.position.y)
-    expect(y(-Infinity)).toBe(T.barY)
-    expect(y(0)).toBe(T.barY)
-    let prev = y(0)
-    for (const s of span(0.01, 0.2, 0.01)) { expect(y(s)).toBeLessThan(prev); prev = y(s) }
-    for (const s of [0.2, 1, IN_PLACE, Infinity]) expect(y(s)).toBeCloseTo(T.barDown, 12)
-  }
-})
-
-it('at the end of the roll every marble is in its own slot (already just before IN_PLACE), and stays there', () => {
-  let longest = 0
-  for (const r of rolls()) {
-    const P = rollPlan(r.course, r.n, r.slotOf)
-    expect(P.found, r.at).toBe(true)
-    longest = Math.max(longest, P.last)
-    for (const s of [IN_PLACE - 1e-3, IN_PLACE, ROLL_SECONDS, Infinity]) poses(r, s).forEach((p, q) => {
-      expect(p.distanceTo(r.slots[r.slotOf[q]]), `${r.at} at ${s}: marble ${q}`).toBeLessThan(1e-6)
-    })
-  }
-  console.log(`${rolls().length} rolls; the longest is over ${longest.toFixed(3)} s after the bar drops`)
-}, 1_800_000)
-
-it('no two marbles pass through each other', () => {
-  for (const r of rolls()) for (const s of span(0, IN_PLACE, 1 / 120)) {
-    const p = poses(r, s)
-    for (let i = 0; i < r.n; i++) for (let j = i + 1; j < r.n; j++) {
-      expect(p[i].distanceTo(p[j]), `${r.at} at ${s.toFixed(3)}: ${i} and ${j}`).toBeGreaterThanOrEqual(2 * MARBLE_R - 0.01)
-    }
-  }
-}, 600_000)
-
-it('nothing stops on the slope: each marble starts down the ramp soon after the bar drops, and speeds up along it all the way to the lip', () => {
-  const dt = 1 / 480
-  for (const r of rolls()) for (let q = 0; q < r.n; q++) {
-    const at = `${r.at}: marble ${q}`, spot = waitSpot(r.course, r.n, q)
-    let start = Infinity // (the first moment it is off its spot)
-    for (const s of span(0, START_MOST + 0.01, dt)) if (rollPose(r.course, r.n, r.slotOf, q, s).distanceTo(spot) > 1e-9) { start = s; break }
-    expect(start, at).toBeGreaterThan(0.04) // (the bar is out of its way by then)
-    expect(start, at).toBeLessThanOrEqual(START_MOST + dt)
-    let prev = -Infinity, z0 = onRamp(r.course, rollPose(r.course, r.n, r.slotOf, q, start - dt)).z, steps = 0
-    for (let s = start; ; s += dt) {
-      const p = onRamp(r.course, rollPose(r.course, r.n, r.slotOf, q, s))
-      if (p.z < 0 || Math.abs(p.y - RC) > 1e-6) break // over the lip
-      const v = (z0 - p.z) / dt
-      expect(v, `${at} at ${s.toFixed(4)}`).toBeGreaterThan(0)
-      expect(v, `${at} at ${s.toFixed(4)}`).toBeGreaterThanOrEqual(prev - 1e-6)
-      prev = v; z0 = p.z; steps++
-    }
-    expect(steps, at).toBeGreaterThan(0.4 / dt) // (it rolled down the ramp)
-  }
-}, 1_200_000)
-
-it('off the lip it flies like a throw: along the board it never slows by more than 0.5 u/s per 1/120 s nor below the slower of its speeds off the lip and on landing, and it falls faster every moment until it lands', () => {
-  const dt = 1 / 120
-  for (const r of rolls()) for (let q = 0; q < r.n; q++) {
-    const at = `${r.at}: marble ${q}`
-    // its centre every dt, and which of those are in the air (off the ramp, not yet down)
-    const ts = span(0, IN_PLACE, dt), p = ts.map((s) => local(r.course, rollPose(r.course, r.n, r.slotOf, q, s)))
-    const air = p.map((x) => {
-      const o = onRamp(r.course, world(r.course, x.x, x.y, x.z))
-      return !(Math.abs(o.y - RC) < 1e-6 && o.z > -0.05) && Math.abs(x.y - ON_BOARD) > 1e-6
-    })
-    const a = air.indexOf(true), b = air.indexOf(false, a) // (the first air sample; the first down)
-    expect(a, at).toBeGreaterThan(0)
-    expect(b - a, at).toBeGreaterThan(5)
-    const v = (k: number) => p[k + 1].clone().sub(p[k]).divideScalar(dt)
-    const along = (k: number) => Math.hypot(v(k).x, v(k).z)
-    const off = along(a - 1), on = along(b - 2), least = Math.min(off, on) // (b - 1 spans the touchdown)
-    for (let k = a; k + 1 < b; k++) {
-      const where = `${at} at ${ts[k].toFixed(3)}`
-      expect(along(k), where).toBeGreaterThanOrEqual(along(k - 1) - 0.5)
-      expect(along(k), where).toBeGreaterThanOrEqual(least - 0.02)
-      expect(-v(k).y, where).toBeGreaterThan(-v(k - 1).y)
-    }
-  }
-}, 1_200_000)
-
-it('the motion has no jumps: none at 60 fps, and none as a marble lands', () => {
-  for (const r of rolls()) {
-    let prev = poses(r, 0), worst = 0
-    for (const s of span(1 / 60, ROLL_SECONDS, 1 / 60)) {
-      const now = poses(r, s)
-      now.forEach((p, i) => { worst = Math.max(worst, p.distanceTo(prev[i])) })
-      prev = now
-    }
-    expect(worst, r.at).toBeLessThan(0.2)
-    // touching down: just before and just after it lands, a marble is where its speed then takes it
-    const P = rollPlan(r.course, r.n, r.slotOf)
-    for (let q = 0; q < r.n; q++) {
-      const m = P.of[q], t2 = m.release + m.fallT, e = 1e-6
-      const a = rollPose(r.course, r.n, r.slotOf, q, t2 - e), b = rollPose(r.course, r.n, r.slotOf, q, t2 + e)
-      expect(a.distanceTo(b), `${r.at}: marble ${q} landing at ${t2.toFixed(3)}`).toBeLessThan(10 * 2 * e)
-    }
-  }
-}, 600_000)
-
-it('the motion has no snaps: the velocity changes by at most 0.5 u/s from one 1/120 s to the next (square to the board it may stop at once, as a marble lands)', () => {
-  for (const r of rolls()) {
-    const ts = span(0, IN_PLACE + 0.1, 1 / 120), at = ts.map((s) => poses(r, s).map((p) => local(r.course, p)))
-    const v = (k: number, i: number) => at[k + 1][i].clone().sub(at[k][i]).multiplyScalar(120)
-    const down = (k: number, i: number) => Math.abs(at[k][i].y - ON_BOARD) < 1e-6
-    let worst = 0, where = ''
-    for (let k = 0; k + 2 < ts.length; k++) for (let i = 0; i < r.n; i++) {
-      const a = v(k, i), b = v(k + 1, i), landing = down(k, i) !== down(k + 2, i)
-      const d = landing ? Math.hypot(b.x - a.x, b.z - a.z) : b.distanceTo(a)
-      if (d > worst) { worst = d; where = `marble ${i} at ${ts[k + 1].toFixed(3)}` }
-    }
-    expect(worst, `${r.at}: ${where}`).toBeLessThanOrEqual(0.5)
-  }
-}, 600_000)
 
 /** The meshes of the ramp (with its rails, bar and sign, and the legs it stands on) and of the start board (its
  *  floor, rails, back rail, START block and gate), each with the box of its geometry. */
@@ -276,31 +262,39 @@ function startMeshes(c: any) {
   return { ramp, board }
 }
 
-it('no marble passes through the ramp, its rails, bar or legs, the board, its rails, the gate, the back rail or the START block', () => {
-  for (const f of someRolls()) {
+it('no marble passes through the ramp, its rails, bar or legs, the board, its rails, the gate, the back rail or the START block (the brief\'s rolls)', () => {
+  let worst = Infinity, where = '', near = 0
+  for (const f of fields()) {
     const { ramp, board } = startMeshes(f.course)
     expect(ramp.length).toBeGreaterThanOrEqual(8)
     expect(board.length).toBeGreaterThanOrEqual(6) // the floor, two rails, the back rail, the START block, the gate
     f.course.root.updateMatrixWorld(true)
     const placed = (list: any[]) => list.map(({ o, box }) => ({ o, box, inv: o.matrixWorld.clone().invert(), world: new THREE.Box3().setFromObject(o, true) }))
-    const fixed = placed(board)
-    let near = 0
-    for (const s of span(0, IN_PLACE, 1 / 120)) {
-      poseRamp(f.course, s)
-      f.course.ramp.group.updateMatrixWorld(true)
-      const rampParts = placed(ramp), parts = [...rampParts, ...fixed]
-      poses(f, s).forEach((p, i) => {
-        for (const { o, box, inv, world } of parts) {
-          if (world.distanceToPoint(p) > MARBLE_R) continue // (well clear)
-          if (rampParts.some((q) => q.o === o)) near++
-          const d = box.distanceToPoint(p.clone().applyMatrix4(inv))
-          expect(d, `${f.at} at ${s.toFixed(3)}: ${i} in ${o.name || o.geometry.type}`).toBeGreaterThanOrEqual(MARBLE_R - 2e-3)
+    const fixed: any[] = placed(board), p = new THREE.Vector3(), seg = f.course.startSeg
+    poseRamp(f.course, Infinity)
+    f.course.root.updateMatrixWorld(true)
+    const barDown: any[] = placed(ramp)
+    for (const slotOf of results(f)) {
+      const P = rollPlan(f.course, f.n, slotOf)
+      for (const s of span(0, P.last, 1 / 120)) {
+        let rampParts: any[] | null = s < 0.2 ? null : barDown
+        if (!rampParts) { poseRamp(f.course, s); f.course.ramp.group.updateMatrixWorld(true); rampParts = placed(ramp) }
+        for (let q = 0; q < f.n; q++) {
+          rollLocal(P, q, s, p).applyQuaternion(seg.quat).add(seg.origin)
+          const lists: any[][] = [rampParts, fixed]
+          for (let l = 0; l < 2; l++) for (const { o, box, inv, world } of lists[l]) {
+            if (world.distanceToPoint(p) > MARBLE_R) continue // (well clear)
+            if (l === 0) near++
+            const d = box.distanceToPoint(p.clone().applyMatrix4(inv))
+            if (d < worst) { worst = d; where = `${f.track} ${f.seed} n ${f.n} [${slotOf}] at ${s.toFixed(3)}: ${q} in ${o.name || o.geometry.type}` }
+          }
         }
-      })
+      }
     }
-    expect(near, f.at).toBeGreaterThan(30) // (the marbles do roll on the ramp)
     poseRamp(f.course, -Infinity)
   }
+  expect(worst, where).toBeGreaterThanOrEqual(MARBLE_R - 2e-3)
+  expect(near).toBeGreaterThan(1000) // (the marbles do roll on the ramp)
 }, 900_000)
 
 /** A mesh's oriented box in world coordinates. */
@@ -390,7 +384,7 @@ it('the start is only a picture: no physics, no draws from the course stream, th
         expect(b.course.ramp).toBeDefined()
         // pose the field through a whole roll, for the reversed result
         const slotOf = Array.from({ length: n }, (_, q) => n - 1 - q)
-        for (let s = -0.5; s <= ROLL_SECONDS; s += 0.05) {
+        for (let s = -0.5; s <= rollPlan(b.course, n, slotOf).last + 0.1; s += 0.05) {
           poseRamp(b.course, s)
           for (let q = 0; q < n; q++) rollPose(b.course, n, slotOf, q, s)
         }

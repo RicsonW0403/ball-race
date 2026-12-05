@@ -6,7 +6,8 @@ import { afterAll, beforeAll, expect, it } from 'vitest'
 import { join } from 'node:path'
 import { DEFAULT_COURSES, defaultCourse } from '../server/courses.ts'
 import { connect, migrate, type Sql } from '../server/db.ts'
-import { RoomEngine, ROLL_SECONDS, startEngine } from '../server/engine.ts'
+import { RoomEngine, startEngine } from '../server/engine.ts'
+import { ROLL_SECONDS } from '../server/roll.ts'
 import { createStore, type Room, type Store } from '../server/store.ts'
 import { freshDatabase, root } from './helpers.ts'
 
@@ -146,7 +147,7 @@ it('the race starts ROLL_SECONDS + countdown after bets close: the marbles roll 
     const round = engine.rooms.get(room.id)!.round!
     round.durationMs = 200
     await until(() => round.raceStartsAt !== null)
-    expect(ROLL_SECONDS).toBe(3)
+    expect(ROLL_SECONDS).toBe(5)
     // bets close on time here: the race starts the roll slot and the countdown after they do (and no more than a moment
     // later, for the time it took to close them)
     const after = round.raceStartsAt! - round.closesAt

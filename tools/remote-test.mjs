@@ -6,7 +6,8 @@
 //   reload mid-race the race screen shows the bets again; the results panel's balance matches the server; in the next
 //   round the marbles wait behind the ramp's bar in number order through betting, a player whose result arrives 1 s
 //   late sees them wait behind the bar till then and roll into their slots with no hop, in place before the countdown,
-//   and a player who joins during the countdown finds them in their slots.
+//   a player who joins during the roll sees them where the roll's clock has them (never behind the bar), and one who
+//   joins during the countdown finds them in their slots.
 // Needs a betting window of about 60 s (game rules), and a Long room: a Short race can be over before the second
 // headless browser has loaded; and a countdown of about 8 s, for the player who joins during it.
 // Usage: node tools/remote-test.mjs [shotsPrefix]   (`npm run dev -- --port 5199` with DATABASE_URL set, so the dev server runs the rooms)
@@ -25,7 +26,7 @@ check('lobby lists the rooms', listed > 0 && (await a.$$('.room-card')).length =
 if (shots) await a.screenshot({ path: `${shots}_lobby.png` });
 // a room with at least 35 s of betting left (the bets below take about 30 s)
 let roomId = null;
-for (let i = 0; i < 80 && !roomId; i++) {
+for (let i = 0; i < 400 && !roomId; i++) {   // (up to 200 s: a round with a long race takes about that)
   roomId = await a.evaluate(async () => { const r = await (await fetch('/api/game/rooms')).json(); const x = r.rooms.find(x => x.phase === 'betting' && x.closes_at - r.server_time > 35000); return x?.id ?? null; });
   if (!roomId) await a.waitForTimeout(500);
 }
@@ -142,12 +143,26 @@ const shown = await a.evaluate(() => __game.player.balance);
 const server = await a.evaluate(async () => (await (await fetch('/api/game/me', { headers: { 'x-player-token': localStorage.getItem('marble-derby-player') } })).json()).player.balance);
 check('results balance matches the server', shown === server, { shown, server });
 
+// c and d, who join the next round's roll and countdown below, look in on the room first (its results) and go back to
+// the lobby: their first sight of a course takes software rendering many seconds; after that a course draws at once
+const c = await open(), d = await open();
+for (const p of [c, d]) {
+  await p.waitForSelector(`.room-card[data-id="${roomId}"]`, { timeout: 20000 });
+  await p.click(`.room-card[data-id="${roomId}"]`);
+  const warm = await p.waitForFunction(() => window.__game?.race?.course, null, { timeout: 30000, polling: 250 }).then(() => true, () => false);
+  if (!warm) console.log('(a page could not look in on the room before the round: its first sight of a course comes later)');
+  await p.waitForTimeout(3000);
+  await p.click('#back-btn');
+}
+
 // The start (src/scenes/pour.js): in the next round, through betting every marble waits behind the ramp's bar in
-// number order. Bets close and the result comes a second late for a (its cast held back): the marbles wait behind the
-// bar till then, and roll from there into their slots, quicker, with no hop, in place when the countdown starts. c,
-// waiting in the lobby, joins during the countdown and finds every marble in its slot.
+// number order. Bets close and the result comes a second late for a (all of the room's news held back): the marbles
+// wait behind the bar till then, and roll from there into their slots, quicker, with no hop, in place when the
+// countdown starts. c, waiting in the lobby, joins a second into the roll: it never shows a marble behind the bar, and
+// once it has the result shows them where the roll's clock has them (as a page there all along does), moving on from
+// there with no hop. d joins during the countdown (before GO) and finds every marble in its slot.
 const first = await a.evaluate(() => __game.round.id);
-await a.waitForFunction(id => __game.round?.id !== id && __game.view.round.phase === 'betting' && __game.race.preview?.length, first, { timeout: 60000, polling: 250 });
+await a.waitForFunction(id => __game.round?.id !== id && __game.view.round.phase === 'betting' && __game.race.preview?.length, first, { timeout: 240000, polling: 250 });
 const D = (x, y) => Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
 const waiting = await a.evaluate(async () => {
   const { waitSpot } = await import('/src/scenes/pour.js');
@@ -155,13 +170,12 @@ const waiting = await a.evaluate(async () => {
   return { n, inOrder: r.preview.every((p, q) => p.def.id === r.lineup[q].id), off: Math.max(...r.preview.map((p, q) => p.mesh.position.distanceTo(waitSpot(r.course, n, q)))), barUp: T.bar.position.y === T.barY };
 });
 check('through betting every marble waits behind the bar in number order', waiting.inOrder && waiting.off < 1e-9 && waiting.barUp, waiting);
-const c = await open();   // (in the lobby: software rendering takes a while to load the page)
 await c.waitForSelector(`.room-card[data-id="${roomId}"]`, { timeout: 20000 });
-// a: the cast a second late, and every frame from just before bets close to the end of the countdown slot's first second
+await d.waitForSelector(`.room-card[data-id="${roomId}"]`, { timeout: 20000 });
+// a: the cast a second late, and every frame from just before bets close to a second into the countdown slot
 const late = a.evaluate(() => new Promise(done => {
   const r = __game.race, cast = r.cast, meshes = r.preview.map(p => p.mesh);   // (number order; each stand-in's mesh becomes its marble's)
   r.cast = function (result) { setTimeout(() => cast.call(this, result), 1000); };
-  // (all of the room's news comes a second late, so the race starts playing only once it is cast)
   const play = r.play;
   r.play = function (o) { const go = () => (this.marbles ? play.call(this, o) : setTimeout(go, 20)); go(); };
   const out = [];
@@ -175,29 +189,47 @@ const late = a.evaluate(() => new Promise(done => {
   };
   f();
 }));
-// c: joins once a's roll slot is over (the countdown under way), and its first frames
-await a.waitForFunction(() => __game.race.roll && performance.now() > __game.race.roll.until + 100, null, { timeout: 90000, polling: 50 });
-await c.evaluate(() => {
+// a page's frames from when it enters the room (its scene staged anew): the stand-ins shown, and once cast where each marble is against the
+// roll's clock (s, and the clock as it should be: from bets closing, at the roll's own rate to fit the slot)
+const recorder = async () => {
+  const { rollPlan, rollPose } = await import('/src/scenes/pour.js');
+  const old = window.__game?.race?.token;   // (the round it looked in on before, behind the lobby)
   window.__first = new Promise(done => {
     const frames = [];
     const f = () => {
       const r = window.__game?.race;
-      if (r?.course && r.state !== 'racing' && (r.marbles || r.preview?.length)) {
-        const shown = (r.marbles ?? r.preview).filter(m => m.mesh.visible);
-        frames.push({ state: r.state, cast: !!r.marbles, shown: shown.length, off: r.marbles ? Math.max(0, ...r.marbles.filter(m => m.mesh.visible).map(m => m.mesh.position.distanceTo(r.raceSim.slots[m.bi]))) : null });
+      if (r?.course && r.token !== old && r.state !== 'racing' && (r.marbles || r.preview?.length)) {
+        const R = r.roll, now = r.rollNow ?? performance.now(), n = r.lineup.length;
+        const frame = { now, cast: !!r.marbles, standIns: r.preview.filter(p => p.mesh.visible).length, present: R?.present ?? null,
+          sinceClose: R ? (performance.now() - R.at) / 1000 : null, castAfter: R?.castAt != null ? (R.castAt - R.at) / 1000 : null };
+        if (r.marbles && R?.rate) {
+          const P = rollPlan(r.course, n, r.slotOf), own = Math.max(1, P.last / ((R.until - R.at) / 1000));
+          Object.assign(frame, { s: r.rollS, clockS: (now - R.at) / 1000 * own, onClock: R.origin === R.at && R.rate === own, last: P.last,
+            shown: r.marbles.filter(m => m.mesh.visible).length, off: Math.max(...r.marbles.map(m => m.mesh.position.distanceTo(rollPose(r.course, n, r.slotOf, m.q, r.rollS)))),
+            p: r.marbles.map(m => m.mesh.position.toArray()) });
+        } else if (r.marbles) Object.assign(frame, { placed: R?.placed, shown: r.marbles.filter(m => m.mesh.visible).length,
+          slot: Math.max(...r.marbles.map(m => m.mesh.position.distanceTo(r.raceSim.slots[m.bi]))) });
+        frames.push(frame);
       }
-      if (frames.filter(x => x.cast).length >= 10 || r?.state === 'racing') done(frames); else requestAnimationFrame(f);
+      if (frames.filter(x => x.cast).length >= 20 || r?.state === 'racing') done(frames); else requestAnimationFrame(f);
     };
     requestAnimationFrame(f);
   });
-});
+};
+// c: joins a second into the roll
+await a.waitForFunction(() => __game.race.roll && performance.now() > __game.race.roll.at + 1000, null, { timeout: 90000, polling: 50 });
+await c.evaluate(recorder);
 await c.click(`.room-card[data-id="${roomId}"]`);
+// d: joins once a's roll slot is over (the countdown under way)
+await a.waitForFunction(() => __game.race.roll && performance.now() > __game.race.roll.until + 100, null, { timeout: 90000, polling: 50 });
+await d.evaluate(recorder);
+await d.click(`.room-card[data-id="${roomId}"]`);
 const log = await late;
 const closed = log.findIndex(f => f.closed), cast = log.findIndex(f => f.castAt !== null);
 let hop = 0;
 for (let k = 1; k < log.length; k++) {
   const dt = Math.max((log[k].now - log[k - 1].now) / 1000, 0.05);
-  if (log[k].p.length === log[k - 1].p.length) log[k].p.forEach((p, i) => { hop = Math.max(hop, D(p, log[k - 1].p[i]) * 0.05 / dt); });
+  log[k].p.forEach((p, i) => { hop = Math.max(hop, D(p, log[k - 1].p[i]) * 0.05 / dt); });
 }
 const waited = log.slice(closed, cast < 0 ? log.length : cast);
 check(`the result a second late: the marbles wait behind the bar till then (${waited.length} frames after bets closed)`,
@@ -205,14 +237,26 @@ check(`the result a second late: the marbles wait behind the bar till then (${wa
 check(`and then roll into their slots with no hop (the most a marble moves in a 20th of a second: ${hop.toFixed(3)})`, hop < 0.6, hop);
 const atCountdown = log.find(f => f.closed && f.now >= f.until);
 check('in their slots when the countdown starts', atCountdown && atCountdown.slot !== null && atCountdown.slot < 1e-4, atCountdown && { slot: atCountdown.slot, since: atCountdown.now - atCountdown.until });
-const joined = await c.evaluate(() => window.__first);
-const seen = joined.filter(f => f.shown);
-check(`a player who joins during the countdown finds every marble in its slot (${seen.length} frames before GO; none shown behind the bar before the race is cast: ${joined.filter(f => !f.cast).length} frames)`,
-  !seen.length || seen.every(f => f.cast && f.shown === waiting.n && f.off < 1e-4), joined.slice(0, 6));
-if (!seen.length) console.log('(c came after GO: nothing to check before it)');
-if (shots) await c.screenshot({ path: `${shots}_late.png` });
+// c
+const cf = await c.evaluate(() => window.__first), rolled = cf.filter(f => f.s !== undefined);
+let chop = 0;
+for (let k = 1; k < rolled.length; k++) {
+  const dt = Math.max((rolled[k].now - rolled[k - 1].now) / 1000, 0.05);
+  rolled[k].p.forEach((p, i) => { chop = Math.max(chop, D(p, rolled[k - 1].p[i]) * 0.05 / dt); });
+}
+check(`a player who joins during the roll never sees a marble behind the bar (${cf.filter(f => !f.cast).length} frames before the result)`,
+  cf.length && cf.every(f => f.present === false || f.present === null) && cf.every(f => f.standIns === 0), cf.slice(0, 4));
+check(`and once it has the result, sees the marbles where the roll's clock has them, mid-roll (first at ${rolled[0]?.s?.toFixed(2)} s of ${rolled[0]?.last?.toFixed(2)})`,
+  rolled.length >= 10 && rolled[0].s < rolled[0].last && rolled.every(f => f.onClock && Math.abs(f.s - f.clockS) < 0.05 && f.off < 1e-9 && f.shown === waiting.n), rolled.slice(0, 3).map(({ p, ...f }) => f));
+check(`moving on from there with no hop (${chop.toFixed(3)})`, chop < 0.6, chop);
+// d
+const df = await d.evaluate(() => window.__first), seen = df.filter(f => f.cast && f.shown);
+check(`a player who joins during the countdown finds every marble in its slot (${seen.length} frames before GO; no stand-ins shown: ${df.every(f => f.standIns === 0)})`,
+  seen.length > 0 && df.every(f => f.standIns === 0) && seen.every(f => f.shown === waiting.n && (f.slot ?? f.off) < 1e-4 && (f.s === undefined || f.s >= f.last)), df.slice(0, 4));
+if (shots) await d.screenshot({ path: `${shots}_late.png` });
 await c.close();
-check('no page errors', !a.errs.length && !b.errs.length && !c.errs.length, [...a.errs, ...b.errs, ...c.errs]);
+await d.close();
+check('no page errors', !a.errs.length && !b.errs.length && !c.errs.length && !d.errs.length, [...a.errs, ...b.errs, ...c.errs, ...d.errs]);
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');
 await browser.close();
 process.exit(fails ? 1 : 0);

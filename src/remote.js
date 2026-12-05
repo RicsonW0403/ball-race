@@ -251,7 +251,8 @@ function onRoom(v) {
   // bets closed: the roll slot runs from closes_at to the countdown (race_starts_at less the countdown, once known);
   // the marbles roll into their places in it once the race is cast
   if (r.phase !== 'betting' && r.phase !== 'void') {
-    race.close({ at: toPerf(r.closes_at), until: r.race_starts_at ? toPerf(r.race_starts_at - r.rules.countdown_seconds * 1000) : undefined });
+    race.close({ at: toPerf(r.closes_at), until: r.race_starts_at ? toPerf(r.race_starts_at - r.rules.countdown_seconds * 1000) : undefined,
+      goAt: r.race_starts_at ? toPerf(r.race_starts_at) : null });
   }
   if (r.result && !rs.cast) { rs.cast = true; race.cast(r.result); logResult(v); }
   if (r.phase === 'betting') {
@@ -264,7 +265,8 @@ function onRoom(v) {
   if ((r.phase === 'racing' || r.phase === 'settled') && !rs.playing && r.race_starts_at) {
     rs.playing = true;
     const goAt = toPerf(r.race_starts_at);
-    rs.recordingP?.then(() => rs?.betsP).then(() => race.ready).then(ok => {
+    // (once the race is ready, the bets are waited for 1.5 s more at most: the race screen shows them)
+    rs.recordingP?.then(() => race.ready).then(ok => Promise.race([rs?.betsP, new Promise(done => setTimeout(done, 1500))]).then(() => ok)).then(ok => {
       if (!ok || rs?.id !== r.id) return;
       showWait(null);
       race.play({ picks: singlesOf(rs.bets), follow: marblesOf(rs.bets)[0], sequences: sequencesOf(rs.bets), goAt, onDone: () => { rs.raceDone = true; maybeShowResults(); } });
@@ -283,14 +285,15 @@ function startRound(v) {
   race.hud.hidden = true; race.hud.innerHTML = '';
   race.stage({ lineup: FIELD.filter(d => r.rules.field.includes(d.id)), seed: r.seed, order: r.order, track: r.rules.track ?? null });
   if (!chip || !r.rules.chips.includes(chip)) chip = r.rules.chips[0];
-  // pick up bets made before a reload (the race screen shows them, so it waits for them, for 1.5 s at most)
+  // pick up bets made before a reload (the race screen shows them, so it waits for them, for 1.5 s at most once the
+  // race is ready)
   const bets = api(`/api/game/rooms/${v.id}`).then(({ bets, last_bets }) => {
     if (rs?.id !== r.id) return;
     rs.bets = stakesOf(bets.filter(b => b.status === 'open' || b.status === 'won' || b.status === 'lost'));
     rs.lastBets = stakesOf(last_bets ?? []);
     renderBetPanel();
   }).catch(() => {});
-  rs.betsP = Promise.race([bets, new Promise(done => setTimeout(done, 1500))]);
+  rs.betsP = bets;
   // joined after the race already ended: just wait for the next round
   if (r.phase === 'settled') { rs.raceDone = true; }
 }

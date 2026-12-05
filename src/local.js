@@ -7,7 +7,7 @@ import { sfx } from './sfx.js';
 import { MODULE_INFO, SHUFFLE_MODULES } from './track.js';
 import { payoutPct, selectionKey, picksOf } from '../server/bets.ts';
 import { drawCourse, raceFits, RACE, TRACKS } from './sim/core.js';
-import { ROLL_SECONDS } from './scenes/pour.js';
+import { ROLL_SECONDS } from '../server/roll.ts';
 import { race, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
   renderResults as drawResults, slip, marblesOf, singlesOf, sequencesOf, hideResults, setNextIn, flashBalance, wireChrome } from './app.js';
 
@@ -76,7 +76,6 @@ async function closeBets() {
   round.phase = 'starting';
   // the roll slot: the marbles roll into their places once the race is cast, and it ends ROLL_SECONDS after bets close
   const closedAt = performance.now();
-  race.close({ at: closedAt, until: closedAt + ROLL_SECONDS * 1000 });
   showBetPanel(false);
   // 4% of every bet feeds the Best Run jackpot
   save.jackpot += sum(round.bets) * JACKPOT_RATE;
@@ -86,12 +85,13 @@ async function closeBets() {
   const ok = await round.prepared;
   showWait(null);
   if (!ok || round.phase !== 'starting') return;
+  // the race starts the countdown after the roll slot (or after now, if the race took longer to be ready), as the
+  // server's does; the roll slot is told to the scene now that it is staged for good (preparing may stage it again)
+  const until = Math.max(performance.now(), closedAt + ROLL_SECONDS * 1000), goAt = until + COUNTDOWN_SECONDS * 1000;
+  race.close({ at: closedAt, until, goAt });
   race.cast(round.result);
   logResult();
   round.phase = 'racing';
-  // the race starts the countdown after the roll slot (or after now, if the race took longer to be ready), as the
-  // server's does
-  const goAt = Math.max(performance.now(), closedAt + ROLL_SECONDS * 1000) + COUNTDOWN_SECONDS * 1000;
   race.play({ picks: singlesOf(round.bets), follow: marblesOf(round.bets)[0], sequences: sequencesOf(round.bets), goAt, onDone: settle });
 }
 
