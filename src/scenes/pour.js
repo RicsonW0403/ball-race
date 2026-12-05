@@ -58,6 +58,22 @@ export function tiltTray(course, t, betSeconds) {
   course.tray.group.rotation.x = -trayTilt(t, betSeconds);
 }
 
+// Once bets are closed the tray and its stand are lifted clear, straight up, out of the countdown's picture, and put
+// away there: from behind the pack, where the chase camera swings round to off the gate, the tray hung over the pen
+// would hide the line-up. AWAY: how long it takes (seconds; the countdown is longer) and how high it goes.
+export const AWAY = { time: 1.2, height: 6 };
+
+// Lift the course's tray and stand to where they are s seconds after bets closed (s = Infinity: put away; s = 0: in
+// place). Its tilt is left as it is.
+export function clearTray(course, s) {
+  const { group, stand, hinge } = course.tray, u = Math.min(1, Math.max(0, s / AWAY.time));
+  const lift = _up.set(0, 1, 0).applyQuaternion(_iq.copy(course.startSeg.quat).invert()).multiplyScalar(AWAY.height * u * u);
+  group.position.copy(hinge).add(lift);
+  stand.position.copy(lift);
+  group.visible = stand.visible = u < 1;
+}
+const _up = new THREE.Vector3(), _iq = new THREE.Quaternion();
+
 // The tray's shape as the marbles meet it: r, a marble's centre to the floor and the lip's edges; lip, its height
 // and thickness; meet, how far behind the lip's back face a marble resting against it is.
 function shape(course) {

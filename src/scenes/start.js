@@ -7,7 +7,7 @@
 import * as THREE from 'three';
 import { DRIFT_IN } from '../sim/core.js';
 import { MARBLE_R } from '../track.js';
-import { pourPose } from './pour.js';
+import { pourPose, pourTimes, trayTilt } from './pour.js';
 
 // No lead-change calls before every marble's pace has its full drift.
 export const LEAD_CALLS_FROM = DRIFT_IN[1];
@@ -55,13 +55,13 @@ export class LeadCalls {
 // rail) fits the screen.
 const INTRO_ZOOM = [2.3, 1.75];
 
-// The betting view (betting = true; see rideView) and the countdown: the countdown looks back up at the line-up from
+// The betting view (betting = true; see pourView) and the countdown: the countdown looks back up at the line-up from
 // downhill, swaying slowly from side to side (t: seconds of sway), high enough to see over the first obstacles.
 // zoom: the whole view pulled back from the line-up. camera: the scene's camera (its fov and aspect are used).
 // slots: where the field waits behind the gate (RaceSim.slots); free: the part of the screen the betting panel leaves
 // free (NDC: { left, right, bottom, top }).
 export function introView(course, camera, betting, t, slots = null, free = FULL) {
-  if (betting && slots) return rideView(course, camera, t, slots, free);
+  if (betting && slots) return pourView(course, camera, t, slots, free);
   const aspect = camera.aspect, seg = course.startSeg, s = seg.origin, zoom = aspect < 1 ? INTRO_ZOOM[0] : INTRO_ZOOM[1] * Math.max(1, 16 / 9 / aspect);
   const drop = 0.2 * zoom, dist = (aspect < 1 ? 3.3 : 2.6) * zoom;
   const target = new THREE.Vector3(s.x, s.y + 0.1 - drop, s.z - 0.7);
@@ -73,24 +73,23 @@ export const FULL = { left: -1, right: 1, bottom: -1, top: 1 };
 // The betting view's line of sight: from downhill, turned a little (turn, radians about the vertical)
 // and rise up from level, swaying by up to sway; what it shows fills fill of the free part of the screen.
 // (tests/start.test.ts checks every marble is in plain view all through the pour.)
-const RIDE = { turn: 0.15, rise: 0.9, sway: 0.12, fill: 0.9 };
-const ridePoints = new WeakMap();   // slots -> the points the betting view keeps in frame
+const VIEW = { turn: 0.15, rise: 0.9, sway: 0.12, fill: 0.9 };
+const pourPoints = new WeakMap();   // slots -> the points the betting view keeps in frame
 
-// The betting view: the tray the marbles are poured from while bets are placed (src/scenes/pour.js) and the line-up
-// they make, in the free part of the screen: above the betting sheet on a phone, beside the panel in landscape. It is
-// aimed and pulled back so that, a marble's radius round each, every marble in the tray and every slot are inside it.
-function rideView(course, camera, t, slots, free) {
-  let pts = ridePoints.get(slots);
-  if (!pts) {
-    pts = [...slots.map((_, k) => pourPose(course, slots.length, k, 0, 60)), ...slots];   // the marbles in the tray, and in their slots
-    ridePoints.set(slots, pts);
-  }
-  const a = RIDE.turn + Math.sin(t * 0.35) * RIDE.sway, back = course.startSeg.fwd.clone().setY(0).normalize();
-  const dir = back.applyAxisAngle(UP, a).multiplyScalar(Math.cos(RIDE.rise)).setY(Math.sin(RIDE.rise));
+// The betting view: the tray the marbles are poured from while bets are placed (src/scenes/pour.js), its stand, and the
+// pen they are poured into, rail to rail from the gate to the back rail, in the free part of the screen: above the
+// betting sheet on a phone, beside the panel in landscape. It is aimed and pulled back so that all of the tray,
+// level and fully tipped, the pen's corners and, a marble's radius round each, every marble in the tray and every slot
+// are inside it. (Not the rest of the start board: the run-up below the gate would leave the marbles small.)
+function pourView(course, camera, t, slots, free) {
+  let pts = pourPoints.get(slots);
+  if (!pts) pourPoints.set(slots, pts = framed(course, slots));
+  const a = VIEW.turn + Math.sin(t * 0.35) * VIEW.sway, back = course.startSeg.fwd.clone().setY(0).normalize();
+  const dir = back.applyAxisAngle(UP, a).multiplyScalar(Math.cos(VIEW.rise)).setY(Math.sin(VIEW.rise));
   probe.fov = camera.fov; probe.aspect = camera.aspect; probe.near = camera.near; probe.far = camera.far;
   probe.updateProjectionMatrix();
   const cx = (free.left + free.right) / 2, cy = (free.bottom + free.top) / 2;
-  const hw = (free.right - free.left) / 2 * RIDE.fill, hh = (free.top - free.bottom) / 2 * RIDE.fill;
+  const hw = (free.right - free.left) / 2 * VIEW.fill, hh = (free.top - free.bottom) / 2 * VIEW.fill;
   const target = new THREE.Vector3();
   for (const p of pts) target.add(p);
   target.divideScalar(pts.length);
@@ -104,6 +103,37 @@ function rideView(course, camera, t, slots, free) {
     dist *= Math.max((box.right - box.left) / 2 / hw, (box.top - box.bottom) / 2 / hh);
   }
   return { target, offset: dir.multiplyScalar(dist) };
+}
+
+// The points the betting view keeps in frame (see pourView), in world coordinates.
+function framed(course, slots) {
+  const T = course.tray, n = slots.length, pen = course.startPen(), seg = course.startSeg;
+  const pts = [...slots.map((_, k) => pourPose(course, n, k, 0, 60)), ...slots];   // the marbles in the tray, and in their slots
+  const c = pen.center.clone().sub(seg.origin).applyQuaternion(seg.quat.clone().invert());
+  for (const x of [-pen.halfWidth, pen.halfWidth]) for (const z of [c.z - pen.depth / 2, c.z + pen.depth / 2]) {
+    pts.push(new THREE.Vector3(x, 0, z).applyQuaternion(seg.quat).add(seg.origin));
+  }
+  const rot = T.group.rotation.x, { tip, end } = pourTimes(60);
+  for (const t of [0, (tip + end) / 2]) {   // level, and at its pouring angle
+    T.group.rotation.x = -trayTilt(t, 60);
+    pts.push(...corners(T.group));
+  }
+  T.group.rotation.x = rot;
+  pts.push(...corners(T.stand));
+  return pts;
+}
+
+// The corners of the boxes round every mesh under obj, as it is posed now, in world coordinates.
+function corners(obj) {
+  obj.updateWorldMatrix(true, true);
+  const out = [];
+  obj.traverse(o => {
+    if (!o.isMesh) return;
+    if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+    const { min, max } = o.geometry.boundingBox;
+    for (const x of [min.x, max.x]) for (const y of [min.y, max.y]) for (const z of [min.z, max.z]) out.push(new THREE.Vector3(x, y, z).applyMatrix4(o.matrixWorld));
+  });
+  return out;
 }
 
 // The extent on screen (NDC) of the points, a marble's radius round each, seen from target + dir * dist; leaves the

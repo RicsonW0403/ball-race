@@ -43,7 +43,7 @@ function newRound() {
   const forced = (params.get('course') || '').split(',');
   const track = params.get('modules') ? null : (TRACKS[params.get('track')] ? params.get('track') : 'long');
   const mine = round.n;
-  round.openedAt = performance.now();   // the betting window opens now: the marbles ride the elevator on its clock
+  round.openedAt = performance.now();   // the betting window opens now: the tray pours the marbles onto the start board on its clock
   round.prepared = (async () => {
     for (let i = 0; ; i++) {
       const order = drawCourse(Math.random, { modules: +(params.get('modules') || RACE.modules), track }).map((k, j) => SHUFFLE_MODULES.includes(forced[j]) ? forced[j] : k);

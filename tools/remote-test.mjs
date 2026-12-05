@@ -4,12 +4,12 @@
 //   the race plays back in step with the server's clock (checked against race_starts_at); a second
 //   browser that joins mid-race is at the same race time, even when the request for its bets never answers; after a
 //   reload mid-race the race screen shows the bets again; the results panel's balance matches the server; in the next
-//   round's betting window a player who joins mid-ride sees the elevator where a player there from the start does.
+//   round's betting window a player who joins before the tray tips finds every marble in it, one who joins mid-pour
+//   sees the marbles where a player there from the start does, and one who joins after the pour finds them in their slots.
 // Needs a betting window of about 60 s (game rules), and a Long room: a Short race can be over before the second
 // headless browser has loaded.
 // Usage: node tools/remote-test.mjs [shotsPrefix]   (`npm run dev -- --port 5199` with DATABASE_URL set, so the dev server runs the rooms)
 import { chromium } from 'playwright';
-import { liftTimes } from '../src/scenes/elevator.js';
 const shots = process.argv[2];
 const URL = 'http://localhost:5199/ball-race';
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
@@ -140,89 +140,82 @@ const shown = await a.evaluate(() => __game.player.balance);
 const server = await a.evaluate(async () => (await (await fetch('/api/game/me', { headers: { 'x-player-token': localStorage.getItem('marble-derby-player') } })).json()).player.balance);
 check('results balance matches the server', shown === server, { shown, server });
 
-// the elevator runs on the server's clock: a player who joins in the middle of the next round's betting window sees
-// the ride where one who was there from the start sees it. Each page works out where its marbles are at the same
-// server time T (on its own clock, from its own reading of the server's) and shows them where its clock puts them.
+// the pour runs on the server's clock (src/scenes/pour.js): in the next round's betting window, a player who joins before
+// the tray tips finds every marble in it, one who is there mid-pour sees the marbles where a player there from the
+// start does, and one who joins after the pour finds them in their slots. Each page works out where its marbles are on
+// its own clock (from its own reading of the server's).
 const first = await a.evaluate(() => __game.round.id);
-await a.waitForFunction(id => __game.round?.id !== id && __game.view.round.phase === 'betting' && __game.race.ride, first, { timeout: 60000, polling: 250 });
+await a.waitForFunction(id => __game.round?.id !== id && __game.view.round.phase === 'betting' && __game.race.pour, first, { timeout: 60000, polling: 250 });
 const win = await a.evaluate(() => ({ bet: __game.view.round.rules.bet_seconds, n: __game.race.lineup.length }));
-const { start: liftStart, end: liftEnd } = liftTimes(win.bet, win.n);
+const { tip, end } = await a.evaluate(async bet => { const { pourTimes } = await import('/src/scenes/pour.js'); return pourTimes(bet); }, win.bet);
+const D = (x, y) => Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
+// c's first frames once it is in the room's new round: the window's clock, and each marble shown (a stand-in, or once
+// the race is cast its own marble), its distance from where the clock puts it, from its cup and from its slot
+const firstFrames = () => c.evaluate(async () => {
+  const { pourPose } = await import('/src/scenes/pour.js');
+  const old = __game.race.token;
+  window.__first = new Promise(done => {
+    const frames = [];
+    const f = () => {
+      const r = __game.race;
+      if (__game.round && r.token !== old && r.course && (r.preview.length || r.marbles)) {
+        const n = r.lineup.length, bet = __game.view.round.rules.bet_seconds, t = r.pourClock();
+        const shown = r.marbles ? r.marbles.map(m => ({ m, i: m.bi, standIn: false })) : r.preview.map((m, i) => ({ m: { mesh: m.mesh }, i, standIn: true }));
+        frames.push({ t, state: r.state, server: Date.now() + __game.offset, marbles: shown.map(({ m, i, standIn }) => {
+          const p = m.mesh.position;
+          return { standIn, p: p.toArray(), clock: p.distanceTo(pourPose(r.course, n, i, r.pourT, bet)), cup: p.distanceTo(pourPose(r.course, n, i, 0, bet)), slot: p.distanceTo(r.raceSim.slots[i]),
+            cups: Math.min(...r.lineup.map((_, k) => p.distanceTo(pourPose(r.course, n, k, 0, bet)))) };
+        }) });
+      }
+      if (frames.length >= 3) done(frames); else requestAnimationFrame(f);
+    };
+    requestAnimationFrame(f);
+  });
+});
 const c = await open();   // (in the lobby: software rendering takes a while to load the page)
 await c.waitForSelector(`.room-card[data-id="${roomId}"]`, { timeout: 20000 });
-await a.waitForFunction(s => __game.race.rideClock() >= s, liftStart - 4, { timeout: 90000, polling: 100 });
+
+// before the tip: in the tray
+const early = Math.max(2, tip - 20);
+await a.waitForFunction(s => __game.race.pourClock() >= s, early, { timeout: 90000, polling: 100 });
+await firstFrames();
 await c.click(`.room-card[data-id="${roomId}"]`);
-await c.waitForFunction(id => window.__game?.round?.id === id && __game.race.preview?.length, await a.evaluate(() => __game.round.id), { timeout: 30000, polling: 100 });
-// (at least 3 s into the ride, so some marbles are riding and some may be in the pile)
-const T = await a.evaluate(s => { const r = __game.view.round; return Math.max(Date.now() + __game.offset + 300, r.closes_at - r.rules.bet_seconds * 1000 + s * 1000); }, liftStart + 3);
+let frames = await c.evaluate(() => window.__first);
+check(`a player joining before the tray tips (${frames[0].t.toFixed(2)} s in, the tray tips at ${tip} s) finds every marble in it, at its cup, where the clock puts it`,
+  frames.every(f => f.t < tip && f.marbles.length === win.n && f.marbles.every(m => m.standIn && m.cup < 1e-6 && m.clock < 1e-6)), frames.map(f => ({ t: f.t, m: f.marbles })));
+
+// mid-pour: both players' marbles at the same server time T, 1.5 s after the tip, on each page's own clock
+const T = await a.evaluate(s => { const r = __game.view.round; return Math.max(Date.now() + __game.offset + 300, r.closes_at - r.rules.bet_seconds * 1000 + s * 1000); }, tip + 1.5);
 const at = (p, T) => p.evaluate(async T => {
-  const { elevatorPose } = await import('/src/scenes/elevator.js');
-  const r = __game.race, t = (performance.now() + (T - (Date.now() + __game.offset)) - r.ride.openedAt) / 1000;
-  const shown = r.preview.every(m => m.mesh.position.distanceTo(r.ridePose(r.preview.indexOf(m))) < 1e-6);
-  return { t, shown, pos: r.preview.map((_, i) => elevatorPose(r.course, r.raceSim.slots, i, t, r.ride.betSeconds).toArray()),
-    tray: r.preview.map((_, i) => elevatorPose(r.course, r.raceSim.slots, i, 0, r.ride.betSeconds).toArray()), slots: r.raceSim.slots.map(p => p.toArray()) };
+  const { pourPose } = await import('/src/scenes/pour.js');
+  const r = __game.race, t = (performance.now() + (T - (Date.now() + __game.offset)) - r.pour.openedAt) / 1000, n = r.lineup.length;
+  const shown = r.preview.every((m, i) => m.mesh.position.distanceTo(r.pourAt(i)) < 1e-6);
+  return { t, shown, pos: r.preview.map((_, i) => pourPose(r.course, n, i, t, r.pour.betSeconds).toArray()),
+    tray: r.preview.map((_, i) => pourPose(r.course, n, i, 0, r.pour.betSeconds).toArray()), slots: r.raceSim.slots.map(p => p.toArray()) };
 }, T);
 const [pa2, pc2] = await Promise.all([at(a, T), at(c, T)]);
-const gap = Math.max(...pa2.pos.map((p, i) => Math.hypot(...p.map((v, k) => v - pc2.pos[i][k]))));
-const moved = pa2.pos.filter((p, i) => Math.hypot(...p.map((v, k) => v - pa2.tray[i][k])) > 0.01).length;
-const home = pa2.pos.filter((p, i) => Math.hypot(...p.map((v, k) => v - pa2.slots[i][k])) < 1e-6).length;
-check(`a player joining mid-window sees the ride where one there from the start does (${pa2.t.toFixed(2)} s in: ${moved} of ${win.n} off the tray, ${home} in the pile; ${gap.toFixed(3)} apart)`,
+const gap = Math.max(...pa2.pos.map((p, i) => D(p, pc2.pos[i])));
+const moved = pa2.pos.filter((p, i) => D(p, pa2.tray[i]) > 0.01).length;
+const home = pa2.pos.filter((p, i) => D(p, pa2.slots[i]) < 1e-6).length;
+check(`mid-pour a player there from the start and one who joined see the marbles in the same places (${pa2.t.toFixed(2)} s in: ${moved} of ${win.n} out of the tray, ${home} in their slots; ${gap.toFixed(3)} apart)`,
   gap < 0.3 && moved > 0 && home < win.n && Math.abs(pa2.t - pc2.t) < 0.3, { gap, moved, home, ta: pa2.t, tc: pc2.t });
 check('and both show their marbles where their clock puts them', pa2.shown && pc2.shown, { a: pa2.shown, c: pc2.shown });
 if (shots) await c.screenshot({ path: `${shots}_join.png` });
 
-// a player who opens the room late in the window, with marbles already delivered, finds them in the pile on the first
-// frames (not restarted from the tray), the rest where the clock puts them, and both where a player there from the
-// start sees them. (c goes back to the lobby and enters again: its first entry above has loaded the page, which under
-// software rendering takes several seconds, longer than the lift leaves.)
+// after the pour: c goes back to the lobby and enters again once a's clock is past the end of the pour (bets close 1.5 s
+// later; c may arrive after that, and find the race cast): on its first frames every marble is in its slot, or for
+// a cast marble hopping from its stand-in's slot to its own, on the board; none back in the tray
 await c.click('#back-btn');
 await c.waitForSelector(`.room-card[data-id="${roomId}"]`, { timeout: 20000 });
-// when the second marble reaches its slot (src/scenes/elevator.js rideTimes, on a's course); the last arrives at liftEnd
-const joinAt = await a.evaluate(async () => {
-  const { rideTimes } = await import('/src/scenes/elevator.js');
-  const r = __game.race;
-  return rideTimes(r.course, r.lineup.length, 1, r.ride.betSeconds).slot + 0.3;
-});
-const late = await a.waitForFunction(s => __game.race.rideClock() >= s && __game.view.round.phase === 'betting', joinAt, { timeout: 90000, polling: 50 }).then(() => true, () => false);
-check(`the round reaches ${joinAt.toFixed(2)} s, two marbles delivered (the lift ends at ${liftEnd} s), for a late join`, late, null);
+const late = await a.waitForFunction(s => __game.race.pourClock() >= s && __game.view.round.phase === 'betting', end + 0.05, { timeout: 90000, polling: 20 }).then(() => true, () => false);
+check(`the round reaches the end of the pour (${end} s) with bets still open, for a late join`, late, null);
 if (late) {
-  // c records its first frames in the room: the ride clock, each marble, and where the clock and the pile put it
-  await c.evaluate(async () => {
-    const { elevatorPose, rideTimes } = await import('/src/scenes/elevator.js');
-    const old = __game.race.token;
-    window.__first = new Promise(done => {
-      const frames = [];
-      const f = () => {
-        const r = __game.race;
-        if (__game.round && r.token !== old && r.ride && r.preview.length) {
-          const n = r.preview.length, bet = r.ride.betSeconds;
-          // (the server's time when this pose was taken: from when this page's ride started, not from the round)
-          frames.push({ t: r.rideT, server: r.ride.openedAt + r.rideT * 1000 + (Date.now() + __game.offset - performance.now()), marbles: r.preview.map((m, i) => ({
-            p: m.mesh.position.toArray(), slot: r.raceSim.slots[i].toArray(), pose: elevatorPose(r.course, r.raceSim.slots, i, r.rideT, bet).toArray(),
-            delivered: rideTimes(r.course, n, i, bet).slot <= r.rideT })) });
-        }
-        if (frames.length >= 3) done(frames); else requestAnimationFrame(f);
-      };
-      requestAnimationFrame(f);
-    });
-  });
+  await firstFrames();
   await c.click(`.room-card[data-id="${roomId}"]`);
-  const frames = await c.evaluate(() => window.__first);
-  // where a (there from the start) has each marble at the same server times, on its own clock
-  const there = await a.evaluate(async Ts => {
-    const { elevatorPose } = await import('/src/scenes/elevator.js');
-    const r = __game.race;
-    return Ts.map(T => { const t = (performance.now() + (T - (Date.now() + __game.offset)) - r.ride.openedAt) / 1000;
-      return r.preview.map((_, i) => elevatorPose(r.course, r.raceSim.slots, i, t, r.ride.betSeconds).toArray()); });
-  }, frames.map(f => f.server));
-  const D = (x, y) => Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
-  const delivered = frames[0].marbles.filter(m => m.delivered).length;
-  const offPile = Math.max(...frames.flatMap(f => f.marbles.filter(m => m.delivered).map(m => D(m.p, m.slot))));
-  const offClock = Math.max(...frames.flatMap(f => f.marbles.map(m => D(m.p, m.pose))));
-  const apart = Math.max(...frames.flatMap((f, k) => f.marbles.map((m, i) => D(m.p, there[k][i]))));
-  check(`a late joiner (${frames[0].t.toFixed(2)} s in) finds the ${delivered} marbles already delivered in the pile on its first frames (within 0.3: ${offPile.toFixed(3)}), some still riding`,
-    delivered >= 2 && delivered < win.n && offPile < 0.3, { delivered, offPile, t: frames.map(f => f.t) });
-  check(`and every marble where the clock puts it (${offClock.toExponential(1)})`, offClock < 1e-6, offClock);
-  check(`and where the player there from the start has it (within 0.3: ${apart.toFixed(3)})`, apart < 0.3, apart);
+  frames = await c.evaluate(() => window.__first);
+  const astray = frames.flatMap(f => f.marbles.filter(m => m.standIn ? m.slot > 1e-6 : m.cups < 0.5));
+  check(`a player joining after the pour (${frames[0].t.toFixed(2)} s in, ${frames[0].state}${frames[0].marbles[0]?.standIn ? '' : ', cast'}) finds every marble in its slot, none in the tray`,
+    frames[0].t >= end && frames.every(f => f.marbles.length === win.n) && !astray.length, { frames, astray });
   if (shots) await c.screenshot({ path: `${shots}_late.png` });
 }
 await c.close();

@@ -5,10 +5,12 @@
 //      k-th is given the look of the marble the result says finishes k-th. The result can arrive after the
 //      simulation is done (the game server only reveals it when bets close).
 //   3. play(): the recording is played back as the race, with camera, commentary and HUD.
-// Between prepare() and play() the scene previews the start (the betting window): the marbles are poured from the
-// tray onto the start board (src/scenes/pour.js, on the window's clock) and wait behind the gate in number order;
-// once the race is cast they hop to their real slots (a marble still being poured goes on to its stand-in's slot
-// and hops to its own when the pour is over).
+// Between prepare() and play() the scene previews the start (the betting window): the marbles wait in the tray over
+// the start board, and near the close of bets it tips and pours them onto the board behind the gate (src/scenes/pour.js,
+// on the window's clock). Until the race is cast, stand-ins are poured in number order; once it is, every marble hops
+// from its stand-in to its own place in the pour (the slot its body starts from in the simulation) and goes on from
+// there, so a result cast before or during the pour never makes a marble jump. Once bets are closed the tray is lifted
+// clear, out of the way of the chase camera off the gate.
 // Physics is real, so the race looks natural, but the finishing order is always the given result.
 import * as THREE from 'three';
 import { MARBLE_R, MODULE_INFO } from '../track.js';
@@ -19,7 +21,7 @@ import { sfx } from '../sfx.js';
 import { wait } from '../anim.js';
 import { dotTexture } from '../textures.js';
 import { chaseOffset, followCamera, FULL, introView, LeadCalls, StartPhase, standings, startView } from './start.js';
-import { pourPose, pourTimes, tiltTray } from './pour.js';
+import { clearTray, pourPose, pourTimes, tiltTray } from './pour.js';
 
 const params = new URLSearchParams(location.search);
 const TIME_SCALE = +(params.get('ts') || 1);   // debug: play the recording back faster
@@ -27,6 +29,7 @@ const DEBUG = params.has('ts') || params.has('debug');
 const log = e => { if (DEBUG) (window.__stalls ||= []).push(e); };   // telemetry for headless tests
 const PACE = params.has('pace') ? +params.get('pace') : undefined;   // debug: ?pace=N cruising speed, 0 = governor off
 const START_EASE = 1.2;   // seconds the chase camera takes to go from the start view (whole pack) to its usual framing
+const HOP = 1.8;          // a cast marble's hop from its stand-in to its own place in the pour takes 1 / HOP seconds
 
 export class RaceScene {
   constructor(renderer) {
@@ -72,12 +75,12 @@ export class RaceScene {
     this.world = this.raceSim.world;
     this.state = 'intro';   // preview the line-up while the race is simulated and bets are placed
     this.introT = 0;
-    this.ride = betSeconds && openedAt !== null ? { betSeconds, openedAt } : null;
-    this.rideT = this.rideClock();
+    this.pour = betSeconds && openedAt !== null ? { betSeconds, openedAt } : null;
+    this.pourT = this.pourClock();
     // stand-ins, poured into the line-up in number order until the race is cast
     this.preview = lineup.map((def, i) => {
       const mesh = makeMarble(def, MARBLE_R);
-      mesh.position.copy(this.ridePose(i));
+      mesh.position.copy(this.pourAt(i));
       this.scene.add(mesh);
       return { def, mesh };
     });
@@ -85,12 +88,14 @@ export class RaceScene {
     return token;
   }
 
-  // Seconds into the betting window (Infinity without one: the ride is over).
-  rideClock() { return this.ride ? (performance.now() - this.ride.openedAt) / 1000 : Infinity; }
+  // Seconds into the betting window (Infinity without one: the pour is over).
+  pourClock() { return this.pour ? (performance.now() - this.pour.openedAt) / 1000 : Infinity; }
 
-  // Where the marble poured into slot i (RaceSim.slots) is rideT seconds into the window.
-  ridePose(i) {
-    return this.ride ? pourPose(this.course, this.lineup.length, i, this.rideT, this.ride.betSeconds) : this.raceSim.slots[i].clone();
+  // Where the marble poured into slot i (RaceSim.slots) is pourT seconds into the window (a new vector); once the pour
+  // is over, or without a window, at rest (by default its slot).
+  pourAt(i, rest = this.raceSim.slots[i]) {
+    const P = this.pour;
+    return P && this.pourT < pourTimes(P.betSeconds).end ? pourPose(this.course, this.lineup.length, i, this.pourT, P.betSeconds) : rest.clone();
   }
 
   // Local mode: stage, then simulate the race here.
@@ -131,16 +136,14 @@ export class RaceScene {
     for (const m of this.marbles) this.byBody[m.bi] = m;
     this.pose(0);
     for (const m of this.marbles) m.home = m.mesh.position.clone();
-    // each marble in the line-up hops from its stand-in's spot to its own slot; while the pour is still going it is
-    // poured on as its stand-in was, and hops once the pour is over
-    const t = this.rideClock();
+    // each marble takes over its own place in the pour (body bi starts from slot bi), hopping there from where its
+    // stand-in is: in the tray, over the lip, in the air or on the board, wherever the pour has got to
     for (const m of this.marbles) {
       const i = this.preview.findIndex(p => p.def.id === m.def.id), pv = this.preview[i];
-      m.ride = this.ride && pv && t < pourTimes(this.ride.betSeconds).end ? i : null;
-      m.hopFrom = pv ? pv.mesh.position.clone() : m.home.clone();
-      m.hopT = m.ride === null && pv && pv.mesh.position.distanceTo(m.home) > 0.05 ? 0 : 1;
+      m.standIn = pv ? i : m.bi;
+      m.hopT = m.standIn === m.bi ? 1 : 0;
       m.hopDelay = Math.random() * 0.3;   // cosmetic only
-      if (pv) { this.scene.remove(pv.mesh); m.mesh.position.copy(m.hopFrom); }
+      if (pv) { this.scene.remove(pv.mesh); m.mesh.position.copy(pv.mesh.position); }
     }
     this.preview = [];
   }
@@ -168,10 +171,11 @@ export class RaceScene {
   // end then. If it's already past, the countdown is skipped and playback jumps to the right moment.
   play({ picks = [], follow = null, sequences = [], onDone, goAt = null }) {
     this.onDone = onDone;
-    // bets are closed: the ride is over (it ends 1.5 s before they close; only bets closed early, by the test tools,
-    // find a marble still riding, and it is put in its slot)
-    for (const m of this.marbles) if (m.ride !== null) { m.ride = null; m.hopT = 1; m.mesh.position.copy(m.home); }
-    this.course.tray.group.rotation.x = 0;   // and the tray hangs level
+    // bets are closed: the pour is over (it ends 1.5 s before they close; only bets closed early, by the test tools,
+    // find it still going, and then every marble is put in its place); a hop still under way ends during the countdown
+    if (this.pour && this.pourClock() < pourTimes(this.pour.betSeconds).end) for (const m of this.marbles) { m.hopT = 1; m.mesh.position.copy(m.home); }
+    this.pour = null;
+    this.awayT = 0;   // and the tray is lifted clear (it is put away at GO)
     // the chase camera takes the direction of travel at once: someone joining mid-race may land on a level
     // that runs the other way from the start
     this.camSnap = true;
@@ -239,6 +243,7 @@ export class RaceScene {
   // Join a race already under way at t seconds: everything before t happens silently.
   startAt(t) {
     for (const m of this.marbles) { m.hopT = 1; m.mesh.position.copy(m.home); }
+    clearTray(this.course, Infinity);
     this.course.openGate();
     this.state = 'racing';
     this.goAt = performance.now() - t * 1000 / TIME_SCALE;
@@ -270,6 +275,7 @@ export class RaceScene {
     this.$count.textContent = 'GO!'; this.$count.className = 'countdown pop go';
     sfx.go();
     for (const m of this.marbles) { m.hopT = 1; m.mesh.position.copy(m.home); }
+    clearTray(this.course, Infinity);
     this.course.openGate();
     this.state = 'racing';
     this.time = 0;
@@ -335,22 +341,22 @@ export class RaceScene {
     if (!this.course) return;
     dt = Math.min(dt, 0.05);
     this.course.update(dt * TIME_SCALE);
-    if (this.state === 'intro' && this.ride) {
-      this.rideT = this.rideClock();
-      tiltTray(this.course, this.rideT, this.ride.betSeconds);
-      this.preview.forEach((p, i) => p.mesh.position.copy(this.ridePose(i)));
+    if (this.state === 'intro' && this.pour) {
+      this.pourT = this.pourClock();
+      tiltTray(this.course, this.pourT, this.pour.betSeconds);
+      this.preview.forEach((p, i) => p.mesh.position.copy(this.pourAt(i)));
     }
+    if (this.state === 'countdown') clearTray(this.course, this.awayT += dt);
+    // each cast marble: where the pour has its own place (at rest: where its body starts); until it has hopped there,
+    // where its stand-in's is, and on the hop a blend of the two with a little arc over the rest
     if (this.marbles && (this.state === 'intro' || this.state === 'countdown')) for (const m of this.marbles) {
-      if (m.ride !== null) {   // being poured on; once the pour is over it hops to its own slot
-        m.mesh.position.copy(this.ridePose(m.ride));
-        if (this.rideT < pourTimes(this.ride.betSeconds).end) continue;
-        m.ride = null; m.hopFrom = m.mesh.position.clone(); m.hopT = m.hopFrom.distanceTo(m.home) > 0.05 ? 0 : 1; m.hopDelay = 0;
-      }
-      if (m.hopT >= 1) continue;
-      if ((m.hopDelay -= dt) > 0) continue;
-      m.hopT = Math.min(1, m.hopT + dt * 1.8);
+      const own = this.pourAt(m.bi, m.home);
+      if (m.hopT >= 1) { m.mesh.position.copy(own); continue; }
+      const from = this.pourAt(m.standIn);
+      if ((m.hopDelay -= dt) > 0) { m.mesh.position.copy(from); continue; }
+      m.hopT = Math.min(1, m.hopT + dt * HOP);
       const e = m.hopT * m.hopT * (3 - 2 * m.hopT);
-      m.mesh.position.lerpVectors(m.hopFrom, m.home, e);
+      m.mesh.position.lerpVectors(from, own, e);
       m.mesh.position.y += Math.sin(Math.PI * m.hopT) * 0.45;
     }
     if (this.state === 'racing' || this.state === 'ending') {
@@ -530,7 +536,7 @@ export class RaceScene {
     this.sun.target.position.copy(this.cam.target);
   }
 
-  // The part of the screen the betting panel and the top bar leave free, in NDC (the betting view frames the ride in
+  // The part of the screen the betting panel and the top bar leave free, in NDC (the betting view frames the pour in
   // it): above the sheet on a phone, beside it in landscape (whichever leaves more room); all of it below the top bar
   // while the panel is away.
   freeView() {

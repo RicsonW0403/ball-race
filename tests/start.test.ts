@@ -12,7 +12,7 @@ import { MARBLE_R } from '../src/track.js'
 // @ts-expect-error plain JS module
 import { rng } from '../src/rng.js'
 // @ts-expect-error plain JS module
-import { pourPose, tiltTray } from '../src/scenes/pour.js'
+import { clearTray, pourPose, tiltTray } from '../src/scenes/pour.js'
 // @ts-expect-error plain JS module
 import { chaseOffset, followCamera, introView, LEAD_CALLS_FROM, LeadCalls, StartPhase, standings, startView } from '../src/scenes/start.js'
 
@@ -132,40 +132,76 @@ it('lead changes are still called once the race has opened up', async () => {
 // the sheet on a phone (it is taller with Correct result picked), beside the panel in landscape, below the top bar;
 // and the least a marble's width on screen may be there (px).
 const BETTING = [
-  { w: 390, h: 844, fov: 62, free: [0, 390, 54, 344], px: 15 },
-  { w: 390, h: 844, fov: 62, free: [0, 390, 54, 279], px: 15 }, // (Correct result)
-  { w: 360, h: 640, fov: 62, free: [0, 360, 54, 205], px: 11 },
-  { w: 844, h: 390, fov: 48, free: [0, 506, 54, 390], px: 17 },
-  { w: 1280, h: 800, fov: 48, free: [0, 860, 54, 800], px: 30 },
+  { w: 390, h: 844, fov: 62, free: [0, 390, 54, 344], px: 22 },
+  { w: 390, h: 844, fov: 62, free: [0, 390, 54, 279], px: 22 }, // (Correct result)
+  { w: 360, h: 640, fov: 62, free: [0, 360, 54, 205], px: 15 },
+  { w: 844, h: 390, fov: 48, free: [0, 506, 54, 390], px: 27 },
+  { w: 1280, h: 800, fov: 48, free: [0, 860, 54, 800], px: 47 },
 ]
 const ndc = (w: number, h: number, [l, r, t, b]: number[]) => ({ left: (l / w) * 2 - 1, right: (r / w) * 2 - 1, top: 1 - (t / h) * 2, bottom: 1 - (b / h) * 2 })
+const BET = 15
 
-it('the betting view shows the ride: the tray, the lift, the chute and the pile together, in the part of the screen the panel leaves free', () => {
-  const BET = 15
+/** Whether o and everything it hangs from are shown. */
+const shown = (o: any) => { for (; o; o = o.parent) if (!o.visible) return false; return true }
+
+/** The corners of every mesh under obj (its geometry's box, posed as it is now), in world coordinates. */
+function corners(obj: any) {
+  obj.updateMatrixWorld(true)
+  const out: any[] = []
+  obj.traverse((o: any) => {
+    if (!o.isMesh) return
+    if (!o.geometry.boundingBox) o.geometry.computeBoundingBox()
+    const b = o.geometry.boundingBox
+    for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) out.push(new THREE.Vector3(x, y, z).applyMatrix4(o.matrixWorld))
+  })
+  return out
+}
+
+/** The pen's corners on the start board: rail to rail, from the gate to the back rail. */
+function penCorners(course: any) {
+  const P = course.startPen(), s = course.startSeg, inv = s.quat.clone().invert()
+  const c = P.center.clone().sub(s.origin).applyQuaternion(inv)
+  const out: any[] = []
+  for (const x of [-P.halfWidth, P.halfWidth]) for (const z of [c.z - P.depth / 2, c.z + P.depth / 2]) out.push(new THREE.Vector3(x, 0, z).applyQuaternion(s.quat).add(s.origin))
+  return out
+}
+
+/** Pose the camera as the view v has it; its right and up. */
+function look(camera: any, v: any) {
+  camera.position.copy(v.target).add(v.offset)
+  camera.lookAt(v.target)
+  camera.updateMatrixWorld()
+  return { right: new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0), up: new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1) }
+}
+
+it('the betting view shows the tray and the whole board in the part of the screen the panel leaves free', () => {
   for (const { w, h, fov, free, px } of BETTING) {
     const camera = new THREE.PerspectiveCamera(fov, w / h, 0.05, 200)
     const rect = ndc(w, h, free)
+    const inside = (q: any, where: string) => {
+      expect(q.x, where).toBeGreaterThanOrEqual(rect.left)
+      expect(q.x, where).toBeLessThanOrEqual(rect.right)
+      expect(q.y, where).toBeGreaterThanOrEqual(rect.bottom)
+      expect(q.y, where).toBeLessThanOrEqual(rect.top)
+      expect(q.z, where).toBeLessThan(1)
+    }
     for (const track of Object.keys(TRACKS)) for (const seed of [1, 2]) for (const n of [2, 3, 7]) {
       const sim = new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track, n })
       const at = `${w}x${h} (free ${free}) ${track} seed ${seed} n ${n}`
+      const pen = penCorners(sim.course)
       let smallest = Infinity
       // the window's clock and the view's sway run together here (the scene's sway starts when the round is staged)
       for (let t = 0; t <= BET; t += 0.25) {
-        const v = introView(sim.course, camera, true, t, sim.slots, rect)
-        camera.position.copy(v.target).add(v.offset)
-        camera.lookAt(v.target)
-        camera.updateMatrixWorld()
-        const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0), up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1)
+        const { right, up } = look(camera, introView(sim.course, camera, true, t, sim.slots, rect))
+        // the tray, tipped as it is then, and its stand
+        tiltTray(sim.course, t, BET)
+        for (const g of [sim.course.tray.group, sim.course.tray.stand]) for (const p of corners(g)) inside(p.clone().project(camera), `${at} at ${t} s: the tray (${g.name})`)
+        for (const p of pen) inside(p.clone().project(camera), `${at} at ${t} s: the pen`)
         for (let i = 0; i < n; i++) {
           const p = pourPose(sim.course, n, i, t, BET)
           for (const [sx, sy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
             const q = p.clone().addScaledVector(right, sx * MARBLE_R).addScaledVector(up, sy * MARBLE_R).project(camera)
-            const where = `${at} marble ${i} at ${t} s: (${q.x.toFixed(3)}, ${q.y.toFixed(3)})`
-            expect(q.x, where).toBeGreaterThanOrEqual(rect.left)
-            expect(q.x, where).toBeLessThanOrEqual(rect.right)
-            expect(q.y, where).toBeGreaterThanOrEqual(rect.bottom)
-            expect(q.y, where).toBeLessThanOrEqual(rect.top)
-            expect(q.z, where).toBeLessThan(1)
+            inside(q, `${at} marble ${i} at ${t} s: (${q.x.toFixed(3)}, ${q.y.toFixed(3)})`)
           }
           const a = p.clone().addScaledVector(right, -MARBLE_R).project(camera), b = p.clone().addScaledVector(right, MARBLE_R).project(camera)
           smallest = Math.min(smallest, ((b.x - a.x) / 2) * w)
@@ -177,40 +213,90 @@ it('the betting view shows the ride: the tray, the lift, the chute and the pile 
   }
 })
 
-it('nothing of the course hides a marble on its ride from the betting view: not the board, its rails, the lift or its stand', () => {
-  const BET = 15, rays = new THREE.Raycaster()
+it('nothing of the course hides a marble from the betting view during the pour', () => {
+  const rays = new THREE.Raycaster()
   for (const { w, h, fov, free } of BETTING) {
     const camera = new THREE.PerspectiveCamera(fov, w / h, 0.05, 200)
     for (const track of Object.keys(TRACKS)) for (const seed of [1, 2]) for (const n of [3, 7]) {
       const sim = new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track, n })
-      const up = new THREE.Vector3(0, 1, 0).applyQuaternion(sim.course.startSeg.quat)
-      sim.course.root.updateMatrixWorld(true)
       const meshes: any[] = []
       sim.course.root.traverse((o: any) => o.isMesh && meshes.push(o))
       for (const sway of [0, 4.5, 13.5]) { // (the middle of the sway and both ends)
         const v = introView(sim.course, camera, true, sway, sim.slots, ndc(w, h, free))
         const eye = v.target.clone().add(v.offset)
-        for (const t of [0, 5, 9, 9.3, 9.5, 9.7, 10, 10.3, 10.6, 11, 11.5, 12, 13.5]) for (let i = 0; i < n; i++) {
-          if (i === 0) { // (the tray tipped as it is then)
-            tiltTray(sim.course, t, BET)
-            sim.course.root.updateMatrixWorld(true)
-          }
-          const p = pourPose(sim.course, n, i, t, BET)
-          // how far short of q the line of sight to it is blocked (0: in view)
-          const blocked = (q: any) => {
-            const d = q.distanceTo(eye)
-            rays.set(eye, q.clone().sub(eye).normalize())
+        for (const t of [0, 5, 9, 9.3, 9.5, 9.7, 9.9, 10, 10.15, 10.3, 10.6, 11, 11.5, 12, 12.5, 13, 13.5, 14.5]) {
+          tiltTray(sim.course, t, BET) // (the tray tipped as it is then)
+          sim.course.root.updateMatrixWorld(true)
+          const visible = meshes.filter(shown)
+          for (let i = 0; i < n; i++) {
+            // how far short of its centre the line of sight to it is blocked (up to half a marble's radius of it may be
+            // behind a rail it lies against)
+            const p = pourPose(sim.course, n, i, t, BET), d = p.distanceTo(eye)
+            rays.set(eye, p.clone().sub(eye).normalize())
             rays.far = d
-            const hit = rays.intersectObjects(meshes, false)[0]
-            return hit ? d - hit.distance : 0
+            const hit = rays.intersectObjects(visible, false)[0]
+            expect(hit ? d - hit.distance : 0, `${w}x${h} ${track} seed ${seed} n ${n} sway ${sway}: marble ${i} at ${t} s, behind ${hit?.object.name}`).toBeLessThan(MARBLE_R / 2)
           }
-          // to its centre (up to half a marble's radius of it may be behind a rail it lies against), or else to its
-          // top: from the far end of the sway a marble near the rail can have its lower half behind the rail's top
-          const top = p.clone().addScaledVector(up, MARBLE_R)
-          const short = Math.min(blocked(p), blocked(top))
-          expect(short, `${w}x${h} ${track} seed ${seed} n ${n} sway ${sway}: marble ${i} at ${t} s`).toBeLessThan(MARBLE_R / 2)
         }
       }
     }
   }
 })
+
+// Once bets are closed the tray and its stand are lifted clear (clearTray, s seconds after the race is started, which
+// is when bets close), out of the countdown's picture, and put away by GO: from behind the pack, where the chase camera
+// swings round to off the gate, the tray hung over the pen would hide the line-up.
+it('the tray hides no marble from the countdown, nor from the chase camera off the gate up to the first piece, tipped or level', async () => {
+  const rays = new THREE.Raycaster()
+  for (const [w, h, fov] of [[390, 844, 62], [360, 640, 62], [844, 390, 48], [1280, 800, 48]]) {
+    const camera = new THREE.PerspectiveCamera(fov, w / h, 0.05, 200)
+    for (const track of Object.keys(TRACKS)) for (const seed of [1, 2]) {
+      const { course, frames } = await race(track, seed, 2)
+      const T = course.tray, rig: any[] = []
+      for (const g of [T.group, T.stand]) g.traverse((o: any) => o.isMesh && rig.push(o))
+      const up = new THREE.Vector3(0, 1, 0).applyQuaternion(course.startSeg.quat)
+      // what of the tray is in view, between eye and the marble at p (its centre or its top)
+      const hides = (eye: any, p: any) => [p, p.clone().addScaledVector(up, MARBLE_R)].map((q) => {
+        rays.set(eye, q.clone().sub(eye).normalize())
+        rays.far = q.distanceTo(eye)
+        return rays.intersectObjects(rig.filter(shown), false)[0]?.object.name
+      }).find(Boolean)
+      for (const tilt of [0, THREE.MathUtils.degToRad(50)]) { // (bets closed after the pour, or by the test tools during it)
+        const at = `${w}x${h} ${track} seed ${seed} tilt ${tilt.toFixed(2)}`
+        // the countdown, the marbles in their slots, as the tray is lifted clear
+        for (const s of [0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, Infinity]) {
+          clearTray(course, s)
+          T.group.rotation.x = -tilt
+          course.root.updateMatrixWorld(true)
+          for (const sway of [0, 2.5, 4.5, 13.5]) {
+            const v = introView(course, camera, false, sway)
+            const eye = v.target.clone().add(v.offset)
+            for (const [i, p] of frames[0].entries()) expect(hides(eye, p), `${at} countdown sway ${sway}, ${s} s after bets closed: marble ${i}`).toBeUndefined()
+            // and it is put away only once it is out of the picture (above it)
+            if (rig.some(shown)) continue
+            look(camera, v)
+            for (const q of corners(T.group).concat(corners(T.stand))) expect(q.project(camera).y, `${at} countdown sway ${sway}: the tray put away in view`).toBeGreaterThan(1)
+          }
+        }
+        // GO: the countdown view swings round to the start view, eased every frame as the scene does; and from the
+        // start view itself (where the swing settles: a page that joins at GO starts there)
+        for (const sway of [0, 2.5, 4.5, 13.5]) {
+          const intro = introView(course, camera, false, sway)
+          const cam = { target: intro.target.clone(), pos: intro.target.clone().add(intro.offset) }
+          const k = 1 - Math.exp(-REC_DT * 3.2)
+          for (let f = 0; f < frames.length; f++) {
+            const marbles = frames[f]
+            const v = startView(course, marbles, course.startSeg.fwd, camera)
+            followCamera(cam, v.target, v.offset, k, true)
+            for (const [i, p] of marbles.entries()) {
+              const where = `${at} sway ${sway} at ${(f * REC_DT).toFixed(2)} s: marble ${i}`
+              expect(hides(cam.pos, p), `${where}, swinging round`).toBeUndefined()
+              expect(hides(v.target.clone().add(v.offset), p), `${where}, from the start view`).toBeUndefined()
+            }
+            if (Math.max(...marbles.map((p: any) => course.progress(p))) >= course.segments[1].startDist) break
+          }
+        }
+      }
+    }
+  }
+}, 300000)

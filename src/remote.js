@@ -276,7 +276,7 @@ function startRound(v) {
   slip.reset();
   hideResults();
   race.hud.hidden = true; race.hud.innerHTML = '';
-  // the betting window on this page's clock (from the server's: the marbles ride the elevator on it)
+  // the betting window on this page's clock (from the server's: the tray pours the marbles onto the start board on it)
   const betSeconds = r.rules.bet_seconds, openedAt = toPerf(r.closes_at - betSeconds * 1000);
   race.stage({ lineup: FIELD.filter(d => r.rules.field.includes(d.id)), seed: r.seed, order: r.order, track: r.rules.track ?? null, betSeconds, openedAt });
   if (!chip || !r.rules.chips.includes(chip)) chip = r.rules.chips[0];
