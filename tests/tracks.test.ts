@@ -144,8 +144,8 @@ it('every body in the world has a shape: a shapeless one would end the broadphas
   }
 })
 
-// The start. While bets are placed the marbles are poured out of a tray across the start board, one under each of
-// its cups (which marble takes which cup is drawn from the course's stream), each landing a little off its cup and
+// The start. While bets are placed the marbles roll down a ramp onto the start board, one from each of its cups
+// across it (which marble takes which cup is drawn from the course's stream), each landing a little off its cup and
 // rolling down to the gate or into a hollow between two marbles already there: so the line-up spans the board rail
 // to rail, mostly on the gate with now and then one a row back, and differs from seed to seed. When the gate opens
 // they fan out across the track like a pool break, and a plain run-up comes before the first piece.
