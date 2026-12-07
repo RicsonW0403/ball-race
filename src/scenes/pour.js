@@ -4,8 +4,8 @@
 // roll: each marble's piece of the bar drops and it rolls in one smooth way, seen from above, from its spot down the
 // ramp, over the lip and on across the pen into its own slot (Course.pileSlots): a diagonal where its slot is not
 // straight below it, bent only as much as it takes to keep clear of the ramp's rails, of the bar pieces and marbles
-// still waiting, and of the marbles already in their slots (see way()); rarely an S-curve, across mostly late
-// (S_CURVE). It speeds up all the way down the ramp, flies off the lip and eases steadily to rest in its slot; it never
+// still waiting, and of the marbles already in their slots (see way()); rarely an S-curve, across mostly after the lip
+// (sCurve). It speeds up all the way down the ramp, flies off the lip and eases steadily to rest in its slot; it never
 // turns back or slides sideways after landing. Where ways cross or pass, the marbles go a moment apart, and any two
 // keep a gap you can see between them (GAP) whenever one of them moves, but a marble settling beside its neighbour in
 // the line-up (rollPlan). Should that leave a marble without a way, the marbles go one after another instead (the last
@@ -67,11 +67,14 @@ const RAIL_X = HALF - MARBLE_R - 0.006, RAIL_TO = Z_EXIT - MARBLE_R;
 // arriving straight down the board), of u^p (p > 1: across later). Late: u counted only from where the marble is past
 // the bar pieces' reach (Z_BARRED), straight down the ramp until then, so that it leaves clear of its neighbours' bar
 // pieces while they are up and still goes across mostly before the lip. Each marble takes the straightest whose way
-// clears what it must (rollPlan), its p raised from that until it clears the ramp's rails. From S_CURVE on they go
-// across mostly late, the last rank (p 2.2) mostly after the lip: the S-curves.
+// clears what it must (rollPlan), its p raised from that until it clears the ramp's rails. (How much of a way's move
+// across is after the lip depends on the shape, its p and the slot: way's after. S_CURVE: the first rank with p over 1.)
 const BENDS = [[1, 1, 1], [0.6, 1, 1], [1, 0.6, 1], [0.3, 0.6, 1], [0.6, 0.3, 1], [0, 0.3, 1], [0.3, 0, 1],
   [0, 1, 1, 1], [0, 0.6, 1, 1], [0, 0.3, 1, 1], [0, 0, 1, 1], [0, 0, 1.5], [0, 0, 2.2]];
 export const S_CURVE = BENDS.findIndex(b => b[2] > 1);
+// Whether marble m of a roll (P.marbles) is on an S-curve: it goes more than a marble's width across, most of that
+// after the lip (its way's after over a half).
+export const sCurve = m => Math.abs(m.slot.x - m.x) > 2 * MARBLE_R && m.after > 0.5;
 const BENT = 0.08;   // seconds a marble is willing to be later in its slot for each step straighter
 const JITTER = 0.14; // the most a marble's start is put off (from the result: not every marble starts on the same beat)
 

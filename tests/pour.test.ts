@@ -21,7 +21,7 @@ import { Course, MARBLE_R, RAMP, SPREAD, TRACK_W } from '../src/track.js'
 // @ts-expect-error plain JS module
 import { rng } from '../src/rng.js'
 // @ts-expect-error plain JS module
-import { APPROACH, barPieces, GAP, lastResortOrder, poseRamp, RATE_MOST, rollLocal, rollPlan, rollPose, rollRate, S_CURVE, waitSpot } from '../src/scenes/pour.js'
+import { APPROACH, barPieces, GAP, lastResortOrder, poseRamp, RATE_MOST, rollLocal, rollPlan, rollPose, rollRate, sCurve, waitSpot } from '../src/scenes/pour.js'
 
 const ON_BOARD = MARBLE_R + 0.01
 const sim = (track: string, seed: number, n = 7) => new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track, n })
@@ -432,7 +432,8 @@ function startMeshes(c: any) {
 
 /** Every result of seven on the two line-ups with two marbles behind the gate row that the S-curves are counted on,
  *  planned once (the first time it is asked for) and kept: for each, its field, every roll's P.last, how many rolls
- *  have a marble on an S-curve (BENDS rank S_CURVE or more in src/scenes/pour.js, the last resort's too), and the
+ *  have a marble on an S-curve (sCurve in src/scenes/pour.js: more than a marble's width across, most of it after the
+ *  lip), and the
  *  first 60 results with a way bent the most (rank 5 or more: leaving straight down the ramp). */
 let sevensKept: { f: Field; lasts: number[]; curves: number; bent: number[][] }[] | null = null
 function sevens() {
@@ -442,7 +443,7 @@ function sevens() {
     for (const so of perms(7)) {
       const P = rollPlan(f.course, 7, so)
       lasts.push(P.last)
-      if (P.marbles.some((m: any) => m.rank >= S_CURVE)) curves++
+      if (P.marbles.some(sCurve)) curves++
       if (bent.length < 60 && P.marbles.some((m: any) => m.rank >= 5)) bent.push(so)
     }
     return { f, lasts, curves, bent }
@@ -467,7 +468,7 @@ it('marbles keep a visible gap: GAP between their surfaces whenever one moves, b
   expect(worst, where).toBeLessThanOrEqual(0)
 }, 300_000)
 
-it('few S-curves: at most 1 roll of seven in 10 has a marble whose sideways move is mostly after the lip (every result on medium 38 and long 74)', () => {
+it('few S-curves: at most 1 roll of seven in 10 has a marble going more than a marble\'s width across, most of it after the lip (sCurve; every result on medium 38 and long 74)', () => {
   const all = sevens(), share = all.reduce((s, x) => s + x.curves, 0) / all.reduce((s, x) => s + x.lasts.length, 0)
   console.log(`S-curves: ${all.map((x) => `${x.f.track} ${x.f.seed} ${(100 * x.curves / x.lasts.length).toFixed(1)}%`).join(', ')}; all ${(100 * share).toFixed(1)}%`)
   expect(share).toBeLessThanOrEqual(0.1)
