@@ -72,8 +72,8 @@ export function introView(course, camera, betting, t, slots = null, free = FULL,
 export const FULL = { left: -1, right: 1, bottom: -1, top: 1 };
 // The lines of sight of the betting view and of the roll's: from downhill, turned by turn (radians about the vertical)
 // and rise up from level, swaying by up to sway; what it shows fills fill of the free part of the screen. Both look
-// down from high over the gate, 20° or more off the ramp's normal (the ramp's floor is about 32° from level), so the ramp
-// shows as a slope rather than face-on as an upright board. While bets are open the view is turned three-quarters, 20.6°
+// down at 46° from level, from behind and above the gate and pulled back a little (fill), 10° or more off the ramp's
+// normal (the ramp's floor is about 32° from level), so the ramp shows as a slope going away rather than face-on. While bets are open the view is turned three-quarters, 20.6°
 // off the ramp's centre line and held there (a sway would take it under 20°), so one side rail and the frame under the
 // ramp's top show its slope. Once bets close the roll is seen straight down the ramp (once the marbles roll, the
 // slope shows plainly), which leaves the marbles in the pen bigger in landscape; the camera eases from one to the other
@@ -81,8 +81,8 @@ export const FULL = { left: -1, right: 1, bottom: -1, top: 1 };
 // (tests/start.test.ts checks the angles, that every marble is in plain view all the while they wait and roll and as
 // the view changes, and how big they are.)
 const VIEW = {
-  betting: { turn: 0.36, rise: 1.4, sway: 0, fill: 0.97 },
-  roll: { turn: 0, rise: 1.4, sway: 0.12, fill: 0.9 },
+  betting: { turn: 0.36, rise: 0.8, sway: 0, fill: 0.85 },
+  roll: { turn: 0, rise: 0.8, sway: 0.12, fill: 0.78 },
 };
 const pourPoints = new WeakMap();   // slots -> the points the betting view keeps in frame
 

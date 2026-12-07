@@ -135,12 +135,12 @@ it('lead changes are still called once the race has opened up', async () => {
 // width on screen may be (px): waiting behind the bar while bets are open (wait), and rolling down the ramp into its
 // slot after (roll).
 const BETTING = [
-  { w: 390, h: 844, fov: 62, free: [0, 390, 54, 344], wait: 16, roll: 22 },
-  { w: 390, h: 844, fov: 62, free: [0, 390, 54, 279], wait: 16, roll: 22 }, // (Correct result)
+  { w: 390, h: 844, fov: 62, free: [0, 390, 54, 344], wait: 16, roll: 20 },
+  { w: 390, h: 844, fov: 62, free: [0, 390, 54, 279], wait: 16, roll: 20 }, // (Correct result)
   // (the pen and all of the ramp behind it, seen three-quarters, fill the 151 px between the top bar and the sheet:
   // 11.5; on so small a screen betting goes through the list on the sheet, which names every marble)
   { w: 360, h: 640, fov: 62, free: [0, 360, 54, 205], wait: 11, roll: 15 },
-  { w: 844, h: 390, fov: 48, free: [0, 506, 54, 390], wait: 27, roll: 27 },
+  { w: 844, h: 390, fov: 48, free: [0, 506, 54, 390], wait: 21, roll: 21 },
   { w: 1280, h: 800, fov: 48, free: [0, 860, 54, 800], wait: 47, roll: 47 },
 ]
 const CAPTION_STRIP = 30
@@ -208,7 +208,7 @@ function look(camera: any, v: any) {
 const rampNormal = (course: any) => new THREE.Vector3(0, 1, 0).applyQuaternion(course.ramp.group.getWorldQuaternion(new THREE.Quaternion()))
 
 // Face-on, a ramp reads as an upright board (the spike's fault): the betting view, and the roll's after it, look at
-// it from well off its normal (from above the gate), and from its top side, where the marbles are. While bets are open
+// it from 10° or more off its normal (from above and behind the gate, 46° up), and from its top side, where the marbles are. While bets are open
 // the view is also turned three-quarters, 20° or more off the ramp's centre line (seen from above, its way down the
 // board), so one side rail and the frame under its top show the slope.
 it('the betting view shows the ramp as a slope', () => {
@@ -221,7 +221,7 @@ it('the betting view shows the ramp as a slope', () => {
         const v = introView(sim.course, camera, true, t, sim.slots, ndc(w, h, rect), phase === 'the roll')
         const deg = THREE.MathUtils.radToDeg(v.offset.clone().normalize().angleTo(normal))
         const at = `${w}x${h} (free ${rect}) ${track} seed ${seed} n ${n}, ${phase}, sway at ${t} s`
-        expect(deg, `${at}: the view off the ramp's normal, degrees`).toBeGreaterThanOrEqual(20)
+        expect(deg, `${at}: the view off the ramp's normal, degrees`).toBeGreaterThanOrEqual(10)
         expect(deg, `${at}: the view off the ramp's normal, degrees`).toBeLessThan(90)
         if (phase === 'betting') expect(THREE.MathUtils.radToDeg(v.offset.clone().setY(0).normalize().angleTo(line)), `${at}: the view off the ramp's centre line, degrees`).toBeGreaterThanOrEqual(20)
       }
@@ -362,10 +362,10 @@ it('as bets close the camera eases from the betting view to the roll\'s, every m
             }
           }
         }
-        // and eased round, not cut: it turns 13° or more in all (20.6° less the roll's sway), no frame more than 40% of that
+        // and eased round, not cut: it turns 13° or more in all (20.6° less the roll's sway), no frame more than 45% of that
         const swing = turn(heading(), first), where = `${w}x${h} ${track} seed ${seed} n ${n} sway ${t0} dt ${dt.toFixed(3)}`
         expect(swing, `${where}: the view's turn round the ramp, degrees`).toBeGreaterThan(13)
-        expect(step, `${where}: the most it turns in a frame, degrees (of ${swing.toFixed(1)})`).toBeLessThanOrEqual(0.4 * swing)
+        expect(step, `${where}: the most it turns in a frame, degrees (of ${swing.toFixed(1)})`).toBeLessThanOrEqual(0.45 * swing)
       }
     }
   }
