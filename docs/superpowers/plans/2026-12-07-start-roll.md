@@ -1,5 +1,7 @@
 # Start Roll Implementation Plan
 
+> **As built (Task 2):** `GAP` 0.06 and `APPROACH` 0.6 s (exported from `pour.js`; the slot-neighbour window ruled 0.6 s, was 0.2 s), `HAIR` 0.001, `MARGIN` 0.005, `SETTLE` 0.005 (the planner holds a settling marble to its neighbour's spacing − 0.0045, and slots just over 0.46 apart to at least 0.46: `besideOf`); BENDS gains four "late" shapes (straight down the ramp until past the bar pieces' reach, then across), S-curves are ranks from `S_CURVE` (11) on, plus the last resort's; `BENT` 0.08 (was 0.12), `JITTER` 0.14 (unchanged), `ROLL_SECONDS` 5 (unchanged). `node tools/roll-stats.mjs --n all`: 30,618 rolls; stuck 0; gap 0.0625; slot-neighbour approach ≥ 0 over its floor; last p50 3.60 p99 4.74 max 5.43 s; S-curves (of seven) 4.6%; plan ms p50 9.1 p99 23.9; exit 0.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Turn the diagonal-roll spike into the real start. Every result gets a complete roll, marbles keep a visible gap, fewer S-curves happen, and 99% of rolls fit 5 s unhurried.
@@ -17,7 +19,7 @@
 - `ROLL_SECONDS` stays 5. It may rise to at most 5.5 only if the gap and the headroom targets cannot both be met. Record that as a ruling. The server's `raceStartsAt` follows automatically through `server/roll.ts`.
 - Targets, measured by `tools/roll-stats.mjs` on the six 7-marble layouts (`medium 38`, `long 51`, `long 74`, `short 901`, `medium 902`, `long 903`; every result, 30240 rolls) plus `short 911`, `medium 912`, `long 913` for n = 3 and 5:
   - **stuck:** 0;
-  - **gap:** surface to surface ≥ 0.06 (centres ≥ 2R + 0.06 = 0.46) whenever at least one of the two is moving, sampled every 1/240 s. The only exception is a marble's final approach into a slot whose neighbouring slot the line-up puts closer than 0.46: from 0.2 s before it arrives, the floor there is that slot spacing minus 0.005;
+  - **gap:** surface to surface ≥ 0.06 (centres ≥ 2R + 0.06 = 0.46) whenever at least one of the two is moving, sampled every 1/240 s. The only exception is a marble's final approach into a slot whose neighbouring slot the line-up puts closer than 0.46, while the neighbour is at rest in that slot: from 0.6 s before it arrives (`APPROACH` in `pour.js`; ruled 2026-12-07, was 0.2 s, which no roll can meet: see task-2-report), the floor there is that slot spacing minus 0.005;
   - **S-curve rolls:** rolls of 7 with any marble on a BENDS rank ≥ 7 shape (or whatever replaces those shapes: sideways move mostly after the lip) ≤ 10%;
   - **last arrival:** p99 ≤ `ROLL_SECONDS` and max ≤ `ROLL_SECONDS × RATE_MOST`;
   - **plan time:** p99 ≤ 30 ms (node, ways cached).

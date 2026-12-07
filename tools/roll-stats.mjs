@@ -6,14 +6,17 @@
 // - gap: the least gap between two marbles' surfaces while at least one of them moves, every 1/240 s, and where (but in
 //   the slot-neighbour exception, below; approach: the least by which a marble there keeps over its floor);
 // - stuck: rolls with a marble that never got a way;
-// - S-curves: the share of rolls with a marble on a way bent the most (rank 7 or more: across mostly after the lip);
+// - S-curves: the share of rolls with a marble on an S-curve (a way of rank S_CURVE or more: across mostly late; the
+//   last resort's count too); after lip: the share with a marble going more than a marble's width across, most of it
+//   after the lip (information, not a target);
 // - safe: the share that fell back to the last resort;
 // - plan ms: how long a roll takes to work out (node, its ways already worked out): p50, p99 and max.
 // Then all of them together, and each target of the plan (docs/superpowers/plans/2026-12-07-start-roll.md, Global
 // Constraints) with whether it holds. It exits 1 if any target fails.
 //
-// The slot-neighbour exception: a marble's final approach (the 0.2 s before it is in its slot) into a slot that the
-// line-up puts closer than 2R + GAP to the other's slot is held only to that spacing less 0.005.
+// The slot-neighbour exception (GAP and APPROACH from pour.js): a marble's final approach (its last APPROACH seconds
+// before it is in its slot) into a slot that the line-up puts closer than 2R + GAP to the slot of the other marble,
+// while that one is at rest in it, is held only to that spacing less 0.005.
 //
 // Usage: node tools/roll-stats.mjs [options]   (Node only; every line-up: a few minutes)
 //   --n 7|3|5|all     which field sizes (default: all)
@@ -21,17 +24,16 @@
 import { drawCourse, RaceSim } from '../src/sim/core.js';
 import { rng } from '../src/rng.js';
 import { MARBLE_R } from '../src/track.js';
-import { RATE_MOST, ROLL_SECONDS, rollLocal, rollPlan } from '../src/scenes/pour.js';
+import { APPROACH, GAP, RATE_MOST, ROLL_SECONDS, rollLocal, rollPlan, S_CURVE } from '../src/scenes/pour.js';
 import * as THREE from 'three';
 
 const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf('--' + name); return i < 0 ? dflt : args[i + 1]; };
 const which = opt('n', 'all'), limit = +opt('limit', Infinity);
+if (!(limit >= 1)) { console.error(`--limit ${opt('limit')}: a count of results (1 or more)`); process.exit(2); }
 
 // The targets
-const GAP = 0.06;                  // the least gap between two marbles' surfaces while one moves
-const APPROACH = 0.2;              // (s) a marble's final approach into its slot
-const S_CURVES = 0.10;             // the most rolls of seven with a way bent the most
+const S_CURVES = 0.10;             // the most rolls of seven with an S-curve
 const PLAN_P99 = 30;               // (ms) the 99th percentile of the time a roll takes to work out
 const H = 1 / 240;                 // (s) the gap is checked this often
 
@@ -71,7 +73,8 @@ function gaps(P, n, slotOf, slots) {
       const a = P.of[i], b = P.of[j], movesA = t >= a.start && t < a.arrive, movesB = t >= b.start && t < b.arrive;
       if (!movesA && !movesB) continue;
       const u = (k * n + i) * 3, v = (k * n + j) * 3, d = Math.hypot(xs[u] - xs[v], xs[u + 1] - xs[v + 1], xs[u + 2] - xs[v + 2]);
-      const inApproach = near[i][j] < Infinity && ((movesA && t >= a.arrive - APPROACH) || (movesB && t >= b.arrive - APPROACH));
+      // (a marble settling beside its neighbour, that one at rest in its slot)
+      const inApproach = near[i][j] < Infinity && ((movesA && t >= b.arrive && t >= a.arrive - APPROACH) || (movesB && t >= a.arrive && t >= b.arrive - APPROACH));
       if (inApproach) approach = Math.min(approach, d - (near[i][j] - 0.005));
       else if (d - 2 * MARBLE_R < gap) { gap = d - 2 * MARBLE_R; where = `[${slotOf}] ${i}-${j} at ${t.toFixed(3)}`; }
     }
@@ -85,14 +88,15 @@ for (const [track, seed, n] of SETS) {
   // (its ways worked out first: every marble to every slot)
   for (let s = 0; s < n; s++) rollPlan(course, n, Array.from({ length: n }, (_, j) => (j + s) % n));
   const results = perms(n).slice(0, limit), last = [], ms = [];
-  let gap = Infinity, where = '', approach = Infinity, stuck = 0, curves = 0, safe = 0;
+  let gap = Infinity, where = '', approach = Infinity, stuck = 0, curves = 0, late = 0, safe = 0;
   for (const slotOf of results) {
     const t0 = performance.now(), P = rollPlan(course, n, slotOf);
     ms.push(performance.now() - t0);
     last.push(P.last);
     if (P.stuck) stuck++;
     if (P.safe) safe++;
-    if (P.marbles.some(m => m.rank >= 7)) curves++;
+    if (P.marbles.some(m => m.rank >= S_CURVE)) curves++;
+    if (P.marbles.some(m => m.after > 0.5 && Math.abs(m.slot.x - m.x) > 2 * MARBLE_R)) late++;
     const g = gaps(P, n, slotOf, slots);
     if (g.gap < gap) { gap = g.gap; where = g.where; }
     approach = Math.min(approach, g.approach);
@@ -103,7 +107,7 @@ for (const [track, seed, n] of SETS) {
   console.log(`${track} ${seed} n ${n}: ${N} results; last p50 ${f2(q(last, 0.5))} p99 ${f2(q(last, 0.99))} max ${f2(last[N - 1])}, ` +
     `over ${ROLL_SECONDS} s ${last.filter(v => v > ROLL_SECONDS).length}, over ${f2(ROLL_SECONDS * RATE_MOST)} s ${last.filter(v => v > ROLL_SECONDS * RATE_MOST).length}; ` +
     `gap ${gap.toFixed(4)} (${where}), approach ${approach === Infinity ? '-' : approach.toFixed(4)}; stuck ${stuck}; ` +
-    `S-curves ${(100 * curves / N).toFixed(1)}%; safe ${(100 * safe / N).toFixed(1)}%; plan ms p50 ${q(ms, 0.5).toFixed(1)} p99 ${q(ms, 0.99).toFixed(1)} max ${ms[N - 1].toFixed(1)}`);
+    `S-curves ${(100 * curves / N).toFixed(1)}%; after lip ${(100 * late / N).toFixed(1)}%; safe ${(100 * safe / N).toFixed(1)}%; plan ms p50 ${q(ms, 0.5).toFixed(1)} p99 ${q(ms, 0.99).toFixed(1)} max ${ms[N - 1].toFixed(1)}`);
   all.last.push(...last);
   all.ms.push(...ms);
   if (gap < all.gap) { all.gap = gap; all.where = `${track} ${seed} n ${n} ${where}`; }

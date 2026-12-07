@@ -21,7 +21,7 @@ import { Course, MARBLE_R, RAMP, SPREAD, TRACK_W } from '../src/track.js'
 // @ts-expect-error plain JS module
 import { rng } from '../src/rng.js'
 // @ts-expect-error plain JS module
-import { barPieces, lastResortOrder, poseRamp, RATE_MOST, rollLocal, rollPlan, rollPose, rollRate, waitSpot } from '../src/scenes/pour.js'
+import { APPROACH, barPieces, GAP, lastResortOrder, poseRamp, RATE_MOST, rollLocal, rollPlan, rollPose, rollRate, S_CURVE, waitSpot } from '../src/scenes/pour.js'
 
 const ON_BOARD = MARBLE_R + 0.01
 const sim = (track: string, seed: number, n = 7) => new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track, n })
@@ -110,6 +110,25 @@ function closestOf(xs: Float64Array, K: number, n: number) {
   }
   return best
 }
+/** How far below its floor two marbles of the roll P of n come while at least one of them moves, in centres()'s
+ *  samples (xs, K: dt apart; tol: how much below 2R + GAP is let pass, for samples off the plan's grid), and where
+ *  (short > 0: too close). The floor is 2R + GAP: a gap of GAP between their surfaces, whether the other is moving, waiting at its
+ *  spot or in its slot. But a marble in its last APPROACH s before it is in its slot, beside a neighbour at rest in its
+ *  own slot that the line-up puts closer than 2R + GAP, settles beside it: there the floor is their slots' spacing
+ *  less 0.005. */
+function gapOf(P: any, n: number, xs: Float64Array, K: number, dt: number, tol: number) {
+  let worst = { short: -Infinity, i: -1, j: -1, t: 0 }
+  for (let k = 0; k < K; k++) for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+    const t = k * dt, a = P.of[i], b = P.of[j], ma = t >= a.start && t < a.arrive, mb = t >= b.start && t < b.arrive
+    if (!ma && !mb) continue
+    const s = Math.hypot(a.slot.x - b.slot.x, a.slot.z - b.slot.z)
+    const settles = s < 2 * MARBLE_R + GAP && ((ma && !mb && t >= b.arrive && t >= a.arrive - APPROACH) || (mb && !ma && t >= a.arrive && t >= b.arrive - APPROACH))
+    const u = (k * n + i) * 3, v = (k * n + j) * 3, d = Math.hypot(xs[u] - xs[v], xs[u + 1] - xs[v + 1], xs[u + 2] - xs[v + 2])
+    const short = (settles ? s - 0.005 : 2 * MARBLE_R + GAP - tol) - d
+    if (short > worst.short) worst = { short, i, j, t }
+  }
+  return worst
+}
 
 /** Work out the roll of n marbles to slotOf on course and check it all through. Returns what it found worst. */
 function check(course: any, n: number, slotOf: number[], at: string) {
@@ -119,10 +138,10 @@ function check(course: any, n: number, slotOf: number[], at: string) {
   if (ms > (planned++ ? PLAN_MOST : FIRST_PLAN_MOST)) fail(`took ${ms.toFixed(1)} ms to work out`)
   // it fits the slot played at most RATE_MOST times as fast
   if (P.last / ROLL_SECONDS > RATE_MOST + 1e-9) fail(`over in ${P.last.toFixed(3)} s: ${(P.last / ROLL_SECONDS).toFixed(3)} times as fast as the clock`)
-  // every marble's centre every H (start-board coordinates), and how close two come
+  // every marble's centre every H (start-board coordinates), how close two come, and the gap they keep (gapOf)
   const { xs, K } = centres(P, n, H), X = (k: number, q: number) => (k * n + q) * 3
-  const { d: closest, i, j, k } = closestOf(xs, K, n)
-  if (closest < 2 * MARBLE_R - 0.01) fail(`marbles ${i} and ${j} ${closest.toFixed(4)} apart at ${(k * H).toFixed(3)} s`)
+  const { d: closest } = closestOf(xs, K, n), g = gapOf(P, n, xs, K, H, 0.002)
+  if (g.short > 0) fail(`marbles ${g.i} and ${g.j} ${g.short.toFixed(4)} closer than they may be at ${g.t.toFixed(3)} s`)
   // in its slot at the end
   for (let q = 0; q < n; q++) {
     const m = P.of[q], end = xs.subarray(X(K - 1, q), X(K - 1, q) + 3)
@@ -314,11 +333,8 @@ it('every result of two to six marbles, on a line-up of each track drawn from se
 // The last resort (rollPlan's safe plan): each marble in turn in an order that keeps every way off the slots filled
 // before it, bent as much as it takes to leave its spot straight down the ramp. It is what rollPlan falls back to when
 // the greedy plan leaves a marble without a way, so it must work for every result.
-/** Centres no closer than this in the last resort (start-board coordinates), at every 1/120 s: a hair inside
- *  Course.settle's touch (2R + 0.005; see PASS in src/scenes/pour.js). */
-const SAFE_CLEAR = 2 * MARBLE_R + 0.004
-
-/** Check a last-resort roll: marked so, no marble stuck, every one in its own slot by P.last, and SAFE_CLEAR apart. */
+/** Check a last-resort roll: marked so, no marble stuck, every one in its own slot by P.last, and the gap kept (gapOf,
+ *  every 1/240 s). */
 function checkSafe(course: any, n: number, slotOf: number[], P: any, at: string) {
   const fail = (what: string) => { throw new Error(`${at}: ${what}`) }
   if (!P.safe) fail('not the last resort')
@@ -329,9 +345,9 @@ function checkSafe(course: any, n: number, slotOf: number[], P: any, at: string)
     if (m.slot !== slots[slotOf[q]]) fail(`marble ${q} goes to the wrong slot`)
     if (Math.hypot(p.x - m.slot.x, p.y - ON_BOARD, p.z - m.slot.z) > 1e-6) fail(`marble ${q} not in its slot at the end`)
   }
-  const { xs, K } = centres(P, n, 1 / 120), c = closestOf(xs, K, n)
-  if (c.d < SAFE_CLEAR - 1e-9) fail(`marbles ${c.i} and ${c.j} ${c.d.toFixed(5)} apart at ${(c.k / 120).toFixed(3)} s`)
-  return c.d
+  const { xs, K } = centres(P, n, 1 / 240), g = gapOf(P, n, xs, K, 1 / 240, 0.002)
+  if (g.short > 0) fail(`marbles ${g.i} and ${g.j} ${g.short.toFixed(5)} closer than they may be at ${g.t.toFixed(3)} s`)
+  return closestOf(xs, K, n).d
 }
 
 for (const [track, seed] of [['long', 51], ['medium', 38], ['long', 74]] as [string, number][]) {
@@ -377,7 +393,9 @@ it('the last resort\'s order exists for every result (every track, seeds 1..10, 
   for (const f of fields()) for (const slotOf of perms(f.n)) {
     const o = lastResortOrder(f.course, f.n, slotOf)
     results++
-    if (o.forced || o.bent) throw new Error(`${f.track} ${f.seed} n ${f.n} [${slotOf}]: ${o.forced ? 'no order' : 'an order only with ways bent more'}`)
+    if (o.forced) throw new Error(`${f.track} ${f.seed} n ${f.n} [${slotOf}]: no order`)
+    const q = o.ways.findIndex((w: any) => !w.clear)
+    if (q >= 0) throw new Error(`${f.track} ${f.seed} n ${f.n} [${slotOf}]: marble ${q}'s way does not keep clear of the other spots and bar pieces`)
   }
   expect(results).toBe(Object.keys(TRACKS).length * 10 * (2 + 6 + 24 + 120 + 720 + 5040))
 }, 300_000)
@@ -412,14 +430,56 @@ function startMeshes(c: any) {
   return { ramp, board }
 }
 
-/** Fields with two marbles behind the gate row, and the first 60 of their results with a way bent the most (leaving
- *  straight down the ramp and arriving straight down the board: BENDS in src/scenes/pour.js). */
-function* fallbacks(): Generator<[Field, number[][]]> {
-  for (const [track, seed] of [['medium', 38], ['long', 74]] as [string, number][]) {
-    const sm = sim(track, seed), f = { track, seed, n: 7, course: sm.course, slots: sm.slots }
-    yield [f, perms(7).filter((so) => rollPlan(f.course, 7, so).marbles.some((m: any) => m.rank >= 5)).slice(0, 60)]
-  }
+/** Every result of seven on the two line-ups with two marbles behind the gate row that the S-curves are counted on,
+ *  planned once (the first time it is asked for) and kept: for each, its field, every roll's P.last, how many rolls
+ *  have a marble on an S-curve (BENDS rank S_CURVE or more in src/scenes/pour.js, the last resort's too), and the
+ *  first 60 results with a way bent the most (rank 5 or more: leaving straight down the ramp). */
+let sevensKept: { f: Field; lasts: number[]; curves: number; bent: number[][] }[] | null = null
+function sevens() {
+  sevensKept ??= ([['medium', 38], ['long', 74]] as [string, number][]).map(([track, seed]) => {
+    const sm = sim(track, seed), f = { track, seed, n: 7, course: sm.course, slots: sm.slots }, lasts: number[] = [], bent: number[][] = []
+    let curves = 0
+    for (const so of perms(7)) {
+      const P = rollPlan(f.course, 7, so)
+      lasts.push(P.last)
+      if (P.marbles.some((m: any) => m.rank >= S_CURVE)) curves++
+      if (bent.length < 60 && P.marbles.some((m: any) => m.rank >= 5)) bent.push(so)
+    }
+    return { f, lasts, curves, bent }
+  })
+  return sevensKept
 }
+/** Fields with two marbles behind the gate row, and the first 60 of their results with a way bent the most. */
+function* fallbacks(): Generator<[Field, number[][]]> {
+  for (const { f, bent } of sevens()) yield [f, bent]
+}
+
+it('marbles keep a visible gap: GAP between their surfaces whenever one moves, but a marble settling beside its neighbour in the line-up (the brief\'s rolls and rolls with ways bent the most, every 1/240 s)', () => {
+  expect([GAP, APPROACH]).toEqual([0.06, 0.6])
+  let worst = -Infinity, where = '', rolls = 0
+  const sets = function* (): Generator<[Field, number[][]]> { for (const f of fields()) yield [f, results(f)]; yield* fallbacks() }
+  for (const [f, list] of sets()) for (const slotOf of list) {
+    const P = rollPlan(f.course, f.n, slotOf), { xs, K } = centres(P, f.n, 1 / 240), g = gapOf(P, f.n, xs, K, 1 / 240, 0.002)
+    rolls++
+    if (g.short > worst) { worst = g.short; where = `${f.track} ${f.seed} n ${f.n} [${slotOf}]: ${g.i} and ${g.j} at ${g.t.toFixed(3)} s` }
+  }
+  console.log(`gap: ${rolls} rolls, closest to the floor ${(-worst).toFixed(4)} over it (${where})`)
+  expect(worst, where).toBeLessThanOrEqual(0)
+}, 300_000)
+
+it('few S-curves: at most 1 roll of seven in 10 has a marble whose sideways move is mostly after the lip (every result on medium 38 and long 74)', () => {
+  const all = sevens(), share = all.reduce((s, x) => s + x.curves, 0) / all.reduce((s, x) => s + x.lasts.length, 0)
+  console.log(`S-curves: ${all.map((x) => `${x.f.track} ${x.f.seed} ${(100 * x.curves / x.lasts.length).toFixed(1)}%`).join(', ')}; all ${(100 * share).toFixed(1)}%`)
+  expect(share).toBeLessThanOrEqual(0.1)
+}, 300_000)
+
+it('rolls fit the slot: 99 in 100 are over inside ROLL_SECONDS unhurried, and none needs more than RATE_MOST (every result on medium 38 and long 74)', () => {
+  const lasts = sevens().flatMap((x) => x.lasts).sort((a, b) => a - b)
+  const p99 = lasts[Math.min(lasts.length - 1, Math.floor(0.99 * lasts.length))], max = lasts[lasts.length - 1]
+  console.log(`last: p99 ${p99.toFixed(2)} s, max ${max.toFixed(2)} s`)
+  expect(p99).toBeLessThanOrEqual(ROLL_SECONDS)
+  expect(max).toBeLessThanOrEqual(ROLL_SECONDS * RATE_MOST)
+}, 300_000)
 
 it('no marble passes through the ramp, its rails, bar or legs, the board, its rails, the gate, the back rail or the START block (the brief\'s rolls, and rolls with ways bent the most)', () => {
   let worst = Infinity, where = '', near = 0
