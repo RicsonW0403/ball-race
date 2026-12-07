@@ -51,6 +51,13 @@ const RAIL_X = HALF - MARBLE_R - 0.006, RAIL_TO = Z_EXIT - MARBLE_R;
 const BENDS = [[1, 1, 1], [0.6, 1, 1], [1, 0.6, 1], [0.3, 0.6, 1], [0.6, 0.3, 1], [0, 0.3, 1], [0.3, 0, 1], [0, 0, 1.5], [0, 0, 2.2]];
 const BENT = 0.12;   // seconds a marble is willing to be later in its slot for each step straighter
 const JITTER = 0.14; // the most a marble's start is put off (from the result: not every marble starts on the same beat)
+// The last resort (planLast): how close a marble's centre comes to a marble at rest, in its slot or at its spot, while
+// it moves. A hair inside Course.settle's touch (2R + 0.005): a marble settling beside a touching neighbour comes up
+// to 1e-5 closer than that just before it is in its slot, so at the touch itself two touching slots, each come into
+// from the other's side, would each be in the other's way, and there would be no order. And how many times, by how
+// much, its ways may be bent more (p raised) to find an order.
+const PASS = 2 * MARBLE_R + 0.004;
+const MORE_BENT = 3, BEND_MORE = 0.5;
 
 // How far the bar has dropped s seconds into the roll, as a share of the way into its slot (0 up, holding the
 // marbles; 1 down, under the floor): up until the roll starts, then down BAR later (fast at first, so it is out of
@@ -149,7 +156,8 @@ const KEEP = 2;
 // The roll of n marbles, marble q (number order) to slot slotOf[q], in start-board coordinates, with times in seconds
 // from the bar starting to drop. Worked out the first time it is asked (some milliseconds), then kept.
 // { marbles: in the order they were planned, of: by marble q, last: when the last is in its slot, off: when the last
-// leaves the lip, stuck: whether a way never cleared }
+// leaves the lip, stuck: whether a way never cleared (never, for the results measured: see planLast), safe: whether
+// it is the last resort }
 //
 // Every marble's way is one smooth line seen from above (way(): straight if it can be, else bent as little as it
 // takes), and it goes along it without stopping: down the ramp speeding up, off the lip, easing to rest in its slot.
@@ -160,46 +168,52 @@ const KEEP = 2;
 // sooner than LEAD after the bar starts down, put off by up to JITTER, from the result) at which its whole way keeps
 // more than CLEAR from every marble planned before it at every moment: waiting at their spots, rolling, or in their
 // slots; and passes a bar piece only once it is down. Its piece drops LEAD before it starts (m.drop).
-export function rollPlan(course, n, slotOf) {
+// Should that leave a marble without a way, the roll is the last resort instead (planLast; P.safe). Options, for
+// tests: safe, only the last resort; greedyTries, how many goes the greedy plan has (0: straight to the last resort).
+export function rollPlan(course, n, slotOf, { safe = false, greedyTries = n + 1 } = {}) {
   let byKey = plans.get(course);
   if (!byKey) plans.set(course, byKey = new Map());
-  const key = `${n} ${slotOf.join(',')}`;
-  if (byKey.has(key)) return byKey.get(key);
-  const T = course.ramp, L = course.layout(n), seg = course.startSeg, slots = course.pileSlots(n);
-  const P = { T, marbles: [], of: [], slots, seg, stuck: false };
-  const edges = pieceEdges(n), spots = Array.from({ length: n }, (_, q) => inRamp(T, spotX(n, q), RAMP.travel));
+  const key = `${n} ${slotOf.join(',')}`, keep = key + (safe ? ' safe' : greedyTries === n + 1 ? '' : ` ${greedyTries}`);
+  if (byKey.has(keep)) return byKey.get(keep);
+  const T = course.ramp, seg = course.startSeg, slots = course.pileSlots(n), c = context(course, n), { L, kept, edges, spots } = c;
+  const P = { T, marbles: [], of: [], slots, seg, stuck: false, safe: false };
   const first = Math.ceil(LEAD / STEP - 1e-9), most = Math.ceil(LATEST / STEP);
-  // every marble's ways (one for each shape, the same ones dropped; kept for the course, as a way depends only on the
-  // marble's spot and its slot)
-  let kept = waysKept.get(course);
-  if (!kept) waysKept.set(course, kept = new Map());
-  const all = slotOf.map((i, q) => {
-    const x0 = spotX(n, q), slot = L.slots[i], wkey = `${n} ${q} ${i}`;
-    let ways = kept.get(wkey);
-    if (!ways) {
-      const seen = new Set();
-      ways = [];
-      BENDS.forEach((b, rank) => {
-        const w = way(x0, slot, b);
-        const id = w.p.toFixed(3) + ' ' + (Math.abs(slot.x - x0) < 1e-6 ? '' : b.join());
-        if (seen.has(id)) return;
-        seen.add(id);
-        const path = sampled(w);
-        ways.push({ ...w, rank, path, clips: clipsOf(path, edges, q), near: spots.map((s, j) => j !== q && passesNear(path, s, CLEAR + MARGIN)),
-          passes: L.slots.map((s, j) => j !== i && passesNear(path, new THREE.Vector3(s.x, ON_BOARD, s.z), CLEAR)) });
-      });
-      kept.set(wkey, ways);
-    }
-    return { q, i, x: x0, slot, ways, floor: first + Math.round(JITTER * hash(key, q) / STEP) - 1 };
-  });
-  // planned in turn (plan); a marble that gets stuck is put first (urgent) and it is planned again, at most n times
-  const urgent = new Set();
+  const floor = q => first + Math.round(JITTER * hash(key, q) / STEP) - 1;   // (no sooner than this: the jitter)
   let plan = null;
-  for (let tries = 0; tries <= n; tries++) {
-    plan = planIn(all, urgent, first, most);
-    const stuck = plan.find(e => e.stuck);
-    if (!stuck || urgent.has(stuck.m.q)) break;
-    urgent.add(stuck.m.q);
+  if (!safe) {
+    // every marble's ways (one for each shape, the same ones dropped; kept for the course, as a way depends only on
+    // the marble's spot and its slot)
+    const all = slotOf.map((i, q) => {
+      const x0 = spotX(n, q), slot = L.slots[i], wkey = `${n} ${q} ${i}`;
+      let ways = kept.get(wkey);
+      if (!ways) {
+        const seen = new Set();
+        ways = [];
+        BENDS.forEach((b, rank) => {
+          const w = way(x0, slot, b);
+          const id = w.p.toFixed(3) + ' ' + (Math.abs(slot.x - x0) < 1e-6 ? '' : b.join());
+          if (seen.has(id)) return;
+          seen.add(id);
+          const path = sampled(w);
+          ways.push({ ...w, rank, path, clips: clipsOf(path, edges, q), near: spots.map((s, j) => j !== q && passesNear(path, s, CLEAR + MARGIN)),
+            passes: L.slots.map((s, j) => j !== i && passesNear(path, new THREE.Vector3(s.x, ON_BOARD, s.z), CLEAR)) });
+        });
+        kept.set(wkey, ways);
+      }
+      return { q, i, x: x0, slot, ways, floor: floor(q) };
+    });
+    // planned in turn (plan); a marble that gets stuck is put first (urgent) and it is planned again, at most n times
+    const urgent = new Set();
+    for (let tries = 0; tries < greedyTries; tries++) {
+      plan = planIn(all, urgent, first, most);
+      const stuck = plan.find(e => e.stuck);
+      if (!stuck || urgent.has(stuck.m.q)) break;
+      urgent.add(stuck.m.q);
+    }
+  }
+  if (!plan || plan.some(e => e.stuck)) {
+    plan = planLast(c, slotOf, floor, first);
+    P.safe = true;
   }
   for (const { m, w, k, stuck } of plan) {
     const e = { q: m.q, i: m.i, x: m.x, slot: m.slot, ...w, way: w, stuck };
@@ -210,9 +224,110 @@ export function rollPlan(course, n, slotOf) {
   }
   P.last = Math.max(...P.marbles.map(m => m.arrive));
   P.off = Math.max(...P.marbles.map(m => m.release));
-  byKey.set(key, P);
+  byKey.set(keep, P);
   if (byKey.size > KEEP) byKey.delete(byKey.keys().next().value);
   return P;
+}
+
+// What the plans of n marbles on a course share: { n, L: its line-up, kept: its ways, edges: the bar pieces' (pieceEdges),
+// spots: where the marbles wait (start-board coordinates) }.
+function context(course, n) {
+  let kept = waysKept.get(course);
+  if (!kept) waysKept.set(course, kept = new Map());
+  const T = course.ramp;
+  return { n, L: course.layout(n), kept, edges: pieceEdges(n), spots: Array.from({ length: n }, (_, q) => inRamp(T, spotX(n, q), RAMP.travel)) };
+}
+
+// The last resort: the marbles one at a time in an order for the result (lastOrder), each on a way that leaves its spot
+// straight down the ramp and comes into its slot straight down the board (lastWay), at the first step at which its
+// whole way keeps PASS from every marble planned before it while one of the two is at rest, and CLEAR + MARGIN while
+// both move (forbid), with no LATEST: [{ m, w, k, stuck }] as planIn's. Its piece of the bar drops LEAD before it
+// starts.
+//
+// Why a start is always found, once there is an order (lastOrder; stuck says if not):
+// - Every way stays more than CLEAR + MARGIN from every other marble's spot, and passes no other bar piece (lastWay).
+//   So no way limits when a marble still waiting must have gone, and no bar piece holds anything up.
+// - The order keeps every way more than PASS from every slot filled before it: a marble planned earlier, once parked,
+//   is never in a later way. Spots are more than CLEAR apart, slots at least Course.settle's touch, and every slot
+//   is more than 1 from every spot, so no two marbles at rest are in each other's way either.
+// - That leaves forbid only steps at which two marbles would both be moving (which end once the earlier is parked)
+//   and steps too early (upTo). Some step after every earlier marble is parked is free, and earliest finds the first.
+// That much is proven. That an order exists is only measured: a test finds one, with ways not bent more, for every
+// result of two to seven marbles on every track, seeds 1..10 (tests/pour.test.ts). Should there be none, the ways in
+// the way are bent more (MORE_BENT; it is not known to help: a later sideways move comes closer to a slot beside its
+// own), and failing that the order is far-first, and forbid may leave a marble stuck (stuck, at a finite start).
+function planLast(c, slotOf, floor, first) {
+  const { order, ways } = lastOrder(c, slotOf), barSteps = (BAR - LEAD) / STEP, done = [], out = [];
+  for (const q of order) {
+    const w = ways[q], i = slotOf[q];
+    // (no step past the last earlier marble's arrival and its bar piece is ever ruled out but by upTo)
+    const size = Math.ceil(Math.max(floor(q), ...done.map(d => d.start + d.at.length / 3 + barSteps))) + 2;
+    const no = { at: new Uint8Array(size + 1), from: Infinity, upTo: floor(q) };
+    for (const d of done) {
+      forbid(no, w.path, d, first, PASS);
+      if (w.clips[d.q] >= 0) no.upTo = Math.max(no.upTo, Math.ceil(d.start + barSteps - w.clips[d.q]) - 1);
+      if (d.clips[q] >= 0) no.from = Math.min(no.from, Math.floor(d.start + d.clips[q] - barSteps) + 1);
+    }
+    const e = earliest(no, first, size), k = Math.min(e, size);
+    out.push({ m: { q, i, x: spotX(c.n, q), slot: c.L.slots[i] }, w, k, stuck: !(e < no.from) || e > size });
+    done.push({ start: k, at: w.path, grid: w.grid ??= cells(w.path), q, clips: w.clips });
+  }
+  return out;
+}
+
+// The last resort's order for a result (marble q to slot slotOf[q]): { order: the marbles in turn, ways: each one's
+// (lastWay), bent: how many times ways were bent more to find it, forced: whether none was found (far-first, then) }.
+// A marble goes only once no marble left has a way that passes its slot within PASS; of those that may, the first
+// far-first (farFirst). If none may, the ways in the way are bent more, at most MORE_BENT times.
+export function lastResortOrder(course, n, slotOf) {
+  return lastOrder(context(course, n), slotOf);
+}
+function lastOrder(c, slotOf) {
+  const qOf = [];
+  slotOf.forEach((i, q) => { qOf[i] = q; });
+  const pref = farFirst(c.L.slots).map(i => qOf[i]), level = slotOf.map(() => 0);
+  for (let bent = 0; ; bent++) {
+    const ways = slotOf.map((i, q) => lastWay(c, q, i, level[q])), left = [...pref], order = [];
+    while (left.length) {
+      const k = left.findIndex(q => !left.some(o => o !== q && ways[o].passes[slotOf[q]]));
+      if (k < 0) break;
+      order.push(...left.splice(k, 1));
+    }
+    if (!left.length) return { order, ways, bent, forced: false };
+    if (bent >= MORE_BENT) return { order: [...order, ...left], ways, bent, forced: true };
+    for (const q of left) if (left.some(o => o !== q && ways[q].passes[slotOf[o]])) level[q]++;
+  }
+}
+
+// The slots far-first: the gate row, then each row resting on those before it; within a row, left to right (x).
+function farFirst(slots) {
+  const front = Math.min(...slots.map(s => s.z)), row = [], touch = 2 * MARBLE_R + 0.01;
+  const rowOf = i => row[i] ??= slots[i].z - front < 1e-6 ? 0 : 1 + Math.max(0, ...slots.map((s, j) =>
+    s.z < slots[i].z - 1e-6 && Math.hypot(s.x - slots[i].x, s.z - slots[i].z) < touch ? rowOf(j) : 0));
+  return slots.map((_, i) => i).sort((a, b) => rowOf(a) - rowOf(b) || slots[a].x - slots[b].x);
+}
+
+// Marble q's last-resort way to slot i (kept for the course): the bend that leaves straight down the ramp and comes in
+// straight down the board (BENDS [0, 0, p]), its p raised (0.1 at a time) until the way keeps more than CLEAR + MARGIN
+// from every other spot and passes no other bar piece (raising p only moves the sideways move later, nearer the
+// slot); bent more (level: p BEND_MORE more each) as lastOrder asks. With passes: which slots it comes within PASS of.
+// Its rank is past BENDS' (0 if straight).
+function lastWay(c, q, i, level) {
+  const wkey = `${c.n} ${q} ${i} last`;
+  let ways = c.kept.get(wkey);
+  if (!ways) c.kept.set(wkey, ways = []);
+  if (ways[level]) return ways[level];
+  const x0 = spotX(c.n, q), slot = c.L.slots[i];
+  const clear = (path, clips) => clips.every((a, j) => j === q || a < 0) && c.spots.every((s, j) => j === q || !passesNear(path, s, CLEAR + MARGIN));
+  let w, path, clips;
+  for (let p = level ? lastWay(c, q, i, 0).p + BEND_MORE * level : 1; ; p = w.p + 0.1) {
+    w = way(x0, slot, [0, 0, p]);
+    path = sampled(w);
+    clips = clipsOf(path, c.edges, q);
+    if (level || clear(path, clips) || w.p > 12) break;
+  }
+  return ways[level] = { ...w, rank: Math.abs(slot.x - x0) < 1e-6 ? 0 : BENDS.length, path, clips,
+    passes: c.L.slots.map((s, j) => j !== i && passesNear(path, new THREE.Vector3(s.x, ON_BOARD, s.z), PASS)) };
 }
 
 // One go at planning the marbles (all: each with its ways) in turn (see rollPlan), those in urgent first where they
@@ -319,17 +434,17 @@ export function rollRate(P, late, left, slot = ROLL_SECONDS) {
 
 // Mark in no (at: steps; from: every step from there on; upTo: every step up to there) the steps at which a way (path:
 // its centre every STEP from leaving its spot, at its spot first and in its slot last) may not start, for d (a way
-// that starts at step d.start): those at which, at some moment, they come closer than CLEAR (CLEAR + MARGIN while
-// both are moving: the ways are matched only every STEP). A way's first sample stands for its marble waiting at its
-// spot, until it starts; its last for it in its slot, from then on. (The samples of d close to each sample of path
-// are found through d.grid.)
-function forbid(no, path, d, first) {
+// that starts at step d.start): those at which, at some moment, they come closer than CLEAR while both are at rest,
+// ends while one moves (CLEAR, but for the last resort), and CLEAR + MARGIN while both move (the ways are matched
+// only every STEP). A way's first sample stands for its marble waiting at its spot, until it starts; its last for it
+// in its slot, from then on. (The samples of d close to each sample of path are found through d.grid.)
+function forbid(no, path, d, first, ends = CLEAR) {
   const A = path, B = d.at, la = A.length / 3 - 1, lb = B.length / 3 - 1, near = CLEAR + MARGIN, kd = d.start;
   for (let a = 0; a <= la; a++) {
     const x = A[3 * a], y = A[3 * a + 1], z = A[3 * a + 2], endA = a === 0 || a === la;
     for (const b of d.grid.near(x, z)) {
       const dx = x - B[3 * b], dy = y - B[3 * b + 1], dz = z - B[3 * b + 2], dd = dx * dx + dy * dy + dz * dz;
-      const endB = b === 0 || b === lb, bound = endA || endB ? CLEAR : near;
+      const endB = b === 0 || b === lb, bound = endA && endB ? CLEAR : endA || endB ? ends : near;
       if (dd >= bound * bound) continue;
       // path's sample a is where it is at k + a (waiting: up to k; in its slot: from k + la); d's b at kd + b (waiting:
       // up to kd; in its slot: from kd + lb). The steps k at which those moments meet.

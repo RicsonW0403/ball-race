@@ -21,7 +21,7 @@ import { Course, MARBLE_R, RAMP, SPREAD, TRACK_W } from '../src/track.js'
 // @ts-expect-error plain JS module
 import { rng } from '../src/rng.js'
 // @ts-expect-error plain JS module
-import { barPieces, poseRamp, RATE_MOST, rollLocal, rollPlan, rollPose, rollRate, waitSpot } from '../src/scenes/pour.js'
+import { barPieces, lastResortOrder, poseRamp, RATE_MOST, rollLocal, rollPlan, rollPose, rollRate, waitSpot } from '../src/scenes/pour.js'
 
 const ON_BOARD = MARBLE_R + 0.01
 const sim = (track: string, seed: number, n = 7) => new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track, n })
@@ -94,6 +94,23 @@ function snapOf(P: any, q: number, rate: number) {
   return { worst, at }
 }
 
+/** Every marble's centre in the roll P of n every dt from the bar starting to drop until a step past P.last (start-board
+ *  coordinates): marble q's at sample k from xs[(k * n + q) * 3]. */
+function centres(P: any, n: number, dt: number) {
+  const K = Math.ceil(P.last / dt) + 2, xs = new Float64Array(K * n * 3), p = new THREE.Vector3()
+  for (let k = 0; k < K; k++) for (let q = 0; q < n; q++) { rollLocal(P, q, k * dt, p); xs.set([p.x, p.y, p.z], (k * n + q) * 3) }
+  return { xs, K }
+}
+/** The closest two marbles' centres come in centres()'s samples: how far apart, which two, and the sample. */
+function closestOf(xs: Float64Array, K: number, n: number) {
+  let best = { d: Infinity, i: -1, j: -1, k: -1 }
+  for (let k = 0; k < K; k++) for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+    const a = (k * n + i) * 3, b = (k * n + j) * 3, d = Math.hypot(xs[a] - xs[b], xs[a + 1] - xs[b + 1], xs[a + 2] - xs[b + 2])
+    if (d < best.d) best = { d, i, j, k }
+  }
+  return best
+}
+
 /** Work out the roll of n marbles to slotOf on course and check it all through. Returns what it found worst. */
 function check(course: any, n: number, slotOf: number[], at: string) {
   const t0 = performance.now(), P = rollPlan(course, n, slotOf), ms = performance.now() - t0
@@ -103,15 +120,9 @@ function check(course: any, n: number, slotOf: number[], at: string) {
   // it fits the slot played at most RATE_MOST times as fast
   if (P.last / ROLL_SECONDS > RATE_MOST + 1e-9) fail(`over in ${P.last.toFixed(3)} s: ${(P.last / ROLL_SECONDS).toFixed(3)} times as fast as the clock`)
   // every marble's centre every H (start-board coordinates), and how close two come
-  const K = Math.ceil(P.last / H) + 2, xs = new Float64Array(K * n * 3), p = new THREE.Vector3()
-  for (let k = 0; k < K; k++) for (let q = 0; q < n; q++) { rollLocal(P, q, k * H, p); xs.set([p.x, p.y, p.z], (k * n + q) * 3) }
-  const X = (k: number, q: number) => (k * n + q) * 3
-  let closest = Infinity
-  for (let k = 0; k < K; k++) for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
-    const a = X(k, i), b = X(k, j), d = Math.hypot(xs[a] - xs[b], xs[a + 1] - xs[b + 1], xs[a + 2] - xs[b + 2])
-    if (d < closest) closest = d
-    if (d < 2 * MARBLE_R - 0.01) fail(`marbles ${i} and ${j} ${d.toFixed(4)} apart at ${(k * H).toFixed(3)} s`)
-  }
+  const { xs, K } = centres(P, n, H), X = (k: number, q: number) => (k * n + q) * 3
+  const { d: closest, i, j, k } = closestOf(xs, K, n)
+  if (closest < 2 * MARBLE_R - 0.01) fail(`marbles ${i} and ${j} ${closest.toFixed(4)} apart at ${(k * H).toFixed(3)} s`)
   // in its slot at the end
   for (let q = 0; q < n; q++) {
     const m = P.of[q], end = xs.subarray(X(K - 1, q), X(K - 1, q) + 3)
@@ -299,6 +310,77 @@ for (const [track, seed] of [['medium', 38], ['long', 51], ['long', 74], ['short
 it('every result of two to six marbles, on a line-up of each track drawn from seeds not looked at', () => {
   for (const [track, seed] of [['short', 911], ['medium', 912], ['long', 913]] as [string, number][]) for (let n = 2; n <= 6; n++) everyResult(track, seed, n)
 }, 600_000)
+
+// The last resort (rollPlan's safe plan): each marble in turn in an order that keeps every way off the slots filled
+// before it, bent as much as it takes to leave its spot straight down the ramp. It is what rollPlan falls back to when
+// the greedy plan leaves a marble without a way, so it must work for every result.
+/** Centres no closer than this in the last resort (start-board coordinates), at every 1/120 s: a hair inside
+ *  Course.settle's touch (2R + 0.005; see PASS in src/scenes/pour.js). */
+const SAFE_CLEAR = 2 * MARBLE_R + 0.004
+
+/** Check a last-resort roll: marked so, no marble stuck, every one in its own slot by P.last, and SAFE_CLEAR apart. */
+function checkSafe(course: any, n: number, slotOf: number[], P: any, at: string) {
+  const fail = (what: string) => { throw new Error(`${at}: ${what}`) }
+  if (!P.safe) fail('not the last resort')
+  if (P.stuck || !Number.isFinite(P.last)) fail('a way that never clears')
+  const slots = course.layout(n).slots
+  for (let q = 0; q < n; q++) {
+    const m = P.of[q], p = rollLocal(P, q, P.last - 1e-9)
+    if (m.slot !== slots[slotOf[q]]) fail(`marble ${q} goes to the wrong slot`)
+    if (Math.hypot(p.x - m.slot.x, p.y - ON_BOARD, p.z - m.slot.z) > 1e-6) fail(`marble ${q} not in its slot at the end`)
+  }
+  const { xs, K } = centres(P, n, 1 / 120), c = closestOf(xs, K, n)
+  if (c.d < SAFE_CLEAR - 1e-9) fail(`marbles ${c.i} and ${c.j} ${c.d.toFixed(5)} apart at ${(c.k / 120).toFixed(3)} s`)
+  return c.d
+}
+
+for (const [track, seed] of [['long', 51], ['medium', 38], ['long', 74]] as [string, number][]) {
+  it(`the last-resort roll works for every result of seven on ${track} ${seed}`, () => {
+    const course = sim(track, seed).course
+    let closest = Infinity, last = 0
+    for (const slotOf of perms(7)) {
+      const P = rollPlan(course, 7, slotOf, { safe: true })
+      closest = Math.min(closest, checkSafe(course, 7, slotOf, P, `${track} ${seed} [${slotOf}]`))
+      last = Math.max(last, P.last)
+    }
+    console.log(`last resort ${track} ${seed}: closest ${closest.toFixed(4)}, over by ${last.toFixed(2)} s`)
+  }, 300_000)
+}
+
+for (const [track, seed] of [['long', 51], ['medium', 38]] as [string, number][]) {
+  it(`every result of seven on ${track} ${seed} gets a complete roll`, () => {
+    const course = sim(track, seed).course
+    let safe = 0
+    for (const slotOf of perms(7)) {
+      const P = rollPlan(course, 7, slotOf)
+      expect(P.stuck, `${track} ${seed} [${slotOf}]`).toBe(false)
+      if (P.safe) safe++
+    }
+    console.log(`${track} ${seed}: ${safe} of 5040 rolls fell back to the last resort`)
+  }, 600_000)
+}
+
+it('the planner falls back to the last resort when the greedy plan is stuck', () => {
+  for (const [track, seed] of [['long', 51], ['medium', 38]] as [string, number][]) {
+    const course = sim(track, seed).course
+    for (const slotOf of drawn(7, 40, seed)) {
+      const P = rollPlan(course, 7, slotOf, { greedyTries: 0 })
+      checkSafe(course, 7, slotOf, P, `${track} ${seed} [${slotOf}]`)
+      // (the greedy plan of the same result is kept apart, and is not the last resort)
+      expect(rollPlan(course, 7, slotOf).safe, `${track} ${seed} [${slotOf}]`).toBe(false)
+    }
+  }
+}, 120_000)
+
+it('the last resort\'s order exists for every result (every track, seeds 1..10, two to seven marbles): no way passes a slot filled before it', () => {
+  let results = 0
+  for (const f of fields()) for (const slotOf of perms(f.n)) {
+    const o = lastResortOrder(f.course, f.n, slotOf)
+    results++
+    if (o.forced || o.bent) throw new Error(`${f.track} ${f.seed} n ${f.n} [${slotOf}]: ${o.forced ? 'no order' : 'an order only with ways bent more'}`)
+  }
+  expect(results).toBe(Object.keys(TRACKS).length * 10 * (2 + 6 + 24 + 120 + 720 + 5040))
+}, 300_000)
 
 it('results of seven on line-ups drawn from seeds not looked at (1001..1040, every track; the reversed result and nine drawn)', () => {
   for (const track of Object.keys(TRACKS)) for (let seed = 1001; seed <= 1040; seed++) everyResult(track, seed, 7, drawn(7, 10, seed))
