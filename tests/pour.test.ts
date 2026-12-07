@@ -189,20 +189,16 @@ it('every course has the ramp: 32° up from its lip over the back of the pen, a 
     const cup = new THREE.Vector3(0, T.cupY, T.cupZ).sub(T.hinge).applyAxisAngle(new THREE.Vector3(1, 0, 0), RAMP.tilt)
     expect(cup.y).toBeCloseTo(RC, 9)
     expect(cup.z).toBeCloseTo(RAMP.travel, 9)
-    // its parts: the board's own floor and rail materials, a steel bar, legs and the START sign
+    // its parts: the board's own floor and rail materials, a steel bar and legs
     const meshes: any[] = []
     T.group.traverse((o: any) => o.isMesh && meshes.push(o))
     expect(meshes.some((o) => o.material.map?.image === c.matBoard.map.image), 'a floor of the track board').toBe(true)
     expect(meshes.filter((o) => o.material === c.matRail).length, 'a rail along each side').toBeGreaterThanOrEqual(2)
     expect(T.bar.isMesh && T.bar.material === c.matSteel, 'the steel bar').toBe(true)
     expect(meshes).toContain(T.bar)
-    // START on it, facing up the board's slope toward the pen (where the betting view looks from)
-    const sign = meshes.find((o) => o.name === 'ramp sign')
-    expect(sign, 'the START sign').toBeDefined()
+    // nothing painted on it: START stays on its own block behind the pen
+    expect(meshes.find((o) => o.name === 'ramp sign'), 'no START painted on the ramp').toBeUndefined()
     c.root.updateMatrixWorld(true)
-    const normal = new THREE.Vector3(0, 0, 1).transformDirection(sign.matrixWorld)
-    expect(normal.y).toBeGreaterThan(0.5)
-    expect(normal.dot(c.startSeg.fwd)).toBeGreaterThan(0.3)
     // legs under both ends, outside the start board's rails where they stand beside them
     const inv = c.startSeg.group.matrixWorld.clone().invert()
     const legs: any[] = []
@@ -414,7 +410,7 @@ it('the ramp passes through nothing of the track, its bar up or down, nor the ga
     const bar: any[] = []
     c.ramp.bar.traverse((o: any) => o.isMesh && bar.push(o))
     for (const piece of barPieces(c, 7)) piece.traverse((o: any) => o.isMesh && bar.push(o))
-    const parts = ramp.filter(({ o }) => !bar.includes(o) && c.ramp.group.getObjectById(o.id) && o.name !== 'ramp sign')
+    const parts = ramp.filter(({ o }) => !bar.includes(o) && c.ramp.group.getObjectById(o.id))
     for (const pose of [whole, inPieces]) for (const s of [-Infinity, 0.05, 0.15, 1]) {
       pose(s)
       c.root.updateMatrixWorld(true)

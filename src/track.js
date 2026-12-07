@@ -503,7 +503,7 @@ export class Course {
   // front top edge of its floor) over the back of the pen (RAMP), its top end behind the START block. The marbles wait
   // across it at its cups, from -SPREAD to SPREAD, RAMP.travel up from the lip, held by a steel bar across it just
   // downhill of them, which drops into a slot across the floor to let them go (two rods under it run down through the
-  // slot). START is painted across it between the bar and the lip. It stands on a frame each side, outside the start
+  // slot). It stands on a frame each side, outside the start
   // board's rails, resting on the start board's own trestle leg there: a sill from the top of that leg back under the
   // ramp, a post on it under the lip pinned to the ramp's side, a post on it under the top end carrying a crossbeam
   // under the ramp, and a brace from the trestle leg up to the sill. Nothing of it comes near the board, the rails, the
@@ -550,11 +550,6 @@ export class Course {
       rod.rotation.z = -Math.PI / 2; rod.position.set(-rodL / 2, -s * (half - 0.4), 0); rod.name = 'ramp bar rod'; rod.castShadow = true;
       bar.add(rod);
     }
-    // START, painted across it between the bar and the lip, to be read from downhill
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 0.7), paintMat('START'));
-    sign.rotation.set(-Math.PI / 2, 0, Math.PI); sign.position.set(0, 0.002, (barZ - slot) / 2 + 0.1); sign.name = 'ramp sign';
-    sign.receiveShadow = true;
-    group.add(sign);
     // the crossbeam under its top end
     const postX = LEG.x, topZ = len - 0.12;
     part(group, 'ramp beam', this.matDark, 0, -P - 0.04, topZ, 2 * (postX + 0.04), 0.08, 0.08);
@@ -1276,15 +1271,6 @@ function signMat(text) {
   g.fillText(text, 256, 88);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   return new THREE.MeshStandardMaterial({ map: t, roughness: 0.6 });
-}
-
-// Text painted on a board: dark letters, nothing round them.
-function paintMat(text) {
-  const [c, g] = makeCanvas(512, 160);
-  g.fillStyle = '#2a2420'; g.font = 'bold 120px "Comic Sans MS", "Chalkboard SE", system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillText(text, 256, 88);
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
-  return new THREE.MeshStandardMaterial({ map: t, transparent: true, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -2 });
 }
 
 // Speed zone strip: red and white bands with SLOW, or yellow chevrons pointing downhill on dark blue.
