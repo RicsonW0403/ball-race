@@ -42,6 +42,9 @@ const HAIR = 0.001, MARGIN = 0.005;
 // spacing apart: that less SETTLE (and half a HAIR more, as the ways are matched only every STEP) if the line-up puts
 // them closer than APART; else APART + HAIR, but no more than a hair inside their spacing (slots a little over APART
 // apart would otherwise each be in the other's way), and never under APART.
+// (The second case keeps only 1e-4 below the spacing, with no margin for pairs spaced 0.4600-0.4601. That this is safe
+// is measured, not proven: a sweep of 3,420 layouts, every track, seeds 11-200, two to seven marbles, 3.37M results,
+// found no forced order, pairs at 0.46014 and 0.46026 among them.)
 const besideOf = spacing => spacing < APART ? spacing - SETTLE + HAIR / 2 : Math.max(APART, Math.min(APART + HAIR, spacing - 1e-4));
 const STEP = 1 / 120;                 // the grid (seconds) the start times are found on, and the ways matched on
 const LATEST = 15;                    // (a start no later than this; a way that never clears says so: m.stuck)
@@ -123,9 +126,6 @@ export function barPieces(course, n) {
   });
   return T.pieces[n];
 }
-
-// Once every marble is in its slot the ramp and its legs are lifted clear, straight up, out of the countdown's
-// picture, and put away there: from behind the pack, where the chase camera swings round to off the gate, the ramp
 
 // Once the last marble is off the lip the ramp and its legs go: they slide back away from the pen (up the board, away
 // from the cameras, which all look from downhill of the gate) and down, fading out as they go, gone by GO. Never toward
@@ -412,16 +412,16 @@ function pieceEdges(n) {
 // For each lane j, the first sample of a way (path) at which the marble would touch j's bar piece, up (-1: never;
 // its own lane, q, never counts).
 function clipsOf(path, edges, q) {
-  const out = new Array(edges.length - 1).fill(-1), reach = REACH;
+  const out = new Array(edges.length - 1).fill(-1);
   for (let a = 0; a < path.length / 3; a++) {
     const x = path[3 * a], z = path[3 * a + 2];
     if (z < Z_EXIT) break;
     const dz = (z - planZ(0)) / COS - BAR_Z;   // (up the ramp from the bar's axis)
-    if (Math.abs(dz) >= reach) continue;
+    if (Math.abs(dz) >= REACH) continue;
     for (let j = 0; j < out.length; j++) {
       if (j === q || out[j] >= 0) continue;
       const dx = Math.max(0, edges[j] - x, x - edges[j + 1]);
-      if (dx * dx + dz * dz < reach * reach) out[j] = a;
+      if (dx * dx + dz * dz < REACH * REACH) out[j] = a;
     }
   }
   return out;

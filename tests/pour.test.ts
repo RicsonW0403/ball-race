@@ -184,18 +184,18 @@ function check(course: any, n: number, slotOf: number[], at: string) {
     const t2 = m.land, e = 1e-6, A = rollLocal(P, q, t2 - e), B = rollLocal(P, q, t2 + e)
     if (A.distanceTo(B) > 20 * e) fail(`marble ${q} jumps as it lands at ${t2.toFixed(3)}`)
   }
-  return { ms, last: P.last, closest, snap }
+  return { ms, last: P.last, closest, snap, safe: P.safe }
 }
 
 /** Check every result for n marbles on a line-up; the worst found. */
 function everyResult(track: string, seed: number, n: number, results = perms(n)) {
   const course = sim(track, seed, n).course
-  let ms = 0, last = 0, closest = Infinity, snap = 0
+  let ms = 0, last = 0, closest = Infinity, snap = 0, safe = 0
   for (const slotOf of results) {
     const w = check(course, n, slotOf, `${track} ${seed} n ${n} [${slotOf}]`)
-    ms = Math.max(ms, w.ms); last = Math.max(last, w.last); closest = Math.min(closest, w.closest); snap = Math.max(snap, w.snap)
+    ms = Math.max(ms, w.ms); last = Math.max(last, w.last); closest = Math.min(closest, w.closest); snap = Math.max(snap, w.snap); if (w.safe) safe++
   }
-  console.log(`${track} ${seed} n ${n}: ${results.length} results; plans up to ${ms.toFixed(1)} ms, over by ${last.toFixed(2)} s, closest ${closest.toFixed(3)}, snap ${snap.toFixed(3)}; fastest ${LATE} s late so far ${fastest.rate.toFixed(3)} (${fastest.at})`)
+  console.log(`${track} ${seed} n ${n}: ${results.length} results; plans up to ${ms.toFixed(1)} ms, over by ${last.toFixed(2)} s, closest ${closest.toFixed(3)}, snap ${snap.toFixed(3)}, ${safe} to the last resort; fastest ${LATE} s late so far ${fastest.rate.toFixed(3)} (${fastest.at})`)
   return { ms, last }
 }
 
@@ -204,7 +204,7 @@ it('the roll slot is the server\'s, and the most a roll is played faster to fit 
   expect(RATE_MOST).toBe(1.25)
 })
 
-it('every course has the ramp: 32° up from its lip over the back of the pen, a piece of the track with its rails, a steel bar and legs, and START on it', () => {
+it('every course has the ramp: 20° up from its lip over the back of the pen, a piece of the track with its rails, a steel bar and legs, and no START on it', () => {
   expect(THREE.MathUtils.radToDeg(RAMP.tilt)).toBeCloseTo(20, 9)
   expect(RAMP.travel).toBe(1.8)
   for (const track of Object.keys(TRACKS)) for (let seed = 1; seed <= 5; seed++) {
@@ -338,6 +338,7 @@ it('every result of two to six marbles, on a line-up of each track drawn from se
 function checkSafe(course: any, n: number, slotOf: number[], P: any, at: string) {
   const fail = (what: string) => { throw new Error(`${at}: ${what}`) }
   if (!P.safe) fail('not the last resort')
+  if (P.last > ROLL_SECONDS * RATE_MOST) fail(`over in ${P.last.toFixed(3)} s: more than ${RATE_MOST} times as fast as the clock`)
   if (P.stuck || !Number.isFinite(P.last)) fail('a way that never clears')
   const slots = course.layout(n).slots
   for (let q = 0; q < n; q++) {
@@ -363,19 +364,6 @@ for (const [track, seed] of [['long', 51], ['medium', 38], ['long', 74]] as [str
   }, 300_000)
 }
 
-for (const [track, seed] of [['long', 51], ['medium', 38]] as [string, number][]) {
-  it(`every result of seven on ${track} ${seed} gets a complete roll`, () => {
-    const course = sim(track, seed).course
-    let safe = 0
-    for (const slotOf of perms(7)) {
-      const P = rollPlan(course, 7, slotOf)
-      expect(P.stuck, `${track} ${seed} [${slotOf}]`).toBe(false)
-      if (P.safe) safe++
-    }
-    console.log(`${track} ${seed}: ${safe} of 5040 rolls fell back to the last resort`)
-  }, 600_000)
-}
-
 it('the planner falls back to the last resort when the greedy plan is stuck', () => {
   for (const [track, seed] of [['long', 51], ['medium', 38]] as [string, number][]) {
     const course = sim(track, seed).course
@@ -387,6 +375,12 @@ it('the planner falls back to the last resort when the greedy plan is stuck', ()
     }
   }
 }, 120_000)
+
+it('the planner falls back to the last resort when greedy ran and still left a marble stuck (one try on long 51)', () => {
+  const course = sim('long', 51).course, slotOf = [5, 4, 6, 0, 2, 1, 3]
+  // (found by searching: this result's single greedy plan leaves a marble without a way)
+  checkSafe(course, 7, slotOf, rollPlan(course, 7, slotOf, { greedyTries: 1 }), `long 51 [${slotOf}]`)
+}, 60_000)
 
 it('the last resort\'s order exists for every result (every track, seeds 1..10, two to seven marbles): no way passes a slot filled before it', () => {
   let results = 0
@@ -450,17 +444,18 @@ function sevens() {
   })
   return sevensKept
 }
-/** Fields with two marbles behind the gate row, and the first 60 of their results with a way bent the most. */
-function* fallbacks(): Generator<[Field, number[][]]> {
-  for (const { f, bent } of sevens()) yield [f, bent]
+/** Fields with two marbles behind the gate row: the first 60 of their results with a way bent the most, and 10 drawn
+ *  results forced to the last resort ({ greedyTries: 0 }). */
+function* fallbacks(): Generator<[Field, number[][], any?]> {
+  for (const { f, bent } of sevens()) { yield [f, bent]; yield [f, drawn(7, 10, f.seed), { greedyTries: 0 }] }
 }
 
 it('marbles keep a visible gap: GAP between their surfaces whenever one moves, but a marble settling beside its neighbour in the line-up (the brief\'s rolls and rolls with ways bent the most, every 1/240 s)', () => {
   expect([GAP, APPROACH]).toEqual([0.06, 0.6])
   let worst = -Infinity, where = '', rolls = 0
-  const sets = function* (): Generator<[Field, number[][]]> { for (const f of fields()) yield [f, results(f)]; yield* fallbacks() }
-  for (const [f, list] of sets()) for (const slotOf of list) {
-    const P = rollPlan(f.course, f.n, slotOf), { xs, K } = centres(P, f.n, 1 / 240), g = gapOf(P, f.n, xs, K, 1 / 240, 0.002)
+  const sets = function* (): Generator<[Field, number[][], any?]> { for (const f of fields()) yield [f, results(f)]; yield* fallbacks() }
+  for (const [f, list, opts] of sets()) for (const slotOf of list) {
+    const P = rollPlan(f.course, f.n, slotOf, opts), { xs, K } = centres(P, f.n, 1 / 240), g = gapOf(P, f.n, xs, K, 1 / 240, 0.002)
     rolls++
     if (g.short > worst) { worst = g.short; where = `${f.track} ${f.seed} n ${f.n} [${slotOf}]: ${g.i} and ${g.j} at ${g.t.toFixed(3)} s` }
   }
@@ -484,8 +479,8 @@ it('rolls fit the slot: 99 in 100 are over inside ROLL_SECONDS unhurried, and no
 
 it('no marble passes through the ramp, its rails, bar or legs, the board, its rails, the gate, the back rail or the START block (the brief\'s rolls, and rolls with ways bent the most)', () => {
   let worst = Infinity, where = '', near = 0
-  const sets = function* (): Generator<[Field, number[][]]> { for (const f of fields()) yield [f, results(f)]; yield* fallbacks() }
-  for (const [f, list] of sets()) {
+  const sets = function* (): Generator<[Field, number[][], any?]> { for (const f of fields()) yield [f, results(f)]; yield* fallbacks() }
+  for (const [f, list, opts] of sets()) {
     barPieces(f.course, f.n)
     const { ramp, board } = startMeshes(f.course)
     expect(ramp.length).toBeGreaterThanOrEqual(8)
@@ -494,7 +489,7 @@ it('no marble passes through the ramp, its rails, bar or legs, the board, its ra
     const placed = (list: any[]) => list.map(({ o, box }) => ({ o, box, inv: o.matrixWorld.clone().invert(), world: new THREE.Box3().setFromObject(o, true) }))
     const fixed: any[] = placed(board), p = new THREE.Vector3(), seg = f.course.startSeg
     for (const slotOf of list) {
-      const P = rollPlan(f.course, f.n, slotOf), cache = new Map<string, any[]>()
+      const P = rollPlan(f.course, f.n, slotOf, opts), cache = new Map<string, any[]>()
       for (const s of span(0, P.last, 1 / 120)) {
         // (the ramp's parts as they are posed then: the bar's pieces move only while they drop)
         poseRamp(f.course, s, P)
