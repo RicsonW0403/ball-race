@@ -65,7 +65,7 @@ const RAIL_ROOM = 0.1;   // a marble lands at least this much clear of a rail (s
 // The ramp (modRamp), in start-board coordinates: its lip, the front top edge of its floor, z along the board and y
 // above it; its slope up from the lip (from the board); how far up it, from the lip, the marbles wait behind the bar;
 // its floor's thickness; its rails' height above the floor; how far a marble on it keeps clear of it; the bar's radius.
-export const RAMP = { z: -0.1, y: 0.8, tilt: THREE.MathUtils.degToRad(32), travel: 1.8, plank: 0.06, rail: 0.16, clear: 0.003, bar: 0.03 };
+export const RAMP = { z: -0.1, y: 0.8, tilt: THREE.MathUtils.degToRad(20), travel: 1.8, plank: 0.06, rail: 0.16, clear: 0.003, bar: 0.03 };
 const OBST_H = 0.42;                     // obstacle height: taller than a marble (0.4), so marbles can't hop them
 // [start, end] of each speed zone's strip, in distance along its board
 const ZONE_STRIP = { slow: [1.5, 5.5], boost: [1.5, 6.5] };
@@ -498,7 +498,7 @@ export class Course {
     return { x, z };
   }
 
-  // The ramp the marbles roll down onto the start board while bets are placed (see src/scenes/pour.js): a short, steep
+  // The ramp the marbles roll down onto the start board while bets are placed (see src/scenes/pour.js): a short, gentle
   // piece of track, its floor and rails the board's own, set RAMP.tilt up from the board behind the pen, its lip (the
   // front top edge of its floor) over the back of the pen (RAMP), its top end behind the START block. The marbles wait
   // across it at its cups, from -SPREAD to SPREAD, RAMP.travel up from the lip, held by a steel bar across it just

@@ -405,15 +405,30 @@ function way(x0, slot, [m0, m1, p0Bend]) {
   const lE = L[N_RAMP], sE = S[N_RAMP], post = S[N] - sE;
   const dsdl = (S[N_RAMP] - S[N_RAMP - 1]) / (L[N_RAMP] - L[N_RAMP - 1]), dzds = (Z[N_RAMP] - Z[N_RAMP - 1]) / (S[N_RAMP] - S[N_RAMP - 1]);
   let off = OFF, w;
-  for (;;) {   // (off a little slower if it would come to rest in the air: it doesn't happen for slots in the pen)
+  for (let tries = 0; ; tries++) {   // (off a little slower if it would come to rest in the air: it doesn't happen for
+    // slots in the pen; a little faster if, crossing the lip at a slant, it would drop into the lip's edge)
     const p0 = off * dsdl, vy0 = p0 * dzds * TAN, tf = (vy0 + Math.sqrt(vy0 * vy0 + 2 * PULL * (Y_EXIT - ON_BOARD))) / PULL;
     const T = 2 * post / p0;
     w = { x0, slot, p, X, Z, S, L, D: 1.5 * lE / off, lE, sE, p0, vy0, tf, a: p0 * p0 / (2 * post), postT: T };
-    if (T > tf + 0.05 || off < 0.3) break;
+    if (tries < 40 && off < 3 * OFF && !clearsLip(w)) { off *= 1.05; continue; }
+    if (T > tf + 0.05 || off < 0.3 || tries >= 40) break;
     off *= 0.9;
   }
   w.time = w.D + w.postT;
   return w;
+}
+
+// Whether a way, once off the lip, keeps its marble's centre a marble's radius from the lip's edge (the floor's front
+// top edge) until it is well past it: a marble crossing the lip at a slant goes over it slowly and falls soon.
+function clearsLip(w) {
+  const p = new THREE.Vector3();
+  for (let s = 0; s < w.tf; s += 1 / 480) {
+    onWay(w, w.D + s, p);
+    const y = p.y - RAMP.y, z = p.z - RAMP.z, yr = y * COS - z * SIN, zr = y * SIN + z * COS;
+    if (zr < -(RC + 0.02)) return true;
+    if (zr < 0 && Math.hypot(yr, zr) < MARBLE_R + 0.001) return false;
+  }
+  return true;
 }
 
 // Where along a way's points (from k0 to k1) the distance v is (in arr: S or L), into out.

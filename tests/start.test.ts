@@ -221,7 +221,7 @@ it('the betting view shows the ramp as a slope', () => {
         const v = introView(sim.course, camera, true, t, sim.slots, ndc(w, h, rect), phase === 'the roll')
         const deg = THREE.MathUtils.radToDeg(v.offset.clone().normalize().angleTo(normal))
         const at = `${w}x${h} (free ${rect}) ${track} seed ${seed} n ${n}, ${phase}, sway at ${t} s`
-        expect(deg, `${at}: the view off the ramp's normal, degrees`).toBeGreaterThanOrEqual(25)
+        expect(deg, `${at}: the view off the ramp's normal, degrees`).toBeGreaterThanOrEqual(20)
         expect(deg, `${at}: the view off the ramp's normal, degrees`).toBeLessThan(90)
         if (phase === 'betting') expect(THREE.MathUtils.radToDeg(v.offset.clone().setY(0).normalize().angleTo(line)), `${at}: the view off the ramp's centre line, degrees`).toBeGreaterThanOrEqual(20)
       }

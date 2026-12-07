@@ -72,7 +72,7 @@ export function introView(course, camera, betting, t, slots = null, free = FULL,
 export const FULL = { left: -1, right: 1, bottom: -1, top: 1 };
 // The lines of sight of the betting view and of the roll's: from downhill, turned by turn (radians about the vertical)
 // and rise up from level, swaying by up to sway; what it shows fills fill of the free part of the screen. Both look
-// down from high over the gate, 34° or more off the ramp's normal (the ramp's floor is 44° from level), so the ramp
+// down from high over the gate, 20° or more off the ramp's normal (the ramp's floor is about 32° from level), so the ramp
 // shows as a slope rather than face-on as an upright board. While bets are open the view is turned three-quarters, 20.6°
 // off the ramp's centre line and held there (a sway would take it under 20°), so one side rail and the frame under the
 // ramp's top show its slope. Once bets close the roll is seen straight down the ramp (once the marbles roll, the

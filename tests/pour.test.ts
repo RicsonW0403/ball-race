@@ -175,7 +175,7 @@ it('the roll slot is the server\'s, and the most a roll is played faster to fit 
 })
 
 it('every course has the ramp: 32° up from its lip over the back of the pen, a piece of the track with its rails, a steel bar and legs, and START on it', () => {
-  expect(THREE.MathUtils.radToDeg(RAMP.tilt)).toBeCloseTo(32, 9)
+  expect(THREE.MathUtils.radToDeg(RAMP.tilt)).toBeCloseTo(20, 9)
   expect(RAMP.travel).toBe(1.8)
   for (const track of Object.keys(TRACKS)) for (let seed = 1; seed <= 5; seed++) {
     const c = sim(track, seed).course, T = c.ramp
