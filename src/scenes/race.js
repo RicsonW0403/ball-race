@@ -15,7 +15,7 @@
 // result late plays the roll from the bar, faster, to end with everyone else's (or by the end of the slot); a result
 // after the slot puts the marbles in their slots at once. A page that first sees the round after bets closed shows no
 // stand-ins: once it has the result it shows the marbles where the clock has them. Once the last marble is off the
-// lip the ramp is lifted clear (by GO), out of the way of the chase camera off the gate.
+// lip the ramp slides back and fades out (by GO), out of the way of the chase camera off the gate.
 // Physics is real, so the race looks natural, but the finishing order is always the given result.
 import * as THREE from 'three';
 import { MARBLE_R, MODULE_INFO } from '../track.js';
@@ -109,7 +109,7 @@ export class RaceScene {
 
   // How the roll is played, once bets are closed and the race cast (see the top): from origin (performance.now()
   // time), rate times as fast as its own clock; or placed (the marbles in their slots at once). offAt: when the last
-  // marble leaves the lip (the ramp is lifted from then).
+  // marble leaves the lip (the ramp slides away from then).
   settle() {
     const R = this.roll;
     if (!R || R.castAt === null || R.rate !== null || R.placed) return;
@@ -188,7 +188,7 @@ export class RaceScene {
   }
 
   // Put the cast marbles and the bar where the roll has them now (see rollClock); once the last is off the lip, the
-  // ramp lifts clear, done by GO.
+  // ramp slides back and fades, gone by GO.
   placeMarbles(now = performance.now()) {
     const s = this.rollClock(now), n = this.lineup.length, R = this.roll, shown = !R || R.present || R.rate !== null || R.placed;
     for (const m of this.marbles) {

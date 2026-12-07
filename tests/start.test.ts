@@ -12,7 +12,7 @@ import { MARBLE_R } from '../src/track.js'
 // @ts-expect-error plain JS module
 import { rng } from '../src/rng.js'
 // @ts-expect-error plain JS module
-import { barPieces, clearRamp, poseRamp, rollPlan, rollPose, waitSpot } from '../src/scenes/pour.js'
+import { AWAY, barPieces, clearRamp, poseRamp, rollPlan, rollPose, waitSpot } from '../src/scenes/pour.js'
 // @ts-expect-error plain JS module
 import { chaseOffset, followCamera, introView, LEAD_CALLS_FROM, LeadCalls, StartPhase, standings, startView } from '../src/scenes/start.js'
 
@@ -397,8 +397,8 @@ it('from the roll to the countdown the camera keeps every marble on screen', () 
   }
 })
 
-// Once the marbles are in their slots the ramp and its legs are lifted clear (clearRamp, s seconds after they are),
-// out of the countdown's picture, and put away by GO: from behind the pack, where the chase camera swings round to off
+// Once the marbles are off the lip the ramp and its legs slide back and down, fading out (clearRamp, s seconds after
+// they start), and are put away by GO: from behind the pack, where the chase camera swings round to off
 // the gate, the ramp behind the pen would hide the line-up.
 it('the ramp hides no marble from the countdown, nor from the chase camera off the gate up to the first piece, its bar down or lifted', async () => {
   const rays = new THREE.Raycaster()
@@ -418,7 +418,7 @@ it('the ramp hides no marble from the countdown, nor from the chase camera off t
       for (const s of [Infinity, -Infinity]) { // (the bar dropped; or up, the marbles placed at once after a late cast)
         const at = `${w}x${h} ${track} seed ${seed} bar ${s > 0 ? 'dropped' : 'up'}`
         poseRamp(course, s)
-        // the countdown, the marbles in their slots, as the ramp is lifted clear
+        // the countdown, the marbles in their slots, as the ramp slides away
         for (const u of [0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, Infinity]) {
           clearRamp(course, u)
           course.root.updateMatrixWorld(true)
@@ -426,10 +426,9 @@ it('the ramp hides no marble from the countdown, nor from the chase camera off t
             const v = introView(course, camera, false, sway)
             const eye = v.target.clone().add(v.offset)
             for (const [i, p] of frames[0].entries()) expect(hides(eye, p), `${at} countdown sway ${sway}, ${u} s after the ramp started up: marble ${i}`).toBeUndefined()
-            // and it is put away only once it is out of the picture (above it)
+            // and it is put away only once it has faded out (it slides back and down, fading: clearRamp)
             if (rig.some(shown)) continue
-            look(camera, v)
-            for (const q of corners(T.group).concat(corners(T.legs))) expect(q.project(camera).y, `${at} countdown sway ${sway}: the ramp put away in view`).toBeGreaterThan(1)
+            expect(u, `${at} countdown sway ${sway}: the ramp put away before it faded out`).toBeGreaterThanOrEqual(AWAY.time)
           }
         }
         // GO: the scene puts the ramp away (clearRamp(course, Infinity) in runCountdown and startAt; that it does is

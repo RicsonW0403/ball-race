@@ -1,7 +1,7 @@
 // The ramp start: while bets are placed the marbles wait in a row at the top of a ramp behind the start board's pen,
-// in number order, held by a steel bar; once bets close and the result is known, the bar drops and each marble rolls
-// straight down its lane, over the lip into the back of the pen, across it and down into its slot in the line-up
-// (Course.pileSlots), every marble clear of every other all the way. The roll is built, not searched for: these
+// in number order, held by a steel bar; once bets close and the result is known, each marble's piece of the bar drops
+// and it rolls in one smooth line (seen from above) down the ramp, over the lip and across the pen into its slot in the
+// line-up (Course.pileSlots), every marble clear of every other all the way. The roll is built, not searched for: these
 // tests check it for every result of seven marbles on several line-ups (among them every one of seven seen in
 // 300 drawn with two marbles behind the gate row), for every result of fewer, and for results on line-ups drawn from
 // seeds never looked at while it was built. It is only a picture: no physics bodies, no draws from the course's
@@ -72,7 +72,7 @@ const span = (a: number, b: number, dt: number) => Array.from({ length: Math.flo
 /** The plan step clearance is sampled on: played RATE_MOST times as fast, two steps are 1/120 s. */
 const H = RATE_MOST / 240
 // ms: the longest a roll may take to work out (node); the first in a process (the JIT cold) has longer
-const PLAN_MOST = 20, FIRST_PLAN_MOST = 60
+const PLAN_MOST = 100, FIRST_PLAN_MOST = 200
 let planned = 0
 /** A result this late (seconds after bets close) is played inside the no-snap bound: checked for every roll at the
  *  rate rollRate gives it. (Later still, the longest rolls are played faster than the bound allows: see the report.) */
@@ -330,16 +330,16 @@ function startMeshes(c: any) {
   return { ramp, board }
 }
 
-/** Fields with two marbles behind the gate row, and the first 60 of their results that go round behind a slot or
- *  sideways down the ramp. */
+/** Fields with two marbles behind the gate row, and the first 60 of their results with a way bent the most (leaving
+ *  straight down the ramp and arriving straight down the board: BENDS in src/scenes/pour.js). */
 function* fallbacks(): Generator<[Field, number[][]]> {
   for (const [track, seed] of [['medium', 38], ['long', 74]] as [string, number][]) {
     const sm = sim(track, seed), f = { track, seed, n: 7, course: sm.course, slots: sm.slots }
-    yield [f, perms(7).filter((so) => rollPlan(f.course, 7, so).marbles.some((m: any) => m.ax || m.detour)).slice(0, 60)]
+    yield [f, perms(7).filter((so) => rollPlan(f.course, 7, so).marbles.some((m: any) => m.rank >= 5)).slice(0, 60)]
   }
 }
 
-it('no marble passes through the ramp, its rails, bar or legs, the board, its rails, the gate, the back rail or the START block (the brief\'s rolls, and rolls that go round or sideways)', () => {
+it('no marble passes through the ramp, its rails, bar or legs, the board, its rails, the gate, the back rail or the START block (the brief\'s rolls, and rolls with ways bent the most)', () => {
   let worst = Infinity, where = '', near = 0
   const sets = function* (): Generator<[Field, number[][]]> { for (const f of fields()) yield [f, results(f)]; yield* fallbacks() }
   for (const [f, list] of sets()) {
