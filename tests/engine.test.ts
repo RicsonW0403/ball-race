@@ -223,6 +223,71 @@ it('a record set on another course is cleared when the engine starts: the old se
   }
 }, 30_000)
 
+it('a course update clears every Best Run record once when it goes live, and a record set after it survives later starts', async () => {
+  await sql`update race_rooms set enabled = false`
+  const rooms = await store.addRooms(3, { jackpot: 20_000, enabled: false })
+  expect(rooms.map((r) => r.track).sort()).toEqual(['long', 'medium', 'short'])
+  const ids = sql(rooms.map((r) => r.id))
+  const NO_RECORD = { best_time_ms: null, best_ball: null, best_round_id: null, jackpot: 55_000 }
+  // rooms from before the update, with records set by the old server's rounds (which carry no version)
+  for (const room of rooms) await setRecord(room, room.course)
+  await sql`update race_rounds set course_version = null where id in (select best_round_id from race_rooms where id in ${ids})`
+  await sql`update race_rooms set course_version = null where id in ${ids}`
+  await migrate(sql)
+  for (const room of rooms) expect(await store.room(room.id), room.name).toMatchObject(NO_RECORD)
+  // records set on the new courses stay, through the next start's migration and engine start
+  const records = new Map<number, object>()
+  for (const room of rooms) records.set(room.id, await setRecord(room, room.course))
+  await migrate(sql)
+  const engine = await startEngine({ store, simDir, initialRooms: 0, workers: 1, log: () => {} })
+  try {
+    await until(() => engine.running)
+    for (const room of rooms) {
+      expect(await store.room(room.id), room.name).toMatchObject(records.get(room.id)!)
+      expect(engine.rooms.get(room.id)!.bestTimeMs).toBe(15_500)
+    }
+  } finally {
+    await engine.stop()
+  }
+}, 30_000)
+
+it('a record an older server sets after the course update is cleared when the engine starts; one from this server stays', async () => {
+  await sql`update race_rooms set enabled = false`
+  const [none, older, current] = await store.addRooms(3, { jackpot: 20_000, enabled: false })
+  const NO_RECORD = { best_time_ms: null, best_ball: null, best_round_id: null, jackpot: 55_000 }
+  const logs: string[] = []
+  // the old server holds the engine lock while the new one has migrated and waits
+  const old = await sql.reserve()
+  await old`select pg_advisory_lock(hashtext('race_engine'))`
+  await migrate(sql)
+  const engine = new RoomEngine({ store, simDir, initialRooms: 0, workers: 1, log: (m) => logs.push(m) })
+  const started = engine.start()
+  try {
+    await until(() => engine.state === 'waiting')
+    // rounds the old server settles now: the same course, on the old geometry (no version, or an older one)
+    for (const [room, version] of [[none, null], [older, 1]] as const) {
+      const { best_round_id } = await setRecord(room, room.course)
+      await sql`update race_rounds set course_version = ${version} where id = ${best_round_id}`
+    }
+    const kept = await setRecord(current, current.course)
+    expect(await store.room(none.id)).toMatchObject({ best_time_ms: 15_500 })
+
+    await old`select pg_advisory_unlock(hashtext('race_engine'))`
+    await started
+    for (const room of [none, older]) {
+      expect(await store.room(room.id), room.name).toMatchObject(NO_RECORD)
+      expect(engine.rooms.get(room.id)!.bestTimeMs).toBeNull()
+    }
+    expect(await store.room(current.id)).toMatchObject(kept)
+    expect(engine.rooms.get(current.id)!.bestTimeMs).toBe(15_500)
+    expect(logs.filter((m) => m.includes('cleared Best Run records'))).toEqual([expect.stringContaining(`${none.name}, ${older.name}`)])
+  } finally {
+    await old`select pg_advisory_unlock_all()`
+    old.release()
+    await engine.stop()
+  }
+}, 30_000)
+
 it('the engine starts even when those records can not be checked', async () => {
   await sql`update race_rooms set enabled = false`
   const logs: string[] = []

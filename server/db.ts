@@ -2,8 +2,15 @@
 // database with anything else. Tables are created on start (create ... if not exists).
 
 import postgres from 'postgres'
-import { defaultCourse } from './courses.ts'
+import { COURSE_VERSION, defaultCourse } from './courses.ts'
 import { isTrack, trackForPosition } from './rules.ts'
+
+/** The Long defaults before the smoother races (course version 2). */
+const OLD_LONG_DEFAULTS = [
+  ['bridge', 'rods', 'boost', 'spiral', 'slow', 'blocks', 'boost'],
+  ['pegs', 'boost', 'wedges', 'boost', 'slalom', 'spiral', 'slow'],
+  ['rods', 'boost', 'jar', 'slow', 'snake', 'boost', 'spiral'],
+]
 
 export type Sql = postgres.Sql
 /** A connection or the handle of the transaction a query must run in. */
@@ -129,6 +136,29 @@ export async function migrate(sql: Sql) {
       )`
     await tx`create index if not exists race_rounds_room on race_rounds (room_id, number desc)`
     await tx`create index if not exists race_rounds_open on race_rounds (phase) where phase in ('betting', 'closed', 'racing')`
+    // The version of the courses' geometry (courses.ts COURSE_VERSION) a room's record was kept for, and a round ran
+    // on. A round from an older server has none: race_rounds.course_version has no default, only createRound sets it.
+    await tx`alter table race_rooms add column if not exists course_version integer`
+    await tx`alter table race_rounds add column if not exists course_version integer`
+    // Long rooms still on a default from before the smoother races (each had a Spiral Drop, which Long no longer
+    // takes) get the default the room would start with now, which is what they already run (roomOf). A course of
+    // the room's own stays, and still reads as the default with its reason. Once moved, a room no longer matches.
+    for (const old of OLD_LONG_DEFAULTS) {
+      const rooms = await tx<{ id: number; position: number; track: string }[]>`
+        select id, position, track from race_rooms where course = ${tx.json(old)}`
+      for (const r of rooms) {
+        if ((isTrack(r.track) ? r.track : trackForPosition(r.position)) !== 'long') continue
+        await tx`update race_rooms set course = ${tx.json(defaultCourse('long', r.position))} where id = ${r.id} and course = ${tx.json(old)}`
+      }
+    }
+    // Rooms whose record was kept before the courses' current version lose it, once: it was set on the old geometry,
+    // so it doesn't compare (the jackpot stays). Then they are on this version, and so is every room added from
+    // now on. An older server may still be playing and save such a record after this: the engine clears those
+    // when it starts, by the version of the record's round (clearOtherCourseRecords).
+    await tx`
+      update race_rooms set best_time_ms = null, best_ball = null, best_round_id = null, course_version = ${COURSE_VERSION}
+      where course_version is null or course_version < ${COURSE_VERSION}`
+    await tx.unsafe(`alter table race_rooms alter column course_version set default ${Number(COURSE_VERSION)}`)
     await tx`
       create table if not exists race_bets (
         id bigserial primary key,

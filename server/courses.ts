@@ -121,6 +121,14 @@ export function courseError(course: unknown, track: string): string | null {
   return null
 }
 
+/**
+ * The version of the courses' geometry. Raise it when a change makes races on the same course run differently, so
+ * times set before it don't compare: on start the server clears every Best Run record set before it, once (db.ts),
+ * and the engine clears one an older server sets afterwards (clearOtherCourseRecords in store.ts). 2: smoother races
+ * (one line with gentle bends, springy rails, eased obstacles, no Spiral Drop in Long).
+ */
+export const COURSE_VERSION = 2
+
 /** The courses rooms start with: three for each track. */
 export const DEFAULT_COURSES: Record<string, string[][]> = {
   short: [

@@ -296,6 +296,47 @@ describe('room courses', () => {
     expect(await stored(room.id)).toEqual(oldDefault)
   })
 
+  it('the smoother-races update clears every record once, and moves Long rooms on an old default to the new one', async () => {
+    // the three Long defaults before the update (written out here, not taken from the migration)
+    const oldDefaults = [
+      ['bridge', 'rods', 'boost', 'spiral', 'slow', 'blocks', 'boost'],
+      ['pegs', 'boost', 'wedges', 'boost', 'slalom', 'spiral', 'slow'],
+      ['rods', 'boost', 'jar', 'slow', 'snake', 'boost', 'spiral'],
+    ]
+    const custom = ['pegs', 'boost', 'spiral', 'slow', 'jar', 'boost', 'wedges']
+    const short = await recordRoom('short')
+    const medium = await recordRoom('medium')
+    const onOld = [await recordRoom('long'), await recordRoom('long'), await recordRoom('long')]
+    const mine = await recordRoom('long')
+    for (const [i, room] of onOld.entries()) await sql`update race_rooms set course = ${sql.json(oldDefaults[i])} where id = ${room.id}`
+    await sql`update race_rooms set course = ${sql.json(custom)} where id = ${mine.id}`
+    const all = [short, medium, ...onOld, mine]
+    // rooms from before the update
+    await sql`update race_rooms set course_version = null where id in ${sql(all.map((r) => r.id))}`
+    await migrate(sql)
+    for (const room of all) expect(await store.room(room.id), room.name).toMatchObject(NO_RECORD)
+    expect(await stored(short.id)).toEqual(short.course)
+    expect(await stored(medium.id)).toEqual(medium.course)
+    for (const room of onOld) {
+      expect(await stored(room.id), room.name).toEqual(defaultCourse('long', room.position))
+      expect(await store.room(room.id), room.name).toMatchObject({ course: defaultCourse('long', room.position), saved_course: null, saved_course_error: null })
+    }
+    // a course of the room's own keeps it: it runs the default and says why
+    expect(await stored(mine.id)).toEqual(custom)
+    expect(await store.room(mine.id)).toMatchObject({ course: defaultCourse('long', mine.position), saved_course: custom, saved_course_error: courseError(custom, 'long') })
+    expect(courseError(custom, 'long')).toMatch(/Spiral Drop/)
+
+    // the next start changes nothing: not the rooms, and not a record set since
+    await sql`update race_rooms set best_time_ms = 20000, best_ball = 'sol', best_round_id = 9 where id = ${short.id}`
+    const added = await recordRoom('medium') // a room added after the update is on it
+    const rooms = () => sql`select * from race_rooms order by id`
+    const before = await rooms()
+    await migrate(sql)
+    expect(await rooms()).toEqual(before)
+    expect(await store.room(short.id)).toMatchObject({ best_time_ms: 20000, best_ball: 'sol', best_round_id: 9, jackpot: 55000 })
+    expect(await store.room(added.id)).toMatchObject(RECORD)
+  })
+
   it('the admin rooms say when a saved course is refused, and show the default as the course', async () => {
     const room = await recordRoom('short')
     const view = async () => (await owner.get('/api/admin/overview')).json.rooms.find((x: { id: string }) => x.id === String(room.id))
