@@ -400,3 +400,24 @@ Run:
 git add server/courses.ts src/track.js src/sim/core.js tools/course-estimate.mjs tools/course-fits.mjs tests/tracks.test.ts tests/courses.test.ts README.md
 git commit -m "One line with gentle bends: no hairpins, no mid-course Spiral Drop, refitted lengths and estimate"
 ```
+
+---
+
+## Amendment (2026-12-08, controller ruling during Task 1)
+
+Measured after Task 1: marbles hug the rails on every track, Short included, even with no hairpins (63% of samples
+near a wall on straights and zones). The root cause is that the side rails sit on the board body, so they have the
+board's material against the marble (friction 0.3, restitution about 0.22). Cannon's friction acts no-slip, so the
+rail–board corner holds a rolling marble, and nothing on a plain board moves it back. The measurements and scripts are
+in `/tmp/claude-1000/s/468549394260/scratchpad/wall/`.
+
+- **Task 2** gains a first step:
+  - the side rails built in `addSegment` move to their own static body, `rail`, with
+    `mats.rail = new CANNON.Material({ friction: 0, restitution: 1.5 })`. It must be a body: cannon-es ignores shape
+    materials for restitution.
+  - Hairpin walls keep `slickMat`.
+  - A test pins near-wall ≤ 25% on a few Short races.
+  - The obstacles are then eased and gated on the new rails.
+  - Measured at runtime: Short 62.7% → 20.8%, Medium 57.9% → 21.2%, with times and position changes holding.
+- **Task 3**'s spread levers are `BEND_BANK` and `bendRun`, on top of the new rails. Fallback if the rails look too
+  bouncy: a 3° dish on plain and zone boards plus rail restitution 1.2.
