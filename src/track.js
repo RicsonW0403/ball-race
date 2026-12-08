@@ -234,7 +234,7 @@ export class Course {
     }
   }
 
-  // Box in segment-local coords; body: 'board' | 'obst' | a body from chunkBody() | null. mat: null = collider only.
+  // Box in segment-local coords; body: 'board' | 'obst' | 'rail' | a body from chunkBody() | null. mat: null = collider only.
   box(seg, x, y, z, w, h, d, { mat, body = null, rot = [0, 0, 0], cast = true } = {}) {
     let m = null;
     if (mat) {
@@ -628,7 +628,7 @@ export class Course {
     // abreast) after the jitter, across a row and diagonally between rows, and no peg stands near a rail, so there
     // is no pocket to wait in. The pegs are square, set corner first: a marble that meets one glances off a face at
     // 45 degrees (on a round peg's nearly square-on face it could come to a stop).
-    // In the second and the last row of two, a plate off each rail (inner end downhill, 0.6 across over 1.0 along)
+    // In the first and the last row of two, a plate off each rail (inner end downhill, 0.6 across over 1.0 along)
     // turns marbles running beside the rail back into the field: nothing else reaches them there, and without the
     // plates the pegs would sort the field out to the rails.
     for (let row = 0, z = -1.3; z > -L + 0.8; row++, z -= 1.1) {
@@ -670,7 +670,8 @@ export class Course {
     // Four staggered rows of two blocks, 1.5 apart, each pair off-centre to the other side from the one before
     // (which side comes first is drawn), turned so a corner points uphill. Every gap is at least 0.8 after the
     // jitter (two marbles abreast): 0.9 to the near rail, 1.1 between the pair and to the far rail, and 0.8 or more
-    // diagonally between rows. Each rail has a block 0.9 from it every other row, so there's no clear lane along it.
+    // diagonally between rows. Across the rows the blocks cover about 0.45-1.35 from the centreline on each side, so
+    // three straight lanes about 0.9 wide stay open: one down the middle and one along each rail.
     const size = 0.42, first = this.rand() < 0.5 ? -1 : 1;
     let n = 0;
     for (let row = 0, z = -1.5; z > -L + 1.1; row++, z -= 1.5) {
