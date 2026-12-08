@@ -43,7 +43,7 @@ export const $ = s => document.querySelector(s);
 export const ordinal = n => ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th'][n - 1] || `${n}th`;
 export const coins = v => (Math.round(v * 100) / 100).toLocaleString(undefined, { maximumFractionDigits: 2 });
 export const sum = o => Object.values(o).reduce((a, b) => a + b, 0);
-export const ballLabel = d => `<span class="no" style="--c:${d.colors[0]}">${d.no}</span>`;
+export const ballLabel = d => `<span class="no" style="--c:${d.accent}">${d.no}</span>`;
 const median = m => (m == null ? '–' : Number.isInteger(m) ? ordinal(m) : m.toFixed(1));
 // The jackpot badge (src/art/jackpot.svg); cls sets its size.
 export const jackpotIcon = (cls = '') => `<img class="jp-icon ${cls}" src="${jackpotArt}" alt="Jackpot">`;

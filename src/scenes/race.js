@@ -21,7 +21,6 @@ import * as THREE from 'three';
 import { MARBLE_R, MODULE_INFO } from '../track.js';
 import { RaceSim, REC_DT, F } from '../sim/core.js';
 import { makeMarble, marbleThumb, studioEnv } from '../marbles.js';
-import { RARITY } from '../data.js';
 import { sfx } from '../sfx.js';
 import { wait } from '../anim.js';
 import { dotTexture } from '../textures.js';
@@ -267,7 +266,7 @@ export class RaceScene {
       const tag = document.createElement('div');
       tag.className = 'tag' + (m.isPick ? ' me' : '');
       tag.textContent = `${m.isPick ? '★ ' : ''}${m.def.no} ${m.def.name}`;
-      tag.style.setProperty('--c', RARITY[m.def.rarity].color);
+      tag.style.setProperty('--c', m.def.accent);
       tag.style.display = 'none';   // (until updateTags places it)
       this.$tags.appendChild(tag);
       m.tag = tag;
@@ -469,7 +468,7 @@ export class RaceScene {
 
   onFinishCross(m) {
     sfx.finish();
-    this.burst(m.mesh.position, new THREE.Color(RARITY[m.def.rarity].color), 50);
+    this.burst(m.mesh.position, new THREE.Color(m.def.accent), 50);
     const ord = ['1st', '2nd', '3rd'][m.place - 1] ?? `${m.place}th`;   // any field size (7 marbles today)
     this.caption(m.place === 1 ? `${m.def.name} wins it!!` : `${m.def.name} takes ${ord}`, m.place === 1 ? 2.5 : 1.4, m.place === 1 ? 6 : 4);
     this.renderStandings(this.ranking());

@@ -1,69 +1,17 @@
 import * as THREE from 'three';
-import { marbleTexture } from './textures.js';
-import { RARITY } from './data.js';
+import { planetTexture } from './textures.js';
 
 const sphereGeo = new THREE.SphereGeometry(1, 48, 32);
-const vaneGeo = new THREE.SphereGeometry(1, 24, 16);
 
-// Builds a marble mesh group of the given radius.
+// Builds a planet marble of the given radius: its painted surface under a little clearcoat, so it reads as a
+// marble, and faintly lit by its own surface, so the darker planets still read in space.
 export function makeMarble(def, radius = 0.2) {
   const g = new THREE.Group();
-  const map = marbleTexture(def);
-  const [c0, c1] = def.colors.map(c => new THREE.Color(c));
-  let outer;
-
-  switch (def.pattern) {
-    case 'cateye': {
-      // tinted clear glass with three inner vanes
-      outer = new THREE.MeshPhysicalMaterial({
-        color: c0.clone().lerp(new THREE.Color('#ffffff'), 0.3), transparent: true, opacity: 0.45,
-        roughness: 0.05, clearcoat: 1, clearcoatRoughness: 0.05, depthWrite: false,
-      });
-      const vm = new THREE.MeshStandardMaterial({ color: c1, roughness: 0.4, emissive: c0, emissiveIntensity: 0.25 });
-      for (let k = 0; k < 3; k++) {
-        const v = new THREE.Mesh(vaneGeo, vm);
-        v.scale.set(0.12, 0.85, 0.5);
-        v.rotation.y = (k * Math.PI) / 3;
-        v.scale.multiplyScalar(radius);
-        g.add(v);
-      }
-      const core = new THREE.Mesh(vaneGeo, new THREE.MeshStandardMaterial({ color: c0, roughness: 0.3 }));
-      core.scale.setScalar(radius * 0.35);
-      g.add(core);
-      break;
-    }
-    case 'glass': {
-      outer = new THREE.MeshPhysicalMaterial({
-        color: 0xffffff, transparent: true, opacity: 0.28, roughness: 0, metalness: 0,
-        clearcoat: 1, iridescence: 1, iridescenceIOR: 1.6, depthWrite: false,
-      });
-      // twisted rainbow ribbon core
-      const colors = ['#ff5ec8', '#ffd84a', '#4affc3', '#4ab0ff'];
-      colors.forEach((col, k) => {
-        const v = new THREE.Mesh(vaneGeo, new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.55, roughness: 0.2 }));
-        v.scale.set(radius * 0.1, radius * 0.8, radius * 0.38);
-        v.rotation.y = (k * Math.PI) / colors.length;
-        v.rotation.z = 0.35;
-        g.add(v);
-      });
-      break;
-    }
-    case 'metal':
-      outer = new THREE.MeshStandardMaterial({ map, metalness: 1, roughness: 0.18, emissive: c1, emissiveIntensity: 0.18 });
-      break;
-    case 'galaxy':
-      outer = new THREE.MeshPhysicalMaterial({ map, roughness: 0.15, clearcoat: 1, emissive: new THREE.Color('#ffffff'), emissiveMap: map, emissiveIntensity: 0.55 });
-      break;
-    case 'iris':
-      outer = new THREE.MeshPhysicalMaterial({ map, roughness: 0.1, clearcoat: 1, iridescence: 1, iridescenceIOR: 1.8 });
-      break;
-    case 'crackle':
-      outer = new THREE.MeshPhysicalMaterial({ map, roughness: 0.08, clearcoat: 1, metalness: 0.3 });
-      break;
-    default:
-      outer = new THREE.MeshPhysicalMaterial({ map, roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.08 });
-  }
-
+  const map = planetTexture(def);
+  const outer = new THREE.MeshPhysicalMaterial({
+    map, roughness: 0.5, metalness: 0, clearcoat: 0.6, clearcoatRoughness: 0.12,
+    emissive: 0xffffff, emissiveMap: map, emissiveIntensity: 0.12,
+  });
   const shell = new THREE.Mesh(sphereGeo, outer);
   shell.scale.setScalar(radius);
   shell.castShadow = true;
@@ -114,5 +62,3 @@ export function studioEnv() {
   panel(0, -1, 4.9, 6, 1, 0xffffff, 1.2);
   return s;
 }
-
-export const rarityColor = r => new THREE.Color(RARITY[r].color);
