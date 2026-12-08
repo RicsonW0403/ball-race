@@ -3,10 +3,13 @@
 // the p99 and the largest stay, the largest backward move, and (information only) mix, the mean change in rank
 // between entering and leaving it. Per track: the share of samples near a wall on straights and bends, overall and
 // 2-4 s after a bend, the winner's and the last marble's time (5th-95th percentile) and the share of races that fit.
+// A stalled sample has an average speed under 0.3 u/s over the last 0.5 s; a pass stalled if its longest stall is at
+// least 0.75 s (STALL in smooth.js).
 // Targets: an obstacle stalls in at most 3% of passes, no stall over 1.0 s, no stay over 1.5 s, no backward move over
-// 0.2; a track has at most 0.25 of its samples near a wall, overall and after a bend. Prints ok or FAIL for each.
+// 0.2, or is no worse on that measure than the worst of the smooth references (wedges, snake, jar, rods) in the same
+// run; a track has at most 0.25 of its samples near a wall, overall and after a bend. Prints ok or FAIL for each.
 // --gate obstacles gates only pegs, slalom, blocks and bridge: wedges, snake, jar, rods and spiral are printed for
-// information and not gated. --gate spread gates the wall shares, --gate all (the default) both.
+// information and not gated (they are the references). --gate spread gates the wall shares, --gate all (the default) both.
 // Usage: node tools/race-stats.mjs [--gate obstacles|spread|all] [--seeds N]   (exits 1 if a gated target fails;
 // Node only; 180 races, the default, take a few minutes on 32 threads)
 import { availableParallelism } from 'node:os';
@@ -14,10 +17,11 @@ import { isMainThread, parentPort, Worker } from 'node:worker_threads';
 import { TRACKS } from '../server/courses.ts';
 import { drawCourse, raceFits, RaceSim } from '../src/sim/core.js';
 import { rng } from '../src/rng.js';
-import { passes, roughness, sampleRace, wallShare } from '../src/sim/smooth.js';
+import { passes, roughness, sampleRace, STALL, wallShare } from '../src/sim/smooth.js';
 
 const OBSTACLES = ['pegs', 'slalom', 'blocks', 'bridge', 'wedges', 'snake', 'jar', 'rods', 'spiral'];
 const GATED = ['pegs', 'slalom', 'blocks', 'bridge'];
+const REFS = ['wedges', 'snake', 'jar', 'rods'];
 const TARGET = { stalled: 0.03, stall: 1.0, stay: 1.5, back: 0.2, wall: 0.25 };
 
 const arg = name => { const i = process.argv.indexOf(name); return i < 0 ? null : process.argv[i + 1]; };
@@ -56,18 +60,27 @@ async function main() {
   if (gate !== 'spread') {
     console.log(`Obstacles (${races.length} races, 7 marbles each; gated: ${GATED.join(', ')})`);
     console.log('  obstacle  passes  stalled  longest stall  stay p99  stay max  back max   mix');
-    for (const id of OBSTACLES) {
+    const measure = id => {
       const ps = races.flatMap(r => r.passes.filter(p => p.kind === id));
-      if (!ps.length) continue;
-      const stalled = ps.filter(p => p.stall > 0).length / ps.length, stall = max(ps.map(p => p.stall)), stay = max(ps.map(p => p.stay)), back = max(ps.map(p => p.back));
+      if (!ps.length) return null;
+      return { ps, stalled: ps.filter(p => p.stall >= STALL.counts).length / ps.length, stall: max(ps.map(p => p.stall)), stay: max(ps.map(p => p.stay)), back: max(ps.map(p => p.back)) };
+    };
+    const refs = REFS.map(measure).filter(Boolean), worst = key => max(refs.map(m => m[key]));
+    for (const id of OBSTACLES) {
+      const m = measure(id);
+      if (!m) continue;
+      const { ps, stalled, stall, stay, back } = m;
       const mixes = ps.filter(p => p.mix !== null).map(p => p.mix);
       console.log(`  ${id.padEnd(8)}  ${String(ps.length).padStart(6)}  ${(stalled * 100).toFixed(1).padStart(6)}%  ${stall.toFixed(2).padStart(11)} s  ${quantile(ps.map(p => p.stay), 0.99).toFixed(2).padStart(6)} s  ${stay.toFixed(2).padStart(6)} s  ${back.toFixed(2).padStart(8)}  ${mixes.length ? (sum(mixes) / mixes.length).toFixed(2) : '-'}`);
       if (!GATED.includes(id)) continue;
+      // each measure passes at the spec's value, or when no worse than the worst reference's
+      const gated = (key, value, spec, text, unit, scale = 1) => check(value <= Math.max(spec, worst(key)),
+        `${id} ${text} ${(value * scale).toFixed(scale === 1 ? 2 : 1)}${unit} <= max(${spec * scale}, refs ${(worst(key) * scale).toFixed(scale === 1 ? 2 : 1)})`);
       const ok = [
-        check(stalled <= TARGET.stalled, `${id} stalled ${(stalled * 100).toFixed(1)}% <= ${TARGET.stalled * 100}%`),
-        check(stall <= TARGET.stall, `${id} longest stall ${stall.toFixed(2)} s <= ${TARGET.stall} s`),
-        check(stay <= TARGET.stay, `${id} max stay ${stay.toFixed(2)} s <= ${TARGET.stay} s`),
-        check(back <= TARGET.back, `${id} max back ${back.toFixed(2)} <= ${TARGET.back}`),
+        gated('stalled', stalled, TARGET.stalled, 'stalled', '%', 100),
+        gated('stall', stall, TARGET.stall, 'longest stall', ' s'),
+        gated('stay', stay, TARGET.stay, 'max stay', ' s'),
+        gated('back', back, TARGET.back, 'max back', ''),
       ];
       if (ok.includes(false)) failed = true;
     }

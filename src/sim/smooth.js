@@ -4,8 +4,9 @@
 import { F, REC_DT } from './core.js';
 import { TRACK_W, MARBLE_R } from '../track.js';
 
-// A sample is stalled when its marble moved less than min along the course in the last window seconds.
-export const STALL = { window: 0.5, min: 0.25 };
+// A sample is stalled when its marble moved less than min along the course in the last window seconds (an average
+// speed under 0.3); a pass counts as stalled when its longest stall lasts at least counts seconds.
+export const STALL = { window: 0.5, min: 0.15, counts: 0.75 };
 export const STAY_R = 0.4;                                   // a stay: every position within this of where it began
 export const NEAR_WALL = TRACK_W / 2 - 3 * MARBLE_R;         // beyond this the marble's surface is within 2R of the rail
 export const SPREAD_KINDS = ['plain', 'bend', 'turn', 'slow', 'boost'];

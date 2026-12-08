@@ -22,13 +22,12 @@ function samples(seconds: number, p: (t: number) => number, opts: { seg?: number
 const onePass = (s: Sample[]) => passes(s, ['pegs'])[0]
 
 describe('roughness', () => {
-  it('a marble that sits still for 1.2 s inside a pass is one stall of about 1.2 s', () => {
-    // p rises 3/s for 1 s, holds for 1.2 s, rises again for 1 s. The stall is counted from half a second before the
-    // first stalled sample to the last one, so the 3/s ramps add 2 * 0.25 / 3 = 0.17 s at each end.
+  it('a marble that sits still for 1.2 s inside a pass is one stall of about 1.3 s', () => {
+    // p rises 3/s for 1 s, holds for 1.2 s, rises again for 1 s. A sample is stalled when p moved under 0.15 in the last
+    // 0.5 s: from t = 1.45 (the ramp has left the window but 0.05 of it) to t = 2.25 (0.05 into the next ramp). The stall
+    // runs from half a second before the first stalled sample to the last: 2.25 - 0.95 = 1.3, the hold plus 2 * 0.05.
     const p = (t: number) => t < 1 ? 3 * t : t < 2.2 ? 3 : 3 + 3 * (t - 2.2)
-    const r = roughness(onePass(samples(3.2, p)))
-    expect(r.stall).toBeGreaterThan(1.2)
-    expect(r.stall).toBeCloseTo(1.2 + 0.5 / 3, 1)
+    expect(roughness(onePass(samples(3.2, p))).stall).toBeCloseTo(1.3, 1)
   })
 
   it('steady progress at pace has no stall, no stay over 0.2 s and no backward move', () => {
