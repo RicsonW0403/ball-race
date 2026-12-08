@@ -1,6 +1,7 @@
 // How the start's roll (rollPlan in src/scenes/pour.js) does on the line-ups it is measured on: every result of seven
-// marbles on six line-ups (medium 38, long 51, long 74, short 901, medium 902, long 903), and every result of three and
-// five on short 911, medium 912 and long 913. For each line-up it prints:
+// marbles on six line-ups (medium 48, long 26, medium 163, short 901, medium 902, long 903: the first three have two
+// marbles behind the gate row, as in tests/pour.test.ts), and every result of three and five on short 911, medium 912
+// and long 913. For each line-up it prints:
 // - last: when the last marble is in its slot (P.last, seconds from the bar starting to drop): p50, p99 and max, and
 //   how many rolls are over ROLL_SECONDS and over ROLL_SECONDS × RATE_MOST;
 // - gap: the least gap between two marbles' surfaces while at least one of them moves, every 1/240 s, and where (but in
@@ -38,7 +39,7 @@ const PLAN_P99 = 30;               // (ms) the 99th percentile of the time a rol
 const H = 1 / 240;                 // (s) the gap is checked this often
 
 const SETS = [
-  ...[['medium', 38], ['long', 51], ['long', 74], ['short', 901], ['medium', 902], ['long', 903]].map(([t, s]) => [t, s, 7]),
+  ...[['medium', 48], ['long', 26], ['medium', 163], ['short', 901], ['medium', 902], ['long', 903]].map(([t, s]) => [t, s, 7]),
   ...[['short', 911], ['medium', 912], ['long', 913]].flatMap(([t, s]) => [3, 5].map(n => [t, s, n])),
 ].filter(([, , n]) => which === 'all' || String(n) === which);
 if (!SETS.length) { console.error(`--n ${which}: no line-ups (7, 3, 5 or all)`); process.exit(2); }
