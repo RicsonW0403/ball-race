@@ -44,9 +44,16 @@ const HAIR = 0.001, MARGIN = 0.005;
 // apart would otherwise each be in the other's way), and never under APART.
 // (The second case keeps only 1e-4 below the spacing, with no margin for pairs spaced 0.4600-0.4601. That this is safe
 // is measured, not proven: a sweep of 3,420 layouts, every track, seeds 11-200, two to seven marbles, 3.37M results,
-// found no forced order, pairs at 0.46014 and 0.46026 among them.)
+// found no forced order, pairs at 0.46003 and 0.46006 among them (the smoother races' line-ups, inApproach's window).)
 const besideOf = spacing => spacing < APART ? spacing - SETTLE + HAIR / 2 : Math.max(APART, Math.min(APART + HAIR, spacing - 1e-4));
 const STEP = 1 / 120;                 // the grid (seconds) the start times are found on, and the ways matched on
+// Whether sample a of a way (la: its last, in its slot) counts as in its last APPROACH where the ways are matched
+// (forbid, passing): only once the whole STEP before it is, the sample before it no sooner than APPROACH before the
+// marble is in its slot (as la = ceil(time / STEP), that is la - a < APPROACH / STEP). The bound a sample is held to
+// also stands for the STEP before it, and for the first sample at or past the edge that STEP is partly before the
+// edge: held there only to besideOf, the marble could come under APART from its neighbour before the edge.
+const WIN = Math.round(APPROACH / STEP);
+const inApproach = (a, la) => la - a < WIN;
 const LATEST = 15;                    // (a start no later than this; a way that never clears says so: m.stuck)
 const ON_BOARD = MARBLE_R + 0.01;     // a marble's centre above the board (as Course.pileSlots)
 const RC = MARBLE_R + RAMP.clear;     // a marble's centre above the ramp's floor
@@ -428,15 +435,15 @@ function clipsOf(path, edges, q) {
 }
 
 // For each slot of the line-up (slots), whether a way into slot i (path) comes too close to it for the slot's marble
-// to be at rest in it then, by forbid's bound: within APART + HAIR, or, in its last APPROACH, within besideOf their
-// spacing (but for its ends).
+// to be at rest in it then, by forbid's bound: within APART + HAIR, or, in its last APPROACH (inApproach), within
+// besideOf their spacing (but for its ends).
 function passing(path, slots, i) {
   const la = path.length / 3 - 1, me = slots[i];
   return slots.map((s, j) => {
     if (j === i) return false;
     const spacing = Math.hypot(s.x - me.x, s.z - me.z);
     for (let a = 1; a < la; a++) {
-      const r = la - a <= APPROACH / STEP ? besideOf(spacing) : APART + HAIR;
+      const r = inApproach(a, la) ? besideOf(spacing) : APART + HAIR;
       const dx = path[3 * a] - s.x, dy = path[3 * a + 1] - ON_BOARD, dz = path[3 * a + 2] - s.z;
       if (dx * dx + dy * dy + dz * dz < r * r) return true;
     }
@@ -470,18 +477,18 @@ export function rollRate(P, late, left, slot = ROLL_SECONDS) {
 // Mark in no (at: steps; from: every step from there on; upTo: every step up to there) the steps at which a way (path:
 // its centre every STEP from leaving its spot, at its spot first and in its slot last) may not start, for d (a way
 // that starts at step d.start): those at which, at some moment, they come closer than CLEAR while both are at rest,
-// APART + HAIR while one moves (but a marble in its last APPROACH beside the other at rest in its slot: besideOf their
-// spacing), and APART + MARGIN while both move (the ways are matched only every STEP). A way's first sample stands for
-// its marble waiting at its spot, until it starts; its last for it in its slot, from then on. (The samples of d close
-// to each sample of path are found through d.grid.)
+// APART + HAIR while one moves (but a marble in its last APPROACH, by inApproach, beside the other at rest in its slot:
+// besideOf their spacing), and APART + MARGIN while both move (the ways are matched only every STEP). A way's first
+// sample stands for its marble waiting at its spot, until it starts; its last for it in its slot, from then on. (The
+// samples of d close to each sample of path are found through d.grid.)
 function forbid(no, path, d, first) {
-  const A = path, B = d.at, la = A.length / 3 - 1, lb = B.length / 3 - 1, near = APART + MARGIN, kd = d.start, win = APPROACH / STEP;
+  const A = path, B = d.at, la = A.length / 3 - 1, lb = B.length / 3 - 1, near = APART + MARGIN, kd = d.start;
   const beside = besideOf(Math.hypot(A[3 * la] - B[3 * lb], A[3 * la + 2] - B[3 * lb + 2]));
   for (let a = 0; a <= la; a++) {
     const x = A[3 * a], y = A[3 * a + 1], z = A[3 * a + 2], endA = a === 0 || a === la;
     for (const b of d.grid.near(x, z)) {
       const dx = x - B[3 * b], dy = y - B[3 * b + 1], dz = z - B[3 * b + 2], dd = dx * dx + dy * dy + dz * dz, endB = b === 0 || b === lb;
-      const settling = (b === lb && !endA && la - a <= win) || (a === la && !endB && lb - b <= win);
+      const settling = (b === lb && !endA && inApproach(a, la)) || (a === la && !endB && inApproach(b, lb));
       const bound = endA && endB ? CLEAR : !endA && !endB ? near : settling ? beside : APART + HAIR;
       if (dd >= bound * bound) {
         // (settling: at the first step the other is at rest it may have come to rest only just, the two of them moving

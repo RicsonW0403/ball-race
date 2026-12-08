@@ -101,6 +101,12 @@ function centres(P: any, n: number, dt: number) {
   for (let k = 0; k < K; k++) for (let q = 0; q < n; q++) { rollLocal(P, q, k * dt, p); xs.set([p.x, p.y, p.z], (k * n + q) * 3) }
   return { xs, K }
 }
+/** As centres(), at the given times (sample k at times[k]). */
+function centresAt(P: any, n: number, times: number[]) {
+  const K = times.length, xs = new Float64Array(K * n * 3), p = new THREE.Vector3()
+  for (let k = 0; k < K; k++) for (let q = 0; q < n; q++) { rollLocal(P, q, times[k], p); xs.set([p.x, p.y, p.z], (k * n + q) * 3) }
+  return { xs, K }
+}
 /** The closest two marbles' centres come in centres()'s samples: how far apart, which two, and the sample. */
 function closestOf(xs: Float64Array, K: number, n: number) {
   let best = { d: Infinity, i: -1, j: -1, k: -1 }
@@ -111,15 +117,16 @@ function closestOf(xs: Float64Array, K: number, n: number) {
   return best
 }
 /** How far below its floor two marbles of the roll P of n come while at least one of them moves, in centres()'s
- *  samples (xs, K: dt apart; tol: how much below 2R + GAP is let pass, for samples off the plan's grid), and where
+ *  samples (xs, K: dt apart, or at the times dt lists, centresAt()'s; tol: how much below 2R + GAP is let pass, for
+ *  samples off the plan's grid), and where
  *  (short > 0: too close). The floor is 2R + GAP: a gap of GAP between their surfaces, whether the other is moving, waiting at its
  *  spot or in its slot. But a marble in its last APPROACH s before it is in its slot, beside a neighbour at rest in its
  *  own slot that the line-up puts closer than 2R + GAP, settles beside it: there the floor is their slots' spacing
  *  less 0.005. */
-function gapOf(P: any, n: number, xs: Float64Array, K: number, dt: number, tol: number) {
+function gapOf(P: any, n: number, xs: Float64Array, K: number, dt: number | number[], tol: number) {
   let worst = { short: -Infinity, i: -1, j: -1, t: 0 }
   for (let k = 0; k < K; k++) for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
-    const t = k * dt, a = P.of[i], b = P.of[j], ma = t >= a.start && t < a.arrive, mb = t >= b.start && t < b.arrive
+    const t = typeof dt === 'number' ? k * dt : dt[k], a = P.of[i], b = P.of[j], ma = t >= a.start && t < a.arrive, mb = t >= b.start && t < b.arrive
     if (!ma && !mb) continue
     const s = Math.hypot(a.slot.x - b.slot.x, a.slot.z - b.slot.z)
     const settles = s < 2 * MARBLE_R + GAP && ((ma && !mb && t >= b.arrive && t >= a.arrive - APPROACH) || (mb && !ma && t >= a.arrive && t >= b.arrive - APPROACH))
@@ -467,6 +474,25 @@ it('marbles keep a visible gap: GAP between their surfaces whenever one moves, b
     if (g.short > worst) { worst = g.short; where = `${f.track} ${f.seed} n ${f.n} [${slotOf}]: ${g.i} and ${g.j} at ${g.t.toFixed(3)} s` }
   }
   console.log(`gap: ${rolls} rolls, closest to the floor ${(-worst).toFixed(4)} over it (${where})`)
+  expect(worst, where).toBeLessThanOrEqual(0)
+}, 300_000)
+
+it('the gap holds right up to the edge of a marble\'s last APPROACH: every marble\'s last 1/120 s before it, every 1/3840 s (the brief\'s rolls; short 9 n 7 [1,0,6,3,5,4,2] and [0,6,5,3,4,1,2] came under it there)', () => {
+  // The planner matches ways every 1/120 s, and the bound beside a neighbour at rest (the slots' spacing) may only
+  // stand for a 1/120 s that is all inside the last APPROACH: the one just before its edge is held to 2R + GAP.
+  const edge = (P: any) => P.of.flatMap((m: any) => span(0, 1, 1 / 32).map((u) => m.arrive - APPROACH - u / 120))
+  const short9 = sim('short', 9, 7).course
+  for (const slotOf of [[1, 0, 6, 3, 5, 4, 2], [0, 6, 5, 3, 4, 1, 2]]) {
+    const P = rollPlan(short9, 7, slotOf), times = edge(P), { xs, K } = centresAt(P, 7, times), g = gapOf(P, 7, xs, K, times, 0.002)
+    expect(g.short, `short 9 n 7 [${slotOf}]: ${g.i} and ${g.j} at ${g.t.toFixed(4)} s`).toBeLessThanOrEqual(0)
+  }
+  let worst = -Infinity, where = '', rolls = 0
+  for (const f of fields()) for (const slotOf of results(f)) {
+    const P = rollPlan(f.course, f.n, slotOf), times = edge(P), { xs, K } = centresAt(P, f.n, times), g = gapOf(P, f.n, xs, K, times, 0.002)
+    rolls++
+    if (g.short > worst) { worst = g.short; where = `${f.track} ${f.seed} n ${f.n} [${slotOf}]: ${g.i} and ${g.j} at ${g.t.toFixed(4)} s` }
+  }
+  console.log(`gap at the APPROACH edge: ${rolls} rolls, closest to the floor ${(-worst).toFixed(4)} over it (${where})`)
   expect(worst, where).toBeLessThanOrEqual(0)
 }, 300_000)
 
