@@ -2,8 +2,8 @@
 // in number order, held by a steel bar; once bets close and the result is known, each marble's piece of the bar drops
 // and it rolls in one smooth line (seen from above) down the ramp, over the lip and across the pen into its slot in the
 // line-up (Course.pileSlots), every marble clear of every other all the way. The roll is built, not searched for: these
-// tests check it for every result of seven marbles on several line-ups (among them every one of seven seen in
-// 300 drawn with two marbles behind the gate row), for every result of fewer, and for results on line-ups drawn from
+// tests check it for every result of seven marbles on several line-ups (among them three of the five seen in 300
+// drawn per track with two marbles behind the gate row), for every result of fewer, and for results on line-ups drawn from
 // seeds never looked at while it was built. It is only a picture: no physics bodies, no draws from the course's
 // stream, and the race is the same with or without it.
 
@@ -287,12 +287,12 @@ it('every marble not yet let go has its piece of the bar up in front of it, and 
   }
 }, 900_000)
 
-// Every result of seven marbles, on line-ups with two marbles behind the gate row (the first three under 100 of the
-// eight seen in 300 drawn: the case where one may have to pass the other's slot) and on three drawn from seeds not
+// Every result of seven marbles, on line-ups with two marbles behind the gate row (the first three of the five seen in
+// 300 drawn per track: the case where one may have to pass the other's slot) and on three drawn from seeds not
 // looked at.
-for (const [track, seed] of [['medium', 87], ['long', 2], ['long', 27], ['short', 901], ['medium', 902], ['long', 903]] as [string, number][]) {
+for (const [track, seed] of [['medium', 48], ['long', 26], ['medium', 163], ['short', 901], ['medium', 902], ['long', 903]] as [string, number][]) {
   it(`every result of seven on ${track} ${seed}: clear all the way, in place, fits the slot, speeding up down the ramp, no snaps, worked out in ${PLAN_MOST} ms`, () => {
-    if (seed < 100) expect(sim(track, seed).course.layout(7).slots.filter((p: any) => p.z > -0.9).length).toBe(2)
+    if (seed < 900) expect(sim(track, seed).course.layout(7).slots.filter((p: any) => p.z > -0.9).length).toBe(2)
     everyResult(track, seed, 7)
   }, 600_000)
 }
@@ -334,7 +334,7 @@ function startMeshes(c: any) {
 /** Fields with two marbles behind the gate row, and the first 60 of their results with a way bent the most (leaving
  *  straight down the ramp and arriving straight down the board: BENDS in src/scenes/pour.js). */
 function* fallbacks(): Generator<[Field, number[][]]> {
-  for (const [track, seed] of [['medium', 38], ['long', 74]] as [string, number][]) {
+  for (const [track, seed] of [['medium', 48], ['long', 26]] as [string, number][]) {
     const sm = sim(track, seed), f = { track, seed, n: 7, course: sm.course, slots: sm.slots }
     yield [f, perms(7).filter((so) => rollPlan(f.course, 7, so).marbles.some((m: any) => m.rank >= 5)).slice(0, 60)]
   }

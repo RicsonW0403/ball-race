@@ -546,7 +546,9 @@ export class RaceScene {
       const focusLoc = focus.finished ? null : this.course.locate(focus.mesh.position);
       if (inBowl) {
         target.copy(C); target.y += 0.2;
-        offset = new THREE.Vector3(0, 6.5 * back + 1, 3.6 * back);
+        // above the bowl and back along the run-in's heading (the bends leave the line on any heading)
+        const f = this.course.funnel.fwd;
+        offset = new THREE.Vector3(-f.x * 3.6 * back, 6.5 * back + 1, -f.z * 3.6 * back);
       } else {
         target.copy(focus.mesh.position);
         // keep a bit of the chasing pack in view

@@ -54,9 +54,20 @@ export function layout(order: string[], nLevels: number): { levels: string[][]; 
   return { levels, extent, full: Math.max(...extent) }
 }
 
-/** Horizontal length of track a course's levels add up to (padding included): how long its race runs. */
+/** Horizontal length of track a course's levels add up to (padding included, hairpins not): the old ?modules=N course's. */
 export function courseRun(order: string[], nLevels: number): number {
   return layout(order, nLevels).full * nLevels
+}
+
+/** Horizontal length of a course on a track (a TRACKS key): its one level and its bends. How long its race runs. */
+export function trackRun(order: string[], track: string): number {
+  const T = TRACKS[track]
+  return courseRun(order, T.levels) + T.bends * T.bendRun
+}
+
+/** The pieces (indices into order) a course's count bends follow, spread evenly; never after the last piece. */
+export function bendGaps(order: string[], count: number): number[] {
+  return Array.from({ length: count }, (_, k) => Math.round((k + 1) * order.length / (count + 1)) - 1)
 }
 
 export interface TrackShape {
@@ -67,9 +78,13 @@ export interface TrackShape {
   spirals: number
   boosts: number
   levels: number
+  /** Gentle bends per course, between pieces (see bendGaps), each 15-30°, alternating left and right. */
+  bends: number
+  /** The horizontal length of each bend, along its centreline. */
+  bendRun: number
   /** Cruising speed. */
   pace: number
-  /** The course lengths allowed (see courseRun). */
+  /** The course lengths allowed (see trackRun). */
   run?: [number, number]
 }
 
@@ -79,9 +94,9 @@ export interface TrackShape {
  * a race that doesn't (raceFits in src/sim/core.js) is never used.
  */
 export const TRACKS: Record<string, TrackShape> = {
-  short:  { name: 'Short',  seconds: [15, 30], obstacles: 2, spirals: 0, boosts: 1, levels: 1, pace: 3.1 },
-  medium: { name: 'Medium', seconds: [30, 45], obstacles: 3, spirals: 0, boosts: 2, levels: 3, pace: 3.5, run: [0, 69] },
-  long:   { name: 'Long',   seconds: [45, 60], obstacles: 4, spirals: 1, boosts: 2, levels: 3, pace: 2.9, run: [78, 86] },
+  short:  { name: 'Short',  seconds: [15, 30], obstacles: 2, spirals: 0, boosts: 1, levels: 1, bends: 0, bendRun: 0, pace: 3.1 },
+  medium: { name: 'Medium', seconds: [30, 45], obstacles: 3, spirals: 0, boosts: 2, levels: 1, bends: 3, bendRun: 17, pace: 3.5, run: [110, 120] },
+  long:   { name: 'Long',   seconds: [45, 60], obstacles: 4, spirals: 0, boosts: 2, levels: 1, bends: 4, bendRun: 17, pace: 2.9, run: [135, 146] },
 }
 
 const isZone = (id: string) => id === 'slow' || id === 'boost'
@@ -100,7 +115,7 @@ export function courseError(course: unknown, track: string): string | null {
     return `${T.name} takes ${count(T.obstacles, 'obstacle')}, ${T.spirals ? 'one' : 'none'} of them a Spiral Drop, 1 slow zone and ${count(T.boosts, 'boost pad')}`
   }
   if (isZone(course[0])) return 'A course starts with an obstacle'
-  const length = courseRun(course, T.levels)
+  const length = trackRun(course, track)
   if (T.run && length > T.run[1]) return `Too long for ${T.name}: its races would run past ${T.seconds[1]} s. Use shorter obstacles or another order`
   if (T.run && length < T.run[0]) return `Too short for ${T.name}: its races would finish before ${T.seconds[0]} s. Use longer obstacles or another order`
   return null
@@ -119,9 +134,9 @@ export const DEFAULT_COURSES: Record<string, string[][]> = {
     ['bridge', 'boost', 'pegs', 'slow', 'blocks', 'boost'],
   ],
   long: [
-    ['bridge', 'rods', 'boost', 'spiral', 'slow', 'blocks', 'boost'],
-    ['pegs', 'boost', 'wedges', 'boost', 'slalom', 'spiral', 'slow'],
-    ['rods', 'boost', 'jar', 'slow', 'snake', 'boost', 'spiral'],
+    ['bridge', 'rods', 'boost', 'jar', 'slow', 'blocks', 'boost'],
+    ['pegs', 'boost', 'wedges', 'boost', 'slalom', 'snake', 'slow'],
+    ['rods', 'boost', 'jar', 'slow', 'snake', 'boost', 'wedges'],
   ],
 }
 
@@ -129,19 +144,20 @@ export const DEFAULT_COURSES: Record<string, string[][]> = {
 export const defaultCourse = (track: string, position: number): string[] =>
   DEFAULT_COURSES[track][((Math.floor((position - 1) / 3) % 3) + 3) % 3]
 
-// When the last marble finishes, in seconds: base + perLength × courseRun + each piece's seconds. Fitted to
+// When the last marble finishes, in seconds: base + perLength × trackRun + each piece's seconds. Fitted to
 // simulated races by `node tools/course-estimate.mjs --fit`; run it again after a change to the physics or to
-// a module. range: how far a race usually ends from that. (Every Long course has a spiral: it is in the base.)
+// a module. range: how far a race usually ends from that. (No track's course has a mid-course Spiral Drop: it has no
+// weight. Every course has one slow zone and its track's boost pads, so those are in the base.)
 const ESTIMATE: Record<string, { base: number; perLength: number; range: number; pieces: Record<string, number> }> = {
-  short:  { base: 0.12, perLength: 0.5416, range: 2, pieces: { wedges: -0.54, pegs: 2.00, slalom: 1.75, blocks: -0.17, bridge: -0.76, snake: -0.56, jar: -0.07, rods: -1.40 } },
-  medium: { base: 9.23, perLength: 0.3010, range: 2, pieces: { wedges: 3.16, pegs: 4.74, slalom: 5.81, blocks: 2.88, bridge: 2.78, snake: 3.12, jar: 2.75, rods: 2.43 } },
-  long:   { base: 11.40, perLength: 0.3774, range: 3, pieces: { wedges: 3.58, pegs: 5.33, slalom: 6.39, blocks: 3.77, bridge: 3.56, snake: 4.02, jar: 3.73, rods: 3.80 } },
+  short:  { base: 0.06, perLength: 0.4916, range: 2, pieces: { wedges: 0.13, pegs: 0.28, slalom: -0.25, blocks: -0.38, bridge: -0.25, snake: 0.47, jar: 0.68, rods: -0.57 } },
+  medium: { base: 0.01, perLength: 0.3510, range: 2, pieces: { wedges: 0.29, pegs: 0.25, slalom: -0.12, blocks: -0.54, bridge: -0.36, snake: 0.42, jar: 0.45, rods: -0.37 } },
+  long:   { base: 0.00, perLength: 0.3867, range: 3, pieces: { wedges: 0.25, pegs: 0.04, slalom: 0.00, blocks: -0.46, bridge: -0.29, snake: 0.49, jar: 0.20, rods: -0.23 } },
 }
 
 /** When a valid course's race is expected to end (the last marble home), in whole seconds. */
 export function courseEstimate(course: string[], track: string): { end: number; from: number; to: number } {
   const T = TRACKS[track], W = ESTIMATE[track], [lo, hi] = T.seconds
-  const raw = course.reduce((s, id) => s + (W.pieces[id] ?? 0), W.base + W.perLength * courseRun(course, T.levels))
+  const raw = course.reduce((s, id) => s + (W.pieces[id] ?? 0), W.base + W.perLength * trackRun(course, track))
   const end = Math.min(hi, Math.max(lo, Math.round(raw)))
   return { end, from: Math.max(lo, end - W.range), to: Math.min(hi, end + W.range) }
 }

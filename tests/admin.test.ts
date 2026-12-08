@@ -275,7 +275,7 @@ describe('room courses', () => {
 
   it('a Long room whose saved course starts with a zone runs its default course, and keeps the saved one', async () => {
     const room = await recordRoom('long')
-    const zoneFirst = ['slow', 'spiral', 'blocks', 'slalom', 'boost', 'pegs', 'boost']
+    const zoneFirst = ['slow', 'snake', 'blocks', 'slalom', 'boost', 'pegs', 'boost']
     expect(courseError(zoneFirst, 'long')).toBe('A course starts with an obstacle')
     await sql`update race_rooms set course = ${sql.json(zoneFirst)} where id = ${room.id}`
     expect((await store.room(room.id))!.course).toEqual(defaultCourse('long', room.position))
@@ -347,7 +347,7 @@ describe('room courses', () => {
     const { detail } = (await owner.get('/api/admin/activity')).json.activity[0]
     expect(detail.track).toEqual({ from: 'short', to: 'long' })
     expect(detail.course.from).toContain('Slow Zone')
-    expect(detail.course.to).toContain('Spiral Drop')
+    expect(detail.course.to).toBe(long.map((id) => PIECES.find((p) => p.id === id)!.name).join(', '))
   })
 
   it('a track and a course together are judged against the new track', async () => {
@@ -456,7 +456,7 @@ describe('room courses', () => {
       tracks: [
         { id: 'short', name: 'Short', seconds: [15, 30], obstacles: 2, spirals: 0, boosts: 1 },
         { id: 'medium', name: 'Medium', seconds: [30, 45], obstacles: 3, spirals: 0, boosts: 2 },
-        { id: 'long', name: 'Long', seconds: [45, 60], obstacles: 4, spirals: 1, boosts: 2 },
+        { id: 'long', name: 'Long', seconds: [45, 60], obstacles: 4, spirals: 0, boosts: 2 },
       ],
     })
   })

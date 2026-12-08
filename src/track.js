@@ -1,14 +1,16 @@
 // Builds the marble-race course: visual meshes + cannon-es colliders that share one layout.
-// The course is a zig-zag tower: LEVELS levels of tilted wooden boards ("segments"), each carrying
-// one obstacle module. Levels alternate between two side-by-side columns and directions (-Z, +Z),
-// joined by banked hairpin turns, and the last level ends in a spiral funnel with a finish cup below.
+// A track's course is one line of tilted wooden boards ("segments"), each carrying one piece (an obstacle module, a
+// slow zone or a boost pad), from the start board to the run-in and a spiral funnel with a finish cup below. On Medium
+// and Long a few gentle banked bends (15-30°, alternating left and right) sit between pieces, so the line wanders
+// but keeps roughly one heading. The old ?modules=N course is a zig-zag tower instead: LEVELS levels alternating
+// between two side-by-side columns and directions (-Z, +Z), joined by banked hairpin turns.
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { mdfTexture, woodTexture, feltTexture, makeCanvas } from './textures.js';
 import { rng } from './rng.js';
-import { DIMS, layout, OBSTACLES } from '../server/courses.ts';
+import { bendGaps, DIMS, layout, OBSTACLES } from '../server/courses.ts';
 
-export { courseRun, OBSTACLES } from '../server/courses.ts';
+export { courseRun, trackRun, OBSTACLES } from '../server/courses.ts';
 
 export const MARBLE_R = 0.2;
 export const TRACK_W = 4.5;   // wide enough that the track fills the camera's view
@@ -22,10 +24,11 @@ export const GROUP = { BOARD: 1, OBST: 2, MARBLE: 4 };
 export const MODULE_INFO = {
   start:  { name: 'Starting Gate' },
   plain:  { name: 'Straight' },
-  turn:   { name: 'Hairpin',        line: 'Hairpin turn! Hug the wall!' },
+  turn:   { name: 'Hairpin' },
+  bend:   { name: 'Bend' },
   wedges: { name: 'Wedge Gauntlet', line: 'Into the wedges — who finds the gap?' },
   pegs:   { name: 'Peg Forest',     line: 'The peg forest! Pure luck now!' },
-  slalom: { name: 'S-Bend Slalom',  line: 'S-bends! Left, right, left!' },
+  slalom: { name: 'S-Bend Slalom',  line: 'S-bends! Swing left, swing right!' },
   blocks: { name: 'Block Party',    line: 'Toy blocks everywhere!' },
   bridge: { name: 'Chopstick Bridge', line: 'Chopstick bridge — don\'t fall!' },
   buffer: { name: 'Felt Buffer',    line: 'Felt buffer zone — everyone slows down!' },
@@ -49,6 +52,10 @@ const TURN_R = TRACK_W / 2 + 0.9;        // hairpin centreline radius (inner wal
 const TURN_DROP = 2.0 * TURN_R / 2.4,   // same descent rate as the original 2.4-radius hairpin
   TURN_BANK = THREE.MathUtils.degToRad(8);
 const PLAIN_SLOPE = 14;
+// A bend on a track (Course.build): its angle range, and how far its floor is banked up toward the outside mid-bend
+// (it drops at PLAIN_SLOPE along its centreline, like a plain board)
+const BEND_ANGLE = [THREE.MathUtils.degToRad(15), THREE.MathUtils.degToRad(30)];
+const BEND_BANK = THREE.MathUtils.degToRad(4);
 export const GATE_Z = -1.2;              // the starting gate's position on the start board (the marbles wait just behind it)
 // The start board runs on past the gate as a plain run-up (DIMS.start), so the pack is under way before the
 // first piece: about 1.5-1.7 s from the gate with the launch, and the pace drift (src/sim/core.js) only starts to fade in after that (at 3.5 s).
@@ -317,20 +324,32 @@ export class Course {
   }
 
   // ---------- modules ----------
-  // order: obstacle modules in course order; nLevels: how many levels (odd) the tower has.
-  build(order, nLevels = LEVELS) {
+  // order: obstacle modules in course order; nLevels: how many levels (odd) the tower has; bends: how many gentle
+  // bends of bendRun (horizontal, along the centreline) go between the pieces (after the ones bendGaps names), each
+  // BEND_ANGLE[0]..[1] and turning the other way from the one before, the first either way. The draws for them come
+  // from the course's stream as they are built (the first bend's side, then each bend's angle), none if there are none.
+  build(order, nLevels = LEVELS, { bends = 0, bendRun = 0 } = {}) {
     const { levels, extent, full } = layout(order, nLevels);
     this.levels = levels;
+    const after = new Set(bendGaps(order, bends));
+    let side = 0, piece = 0;
 
     this.band = 0;
     this.modStart();
     levels.forEach((lv, i) => {
       this.band = 2 * i;
-      for (const k of lv) this['mod_' + k]();
+      for (const k of lv) {
+        this['mod_' + k]();
+        if (after.has(piece++)) {
+          side = side ? -side : this.rand() < 0.5 ? -1 : 1;
+          const a = this.rnd(...BEND_ANGLE);
+          this.modBend(a, side, bendRun / a, bendRun * Math.tan(THREE.MathUtils.degToRad(PLAIN_SLOPE)), BEND_BANK, 'bend');
+        }
+      }
       const pad = full - extent[i];
       if (pad > 0.2) this.mod_plain(pad / Math.cos(THREE.MathUtils.degToRad(PLAIN_SLOPE)));
       this.band = 2 * i + 1;
-      if (i < nLevels - 1) this.modTurn();
+      if (i < nLevels - 1) this.modBend(Math.PI, 1, TURN_R, TURN_DROP, TURN_BANK, 'turn');
     });
     this.band = 2 * (nLevels - 1);
     this.modRunIn();
@@ -1008,30 +1027,38 @@ export class Course {
     this.addSegment('plain', L, PLAIN_SLOPE);
   }
 
-  // A banked, descending 180° hairpin to the other column. Always a right turn: from column 0
-  // heading -Z the other column is to the right, and from column 1 heading +Z it is too.
-  // Floor: a smooth trimesh (helicoid); walls: short boxes along both arcs.
-  modTurn() {
+  // A banked, descending turn of sweep radians on a centreline of radius R, to the right (side 1) or the left (-1),
+  // flush with the board before; the board after starts flush with its end. kind 'turn': the 180° hairpin to the
+  // other column of the ?modules=N tower (always right: from column 0 heading -Z the other column is to the right, and
+  // from column 1 heading +Z it is too), its walls slick. kind 'bend': a gentle bend between pieces on a track, its
+  // walls the side rails' frictionless, springy material (mats.rail).
+  // Floor: a smooth trimesh (helicoid) that drops evenly over the turn, banked up toward the outside mid-turn (bank:
+  // rise per unit out from the centreline) and level across at both ends; walls: short boxes along both arcs.
+  modBend(sweep, side, R, drop, bank, kind) {
     const prev = this.segments[this.segments.length - 1];
-    const S = (prev.exit ?? prev.end).clone();   // flush with the board before; the board after starts flush with its end
-    const f = prev.fwd.clone(), right = prev.right.clone(), R = TURN_R;
-    const seg = { kind: 'turn', turn: true, S, origin: S.clone(), f, right, R, drop: TURN_DROP, bank: Math.tan(TURN_BANK),
-      center: S.clone().addScaledVector(right, R), L: Math.PI * R, index: this.segments.length, startDist: this.dist, slope: 0, band: this.band,
+    const S = (prev.exit ?? prev.end).clone();
+    const f = prev.fwd.clone(), right = prev.right.clone();
+    const seg = { kind, turn: true, sweep, side, S, origin: S.clone(), f, right, R, drop, bank: Math.tan(bank),
+      center: S.clone().addScaledVector(right, side * R), L: sweep * R, index: this.segments.length, startDist: this.dist, slope: 0, band: this.band,
       inSlope: prev.slope };
-    seg.end = this.turnPoint(seg, Math.PI, R);
+    seg.end = this.turnPoint(seg, sweep, R);
     this.segments.push(seg);
     this.dist += seg.L;
-    this.yaw += Math.PI;
+    // heading: yaw grows to the left (fwd = -Z turning toward -X); a half turn is the same either way round
+    this.yaw += sweep === Math.PI ? Math.PI : -side * sweep;
 
-    const ri = R - TRACK_W / 2, ro = R + TRACK_W / 2, N = 42;   // walls on the same line as the straights' rails
+    const ri = R - TRACK_W / 2, ro = R + TRACK_W / 2;   // walls on the same line as the straights' rails
     // physics floor
-    // Physics is split into SECTORS bodies, each centred on its own arc piece, so a marble is only
-    // tested against the few shapes near it (a body's shapes are all checked once its bounds overlap).
-    const SECTORS = 6, NS = N / SECTORS, MS = 5;   // floor quads and wall boxes per sector
+    // Physics is split into sectors (6 for a hairpin, fewer for less of a turn), each centred on its own arc piece, so a
+    // marble is only tested against the few shapes near it (a body's shapes are all checked once its bounds overlap).
+    // Each sector has NS floor quads and MS wall boxes a side, the boxes no longer than a hairpin's (about 0.6).
+    const SECTORS = Math.max(1, Math.round(6 * sweep / Math.PI)), NS = 7, N = SECTORS * NS;
+    const MS = Math.max(5, Math.ceil(sweep * ro / SECTORS / 0.6));
+    const wallMat = kind === 'turn' ? this.slickMat : this.mats.rail;
     for (let k = 0; k < SECTORS; k++) {
-      const O = this.turnPoint(seg, Math.PI * (k + 0.5) / SECTORS, seg.R);
+      const O = this.turnPoint(seg, sweep * (k + 0.5) / SECTORS, seg.R);
       const verts = [], idx = [];
-      for (let i = k * NS; i <= (k + 1) * NS; i++) for (const r of [ri, ro]) { const p = this.turnPoint(seg, Math.PI * i / N, r).sub(O); verts.push(p.x, p.y, p.z); }
+      for (let i = k * NS; i <= (k + 1) * NS; i++) for (const r of [ri, ro]) { const p = this.turnPoint(seg, sweep * i / N, r).sub(O); verts.push(p.x, p.y, p.z); }
       for (let i = 0; i < NS; i++) { const a = i * 2, b = a + 1, c = a + 2, d = a + 3; idx.push(a, c, b, b, c, d); }
       const v = j => new THREE.Vector3(verts[j * 3], verts[j * 3 + 1], verts[j * 3 + 2]);
       if (v(idx[1]).sub(v(idx[0])).cross(v(idx[2]).sub(v(idx[0]))).y < 0)   // make the floor face up
@@ -1039,15 +1066,15 @@ export class Course {
       const body = new CANNON.Body({ type: CANNON.Body.STATIC, material: this.mats.board, collisionFilterGroup: GROUP.BOARD, collisionFilterMask: GROUP.MARBLE });
       body.position.copy(cv(O));
       body.addShape(new CANNON.Trimesh(verts, idx));
-      const walls = new CANNON.Body({ type: CANNON.Body.STATIC, material: this.slickMat, collisionFilterGroup: GROUP.BOARD, collisionFilterMask: GROUP.MARBLE });
+      const walls = new CANNON.Body({ type: CANNON.Body.STATIC, material: wallMat, collisionFilterGroup: GROUP.BOARD, collisionFilterMask: GROUP.MARBLE });
       walls.position.copy(cv(O));
       // walls: short boxes along the outer and inner arcs
       for (const [rc, edge] of [[ro + WALL_T / 2, ro], [ri - WALL_T / 2, ri]]) {
         for (let i = 0; i < MS; i++) {
-          const phi = Math.PI * (k * MS + i + 0.5) / (SECTORS * MS);
+          const phi = sweep * (k * MS + i + 0.5) / (SECTORS * MS);
           const p = this.turnPoint(seg, phi, rc).sub(O);
           const t = this.turnTangent(seg, phi);
-          const len = (Math.PI * edge / (SECTORS * MS)) * 1.25;
+          const len = (sweep * edge / (SECTORS * MS)) * 1.25;
           const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(-t.x, -t.z));
           walls.addShape(new CANNON.Box(new CANNON.Vec3(WALL_T / 2, (WALL_H + 0.3) / 2, len / 2)), new CANNON.Vec3(p.x, p.y + (WALL_H - 0.3) / 2, p.z), toCQuat(q));
         }
@@ -1057,12 +1084,11 @@ export class Course {
     }
   }
 
-  // A hairpin's visuals (built once the board after it is known): swept cross-sections, floor board and two
-  // rails, open at both ends, where the boards' cut ends close them. A board cut upright is deeper than it is
-  // thick (1 / cos of its slope), so the hairpin's cross-section grows or shrinks along the turn to match the
-  // board at each end exactly.
+  // A turn's visuals (built once the board after it is known): swept cross-sections, floor board and two rails, open
+  // at both ends, where the boards' cut ends close them. A board cut upright is deeper than it is thick (1 / cos of its
+  // slope), so the turn's cross-section grows or shrinks along it to match the board at each end exactly.
   turnVisuals(seg) {
-    const R = seg.R, ri = R - TRACK_W / 2, ro = R + TRACK_W / 2, N = 42;
+    const R = seg.R, ri = R - TRACK_W / 2, ro = R + TRACK_W / 2, N = Math.max(8, Math.round(42 * seg.sweep / Math.PI));
     const k0 = 1 / Math.cos(seg.inSlope), k1 = 1 / Math.cos(this.segments[seg.index + 1].slope);
     const sweep = (poly, mat) => {
       const pos = [], uv = [], ind = [];
@@ -1070,7 +1096,7 @@ export class Course {
         const [r0, h0] = poly[e], [r1, h1] = poly[(e + 1) % poly.length];
         const base = pos.length / 3;
         for (let i = 0; i <= N; i++) {
-          const phi = Math.PI * i / N, k = k0 + (k1 - k0) * i / N;
+          const phi = seg.sweep * i / N, k = k0 + (k1 - k0) * i / N;
           for (const [r, h] of [[r0, h0], [r1, h1]]) { const p = this.turnPoint(seg, phi, r); pos.push(p.x, p.y + h * k, p.z); }
           uv.push(0, phi * R / 3, 1, phi * R / 3);
           if (i < N) { const a = base + i * 2; ind.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
@@ -1090,16 +1116,22 @@ export class Course {
     sweep([[ri - WALL_T, -BOARD_T], [ri - WALL_T, WALL_H], [ri, WALL_H], [ri, -BOARD_T]], matRail);
   }
 
-  // Point on a hairpin at angle phi (0..PI) and radius rho from its centre, on the floor surface.
-  // The floor descends evenly with phi and is banked (outer edge higher) mid-turn, level at both ends.
+  // Point on a turn at angle phi (0..sweep) and radius rho from its centre, on the floor surface.
   turnPoint(seg, phi, rho) {
-    const p = seg.center.clone().addScaledVector(seg.right, -rho * Math.cos(phi)).addScaledVector(seg.f, rho * Math.sin(phi));
-    p.y = seg.S.y - seg.drop * phi / Math.PI + seg.bank * Math.sin(phi) * (rho - seg.R);
+    const p = seg.center.clone().addScaledVector(seg.right, -seg.side * rho * Math.cos(phi)).addScaledVector(seg.f, rho * Math.sin(phi));
+    p.y = this.turnFloorY(seg, phi, rho);
     return p;
   }
 
+  // The floor's height on a turn: it descends evenly with phi and is banked (outer edge higher) mid-turn, level across
+  // at both ends.
+  turnFloorY(seg, phi, rho) {
+    return seg.S.y - seg.drop * phi / seg.sweep + seg.bank * Math.sin(phi * (Math.PI / seg.sweep)) * (rho - seg.R);
+  }
+
+  // The direction of travel on a turn at angle phi.
   turnTangent(seg, phi) {
-    return seg.right.clone().multiplyScalar(Math.sin(phi)).addScaledVector(seg.f, Math.cos(phi));
+    return seg.right.clone().multiplyScalar(seg.side * Math.sin(phi)).addScaledVector(seg.f, Math.cos(phi));
   }
 
   modRunIn() {
@@ -1119,20 +1151,24 @@ export class Course {
     this.runIn = seg;
   }
 
+  // The finish: a spiral funnel off the end of the run-in, set out in the run-in's own heading (fwd, right: the bends
+  // leave the line on any heading), with the finish cup under its hole.
   modFunnel() {
-    const E = this.runIn.end;
+    const E = this.runIn.end, fwd = this.runIn.fwd.clone(), right = this.runIn.right.clone();
     const laneX = -TRACK_W / 2 + 0.4;   // centre of the run-in's lane
     const Rb = 3.0, hole = 0.5, tilt = THREE.MathUtils.degToRad(13);
     const depth = (Rb - hole) * Math.tan(tilt);
-    const C = new THREE.Vector3(E.x + laneX + 2.3, E.y - 0.9 - depth, E.z - 0.8);
-    // spin: orbit direction, the sign of the angular momentum about +Y of a marble leaving the lane
-    // heading -Z: L_y = rz*vx - rx*vz = rx (lane x relative to the bowl centre)
-    const spin = Math.sign(E.x + laneX - C.x) || 1;
-    this.funnel = { center: C, radius: Rb, hole, depth, tilt, spin, final: true, inScale: FINAL_IN, lipBrake: 0.04, bottom: -Infinity, top: E.y - 0.4 };
+    const C = E.clone().addScaledVector(right, laneX + 2.3).addScaledVector(fwd, 0.8);
+    C.y = E.y - 0.9 - depth;
+    // spin: orbit direction, the sign of the angular momentum about +Y of a marble leaving the lane heading fwd:
+    // L_y = rz*vx - rx*vz (r: from the bowl centre to the lane)
+    const lane = E.clone().addScaledVector(right, laneX), rx = lane.x - C.x, rz = lane.z - C.z;
+    const spin = Math.sign(rz * fwd.x - rx * fwd.z) || 1;
+    this.funnel = { center: C, radius: Rb, hole, depth, tilt, spin, final: true, inScale: FINAL_IN, lipBrake: 0.04, bottom: -Infinity, top: E.y - 0.4, fwd, right };
     this.bowls.push(this.funnel);
 
     this.bowlBody(C, { radius: Rb, hole, tilt, N: 36, M: 6, rimY: depth + 0.1, rimHalf: 0.45 });
-    const group = new THREE.Group(); group.position.copy(C); this.addVis(group);
+    const group = new THREE.Group(); group.position.copy(C); group.rotation.y = Math.atan2(-fwd.x, -fwd.z); this.addVis(group);
 
     // Visual: a smooth lathe bowl (wood). Physics: ring of tilted boxes.
     const pts = [];
@@ -1193,7 +1229,9 @@ export class Course {
     const B = this.bowlAt(pos);
     if (B?.final) {
       const C = B.center;
-      return { kind: 'funnel', index: this.segments.length, x: pos.x - C.x, y: pos.y - C.y, z: pos.z - C.z, along: 0, fwd: new THREE.Vector3(0, 0, -1), right: new THREE.Vector3(1, 0, 0), score: 0, bowl: B };
+      const dx = pos.x - C.x, dz = pos.z - C.z;   // (x across the run-in's heading, z back along it)
+      return { kind: 'funnel', index: this.segments.length, x: dx * B.right.x + dz * B.right.z, y: pos.y - C.y, z: -(dx * B.fwd.x + dz * B.fwd.z), along: 0,
+        fwd: B.fwd.clone(), right: B.right.clone(), score: 0, bowl: B };
     }
     if (B) {
       const seg = B.seg, v = _v.set(pos.x, pos.y, pos.z).sub(seg.origin).applyQuaternion(seg.inv);
@@ -1206,15 +1244,17 @@ export class Course {
     for (const seg of this.segments) {
       let x, y, along, fwd, right;
       if (seg.turn) {
+        // a: out from the centre toward the turn's start, b: along its first heading; phi clamped to 0..sweep (by the
+        // nearer end), and past an end along runs on along that end's heading
         v.set(pos.x - seg.center.x, 0, pos.z - seg.center.z);
-        const a = -v.dot(seg.right), b = v.dot(seg.f);
-        const rho = Math.hypot(a, b);
-        const phiC = b < 0 ? (a < 0 ? Math.PI : 0) : Math.atan2(b, a);   // clamped to the turn's 0..PI
-        along = b < 0 ? (a < 0 ? seg.L - b : b) : phiC * seg.R;
-        x = seg.R - rho;
-        y = pos.y - (seg.S.y - seg.drop * phiC / Math.PI + seg.bank * Math.sin(phiC) * (rho - seg.R));
+        const a = -seg.side * v.dot(seg.right), b = v.dot(seg.f), sw = seg.sweep;
+        const rho = Math.hypot(a, b), phi = Math.atan2(b, a), round = phi < 0 ? phi + 2 * Math.PI : phi;
+        const phiC = phi >= 0 && phi <= sw ? phi : round < Math.PI + sw / 2 ? sw : 0;
+        along = phiC === phi ? phi * seg.R : phiC === 0 ? b : seg.L + b * Math.cos(sw) - a * Math.sin(sw);
+        x = seg.side * (seg.R - rho);
+        y = pos.y - this.turnFloorY(seg, phiC, rho);
         fwd = this.turnTangent(seg, phiC);
-        right = seg.right.clone().multiplyScalar(Math.cos(phiC)).addScaledVector(seg.f, -Math.sin(phiC));
+        right = seg.right.clone().multiplyScalar(Math.cos(phiC)).addScaledVector(seg.f, -seg.side * Math.sin(phiC));
       } else {
         v.set(pos.x, pos.y, pos.z).sub(seg.origin).applyQuaternion(seg.inv);
         x = v.x; y = v.y; along = -v.z; fwd = seg.fwd; right = seg.right;
