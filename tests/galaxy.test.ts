@@ -3,6 +3,8 @@
 // that stands out from the Milky Way board.
 
 import { expect, it } from 'vitest'
+// @ts-expect-error no types for three
+import * as THREE from 'three'
 // @ts-expect-error plain JS module
 import { drawCourse, fingerprint, RaceSim } from '../src/sim/core.js'
 // @ts-expect-error plain JS module
@@ -75,4 +77,34 @@ it('each planet is painted without a DOM (as on the server), once per planet', (
     expect(planetTexture(m)).toBe(tex)
     expect(makeMarble(m, 0.2).userData.def).toBe(m)
   }
+})
+
+// The course stream's next draw once a course is built (seed 5), recorded at f7e62f5 (track.js is unchanged up to the
+// Task 1 commit) before the galaxy look: the look draws nothing from it, so every layout draw stays where it was.
+const PINNED_NEXT: Record<string, number> = { short: 0.8202850001398474, medium: 0.6769686639308929, long: 0.9803690132685006 }
+
+it('the course draws nothing from its own stream for looks: same layout and fingerprints', () => {
+  for (const track of ['short', 'medium', 'long']) {
+    const sim = new RaceSim({ seed: 5, order: drawCourse(rng(5), { track }), track })
+    expect(sim.course.rand(), track).toBe(PINNED_NEXT[track])
+  }
+})
+
+it('no room floor and no trestle legs are drawn; floorY is still set', () => {
+  for (const track of ['short', 'medium', 'long']) {
+    const scene = new THREE.Scene()
+    const { course } = new RaceSim({ seed: 5, order: drawCourse(rng(5), { track }), track, scene })
+    expect(Number.isFinite(course.floorY), track).toBe(true)
+    // the track floats in space: nothing reaches down toward the old floor (it lay 2.5 under the finish cup, and the
+    // legs and the column under the funnel stood on it)
+    course.root.updateMatrixWorld(true)
+    let lowest = Infinity
+    course.root.traverse((o: any) => { if (o.isMesh) lowest = Math.min(lowest, new THREE.Box3().setFromObject(o).min.y) })
+    expect(lowest, track).toBeGreaterThan(course.floorY + 1.5)
+  }
+})
+
+it('builds headless', () => {
+  const order = drawCourse(rng(1), { track: 'long' })
+  expect(() => new RaceSim({ seed: 1, order, track: 'long' })).not.toThrow()
 })

@@ -1,12 +1,14 @@
 // Builds the marble-race course: visual meshes + cannon-es colliders that share one layout.
-// A track's course is one line of tilted wooden boards ("segments"), each carrying one piece (an obstacle module, a
+// The look is the galaxy theme: Milky Way boards with dark metal rails and obstacles, floating in space (no floor or
+// legs). Nothing of the look draws from the course's stream (this.rand): that stream is the layout.
+// A track's course is one line of tilted boards ("segments"), each carrying one piece (an obstacle module, a
 // slow zone or a boost pad), from the start board to the run-in and a spiral funnel with a finish cup below. On Medium
 // and Long a few gentle banked bends (15-30°, alternating left and right) sit between pieces, so the line wanders
 // but keeps roughly one heading. The old ?modules=N course is a zig-zag tower instead: LEVELS levels alternating
 // between two side-by-side columns and directions (-Z, +Z), joined by banked hairpin turns.
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
-import { mdfTexture, woodTexture, feltTexture, makeCanvas } from './textures.js';
+import { milkyWayTexture, metalTexture, edgeGlowTexture, feltTexture, makeCanvas } from './textures.js';
 import { rng } from './rng.js';
 import { bendGaps, DIMS, layout, OBSTACLES } from '../server/courses.ts';
 
@@ -17,8 +19,9 @@ export const TRACK_W = 4.5;   // wide enough that the track fills the camera's v
 export const ZONE_W = TRACK_W / 3;   // a speed zone's strip: a third of the track, anywhere across it
 const K = TRACK_W / 3;         // modules were first laid out for a 3-unit track; lateral sizes scale by this
 const WALL_T = 0.15, WALL_H = 0.75, BOARD_T = 0.2;   // rails clear a marble kicked up at race pace
-// The trestle legs under each board: across from its centre line, in from each end (along it), and how thick
-const LEG = { x: TRACK_W / 2 + 0.25, in: 0.4, w: 0.18 };
+// The ramp's mounts under the start board (the ramp's frame stands on them): across from its centre line, in from its
+// uphill end, how thick, and how far down they reach (the track floats in space: no other legs hold it up)
+const LEG = { x: TRACK_W / 2 + 0.25, in: 0.4, w: 0.18, h: 0.8 };
 export const GROUP = { BOARD: 1, OBST: 2, MARBLE: 4 };
 
 export const MODULE_INFO = {
@@ -124,7 +127,6 @@ export class Course {
     this.bodies = [];
     this.dampZones = [];   // { seg, z0, z1 } in local coords
     this.paceZones = [];   // { seg, z0, z1, x, w, mult }: slow zones and boost pads (see paceAt)
-    this.legs = [];        // trestle-leg tops; legs are built once the floor height is known
     this.bowls = [];       // spiral bowls (mid-course ones and the final funnel), see bowlAt()
     // Visuals are grouped into bands: band 2i = level i, band 2i+1 = the hairpin from level i to i+1.
     this.bands = [];
@@ -134,19 +136,31 @@ export class Course {
     this.dist = 0;         // route distance at the end of the last segment
     this.floorY = -Infinity;
 
-    const mdf = mdfTexture();
-    this.matBoard = new THREE.MeshStandardMaterial({ map: mdf, roughness: 0.85 });
-    this.matRail = new THREE.MeshStandardMaterial({ map: woodTexture(), roughness: 0.6 });
-    this.matWhite = new THREE.MeshStandardMaterial({ color: 0xf4f2ee, roughness: 0.5 });
+    // The boards: the Milky Way, a little self-lit so its band of stars shines (see boardMat for a board's own repeat)
+    const milky = milkyWayTexture();
+    this.matBoard = new THREE.MeshStandardMaterial({ map: milky, roughness: 0.8, emissive: 0xffffff, emissiveMap: milky, emissiveIntensity: 0.3 });
+    // Rails and obstacles: brushed metal with a faint glow along its edges, in sword-forging's violet and cyan
+    const metal = (color, glow, edge, more = {}) => new THREE.MeshStandardMaterial({ map: metalTexture(), color, metalness: 0.45, roughness: 0.45,
+      emissive: glow, emissiveMap: edgeGlowTexture(), emissiveIntensity: edge, ...more });
+    this.matRail = metal(0x5a6090, 0x9b8cff, 1.1);
+    this.matWhite = metal(0xc4c8f0, 0x5fd8ff, 1.0, { metalness: 0.3, roughness: 0.4 });   // wedges and pegs: pale, to stand out
     this.matFelt = new THREE.MeshStandardMaterial({ map: feltTexture(), roughness: 1 });
-    this.matDark = new THREE.MeshStandardMaterial({ map: woodTexture('#8a6a4a', '#5a4028', 9), roughness: 0.7 });
-    this.matStick = new THREE.MeshStandardMaterial({ map: woodTexture('#e9cf9f', '#c7a56e', 5), roughness: 0.5 });
-    this.matGroove = new THREE.MeshStandardMaterial({ map: woodTexture('#dcb37f', '#b0824e', 13), roughness: 0.55 });
-    this.matSteel = new THREE.MeshStandardMaterial({ color: 0xd4d8de, metalness: 0.95, roughness: 0.22 });
+    this.matDark = metal(0x434872, 0x5fd8ff, 0.9);
+    this.matStick = metal(0xa6acd8, 0x5fd8ff, 0.9, { metalness: 0.35 });
+    this.matGroove = metal(0x3c4170, 0x9b8cff, 0.6);
+    this.matSteel = new THREE.MeshStandardMaterial({ color: 0xd4dcf0, metalness: 0.95, roughness: 0.22 });
     this.matSponge = new THREE.MeshStandardMaterial({ color: 0xf5d31c, roughness: 0.95 });
   }
 
   rnd(a, b) { return a + (b - a) * this.rand(); }
+
+  // The board material for a board len long: the Milky Way repeating along it every 3 units (map and glow alike).
+  boardMat(len) {
+    const m = this.matBoard.clone();
+    m.map = this.matBoard.map.clone(); m.map.repeat.set(1, len / 3); m.map.needsUpdate = true;
+    m.emissiveMap = m.map;
+    return m;
+  }
 
   // ---------- segment scaffolding ----------
   // Every board starts flush with where the one before ends (its `exit`: the end of its top, or for the
@@ -179,7 +193,7 @@ export class Course {
     this.dist += L;
 
     // floor + side rails
-    const fm = this.matBoard.clone(); fm.map = this.matBoard.map.clone(); fm.map.repeat.set(1, L / 3); fm.map.needsUpdate = true;
+    const fm = this.boardMat(L);
     // bridge and run-in build their own (partial) floors and rails
     const custom = ['bridge', 'runin', 'snake', 'spiral'].includes(kind);
     if (!custom) {
@@ -193,10 +207,6 @@ export class Course {
       // the visible rail is cut to meet its neighbour's (see joinUp). They're on the rail body (mats.rail).
       const rail = this.box(seg, s * (TRACK_W / 2 + WALL_T / 2), wallBottom + wallH / 2, -L / 2, WALL_T, wallH, L + 0.5, { mat: this.matRail, body: 'rail' });
       seg.joinStart.push(rail); seg.joinEnd.push(rail);
-    }
-    // trestle legs down to the floor, like a workbench
-    for (const z of kind === 'runin' ? [-LEG.in] : [-LEG.in, -L + LEG.in]) for (const s of [-1, 1]) {
-      this.legs.push({ p: new THREE.Vector3(s * LEG.x, 0, z).applyQuaternion(quat).add(origin), band: this.band, seg: seg.index });
     }
     return seg;
   }
@@ -357,11 +367,11 @@ export class Course {
     this.joinUp();
     this.totalLen = this.runIn.startDist + this.runIn.L;
     this.funnelProgress = this.totalLen + 10;   // progress values past this are inside the bowl
-    // The course starts at y=0 and runs downhill, so the floor goes in last, a little below the finish cup.
+    // The course starts at y=0 and runs downhill. floorY: a level a little below the finish cup, where a marble that
+    // fell off the course is caught (src/sim/core.js); nothing is drawn there, the track floats in space.
     this.floorY = this.funnel.cupY - 2.5;
-    this.addLegs();
+    this.addMounts();
     this.modRamp();
-    this.addRoom();
     // A static body left without shapes (a segment with nothing in its obstacle body) has no bounding box: the SAP
     // broadphase sorts it as if at the world origin but ends its sweep at it by its position, so two marbles either
     // side of x = 0 would never be tested against each other and could pass into one another. They collide with
@@ -370,21 +380,16 @@ export class Course {
     this.bodies = this.bodies.filter(b => b.shapes.length);
   }
 
-  addLegs() {
-    const C = this.funnel.center;
-    for (const { p, band, seg } of this.legs) {
-      if (Math.hypot(p.x - C.x, p.z - C.z) < this.funnel.radius + 0.5) continue;   // would pierce the spiral bowl
-      // or a mid-course bowl's plate further down (the plate is wider than the rails)
-      if (this.bowls.some(B => !B.final && B.center.y < p.y - 0.5 && Math.abs(p.x - B.center.x) < B.half + 0.15 && Math.abs(p.z - B.center.z) < B.half + 0.15)) continue;
-      const h = p.y - this.floorY;
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(LEG.w, h, LEG.w), this.matDark);
-      leg.position.set(p.x, this.floorY + h / 2, p.z); leg.castShadow = true;
-      this.addVis(leg, seg, band);
+  // The ramp's two mounts: short upright dark metal posts hanging under the start board's uphill end, beside its rails,
+  // that the ramp's frame stands on (see modRamp). Their tops are level with the board's top.
+  addMounts() {
+    const seg = this.startSeg;
+    for (const s of [-1, 1]) {
+      const top = new THREE.Vector3(s * LEG.x, 0, -LEG.in).applyQuaternion(seg.quat).add(seg.origin);
+      const m = new THREE.Mesh(new THREE.BoxGeometry(LEG.w, LEG.h, LEG.w), this.matDark);
+      m.position.set(top.x, top.y - LEG.h / 2, top.z); m.name = 'ramp mount'; m.castShadow = true;
+      this.addVis(m, seg.index, seg.band);
     }
-    const top = this.funnel.cupY - 0.25;
-    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 1.1, top - this.floorY, 24), this.matDark);
-    col.position.set(C.x, (top + this.floorY) / 2, C.z); col.castShadow = true;
-    this.addVis(col, this.runIn.index, this.runIn.band);
   }
 
   modStart() {
@@ -392,7 +397,7 @@ export class Course {
     this.box(seg, 0, 0.25, PEN_BACK + 0.075, TRACK_W, 0.5, 0.15, { mat: this.matRail, body: 'board' });
     // "START" block behind the pen
     this.box(seg, 0, 0.45, 0.35, 2.2, 0.7, 0.35, { mat: [this.matStick, this.matStick, this.matStick, this.matStick, signMat('START'), this.matStick] });
-    // the chopstick gate the marbles wait behind (physics body kept separate so it can be lifted)
+    // the gate rod the marbles wait behind (physics body kept separate so it can be lifted)
     const gate = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, TRACK_W + 0.4, 10), this.matStick);
     gate.rotation.z = Math.PI / 2; gate.position.set(0, 0.2, GATE_Z); gate.castShadow = true;
     seg.group.add(gate);
@@ -524,9 +529,9 @@ export class Course {
   // across it at its cups, from -SPREAD to SPREAD, RAMP.travel up from the lip, held by a steel bar across it just
   // downhill of them, which drops into a slot across the floor to let them go (two rods under it run down through the
   // slot). It stands on a frame each side, outside the start
-  // board's rails, resting on the start board's own trestle leg there: a sill from the top of that leg back under the
+  // board's rails, resting on the start board's mount there (addMounts): a sill from the top of the mount back under the
   // ramp, a post on it under the lip pinned to the ramp's side, a post on it under the top end carrying a crossbeam
-  // under the ramp, and a brace from the trestle leg up to the sill. Nothing of it comes near the board, the rails, the
+  // under the ramp, and a brace from the mount up to the sill. Nothing of it comes near the board, the rails, the
   // gate (even lifted, as the race starts), the back rail or the START block. Only a picture: plain meshes, no
   // colliders, no draws from the course's stream, the same for every field size.
   // this.ramp: group: the ramp, a child of the start board's group placed at the lip, its rotation.x = -RAMP.tilt (its
@@ -555,8 +560,7 @@ export class Course {
     group.rotation.x = -tilt;
     // the floor, in two with the slot between them
     for (const [z0, z1] of [[0, barZ - slot], [barZ + slot, len]]) {
-      const fm = this.matBoard.clone(); fm.map = this.matBoard.map.clone(); fm.map.repeat.set(1, (z1 - z0) / 3); fm.map.needsUpdate = true;
-      part(group, 'ramp floor', fm, 0, -P / 2, (z0 + z1) / 2, 2 * (half + RT), P, z1 - z0);
+      part(group, 'ramp floor', this.boardMat(z1 - z0), 0, -P / 2, (z0 + z1) / 2, 2 * (half + RT), P, z1 - z0);
     }
     for (const s of [-1, 1]) part(group, 'ramp rail', this.matRail, s * (half + RT / 2), (H - P) / 2, len / 2, RT, H + P, len);
     part(group, 'ramp back', this.matRail, 0, H / 2, backZ + RT / 2, 2 * half, H, RT);
@@ -574,8 +578,8 @@ export class Course {
     const postX = LEG.x, topZ = len - 0.12;
     part(group, 'ramp beam', this.matDark, 0, -P - 0.04, topZ, 2 * (postX + 0.04), 0.08, 0.08);
     seg.group.add(group);
-    // the frames it stands on, one each side over the start board's first trestle leg (its top face level, at the
-    // board's top, so a hair under the sill's foot)
+    // the frames it stands on, one each side over the start board's mount (its top face level, at the board's top,
+    // so a hair under the sill's foot)
     const legs = new THREE.Group();
     legs.name = 'ramp legs';
     const pin = onBoard(0.05, 0.15), beam = onBoard(-P - 0.04, topZ), sillY = 0.02, sillT = 0.08, sill0 = -LEG.in - LEG.w / 2 + 0.02;
@@ -590,7 +594,7 @@ export class Course {
       const p = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, b - a, 10), this.matSteel);
       p.rotation.z = Math.PI / 2; p.position.set(s * (a + b) / 2, pin.y, pin.z); p.name = 'ramp pin'; p.castShadow = true;
       legs.add(p);
-      // the brace: from the trestle leg's uphill face, 0.5 down it, up to the sill's underside 0.7 along the board;
+      // the brace: from the mount's uphill face, 0.5 down it, up to the sill's underside 0.7 along the board;
       // its square end clear of the leg's face by a hair at its nearest corner
       const legTop = new THREE.Vector3(x, 0, -LEG.in).applyQuaternion(seg.quat).add(seg.origin), head = new THREE.Vector3(x, sillY, 0.7);
       let foot = null, dir = null;
@@ -773,7 +777,7 @@ export class Course {
   }
 
   // A mid-course spiral bowl, like the finish but smaller: a guide wall sends everyone into the left lane,
-  // the lane drops them tangentially into a wooden cone, they lap it and fall through the hole onto a
+  // the lane drops them tangentially into a cone, they lap it and fall through the hole onto a
   // catch board below, which carries on to the next module.
   mod_spiral() {
     const [L, sl] = DIMS.spiral, { entry, radius: Rb, hole, tilt, fall } = SPIRAL;
@@ -827,14 +831,13 @@ export class Course {
     seg.bowl = bowl;
 
     // Visuals, in a level frame at the bowl centre: x = right of travel, -z = forward (the plate is level,
-    // the boards around it slope). A square wooden plate with the cone carved into it, a solid rim wall on
+    // the boards around it slope). A square dark metal plate with the cone carved into it, a solid rim wall on
     // it, and panels boxing it in down to the catch board, with a tunnel mouth where marbles roll out.
     const group = new THREE.Group(); group.position.copy(C); group.rotation.y = this.yaw; this.addVis(group);
     const yawQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.yaw);
-    const wood = woodTexture('#d4a36c', '#a8743f', 21).clone();
-    wood.wrapS = wood.wrapT = THREE.RepeatWrapping; wood.repeat.set(0.25, 0.25); wood.needsUpdate = true;
-    const matPlate = new THREE.MeshStandardMaterial({ map: wood, roughness: 0.55 });
-    const rimMat = this.matRail.clone();
+    // (extruded shapes take their UVs from world units, so these go without the edge glow, which would grid them)
+    const matPlate = new THREE.MeshStandardMaterial({ color: 0x2c3056, metalness: 0.45, roughness: 0.5, emissive: 0x9b8cff, emissiveIntensity: 0.04 });
+    const rimMat = this.matRail.clone(); rimMat.emissiveMap = null; rimMat.emissiveIntensity = 0.12;
     const front = Rb;   // the plate's near edge is where the entry board ends
     // catch board's top surface height (relative to the bowl centre) at plate-frame z
     const fA = new THREE.Vector3(0, -drop, -entry).applyQuaternion(seg.quat).add(seg.origin);
@@ -1170,12 +1173,12 @@ export class Course {
     this.bowlBody(C, { radius: Rb, hole, tilt, N: 36, M: 6, rimY: depth + 0.1, rimHalf: 0.45 });
     const group = new THREE.Group(); group.position.copy(C); group.rotation.y = Math.atan2(-fwd.x, -fwd.z); this.addVis(group);
 
-    // Visual: a smooth lathe bowl (wood). Physics: ring of tilted boxes.
+    // Visual: a smooth lathe bowl (dark metal, faintly aglow). Physics: ring of tilted boxes.
     const pts = [];
     for (let i = 0; i <= 20; i++) { const r = hole + (Rb - hole) * (i / 20); pts.push(new THREE.Vector2(r, (r - hole) * Math.tan(tilt))); }
     pts.push(new THREE.Vector2(Rb, depth + 0.5), new THREE.Vector2(Rb + 0.2, depth + 0.5), new THREE.Vector2(Rb + 0.2, -0.3), new THREE.Vector2(hole, -0.3));
-    const bowlTex = woodTexture('#d4a36c', '#a8743f', 21);
-    const bowl = new THREE.Mesh(new THREE.LatheGeometry(pts, 72), new THREE.MeshStandardMaterial({ map: bowlTex, roughness: 0.55, side: THREE.DoubleSide }));
+    const bowl = new THREE.Mesh(new THREE.LatheGeometry(pts, 72), new THREE.MeshStandardMaterial({ map: metalTexture(), color: 0x3a3f6c, metalness: 0.5,
+      roughness: 0.4, emissive: 0x9b8cff, emissiveIntensity: 0.06, side: THREE.DoubleSide }));
     bowl.receiveShadow = true; bowl.castShadow = true;
     group.add(bowl);
     // golden ring on the rim
@@ -1202,12 +1205,6 @@ export class Course {
     const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.7), new THREE.MeshStandardMaterial({ map: checkerTex(), side: THREE.DoubleSide }));
     flag.position.set(Rb + 0.85, depth + 2.15, -0.6); group.add(flag);
     this.funnel.cupY = C.y + cupY;
-  }
-
-  addRoom() {
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ map: tileTex(), roughness: 0.9 }));
-    floor.rotation.x = -Math.PI / 2; floor.position.y = this.floorY; floor.receiveShadow = true;
-    this.root.add(floor);
   }
 
   // Distance along the route, used for rankings, commentary and the camera.
@@ -1318,11 +1315,14 @@ export class Course {
   }
 }
 
+// A sign: a dark panel with a glowing cyan border and glowing lettering.
 function signMat(text) {
   const [c, g] = makeCanvas(512, 160);
-  g.drawImage(woodTexture('#e9cf9f', '#c7a56e', 5).image, 0, 0, 512, 160);
-  g.fillStyle = '#2a2420'; g.font = 'bold 110px "Comic Sans MS", "Chalkboard SE", system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillText(text, 256, 88);
+  g.fillStyle = '#14163e'; g.fillRect(0, 0, 512, 160);
+  g.strokeStyle = '#5fd8ff'; g.lineWidth = 8; g.strokeRect(4, 4, 504, 152);
+  g.fillStyle = '#c8f1ff'; g.shadowColor = '#5fd8ff'; g.shadowBlur = 18;
+  g.font = '900 96px "Orbitron", "Exo 2", "Eurostile", "Segoe UI", system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(text, 256, 84);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   return new THREE.MeshStandardMaterial({ map: t, roughness: 0.6 });
 }
@@ -1359,11 +1359,11 @@ function zoneSign(kind) {
   return new THREE.MeshStandardMaterial({ map: t, roughness: 0.6 });
 }
 
-// Wood with a three-turn spiral groove for a mid-course bowl's cone (lathe UVs: u round, v outward).
+// The Milky Way with a three-turn glowing spiral groove for a mid-course bowl's cone (lathe UVs: u round, v outward).
 function spiralTex() {
   const [c, g] = makeCanvas(512, 256);
-  g.drawImage(woodTexture('#d4a36c', '#a8743f', 21).image, 0, 0, 512, 256);
-  for (const [col, w, dy] of [['rgba(80,48,20,0.55)', 7, 0], ['rgba(255,230,190,0.35)', 3, 6]]) {
+  g.drawImage(milkyWayTexture().image, 0, 0, 512, 256);
+  for (const [col, w, dy] of [['rgba(4,4,18,0.6)', 7, 0], ['rgba(155,140,255,0.6)', 3, 6]]) {
     g.strokeStyle = col; g.lineWidth = w;
     for (let k = -3; k <= 0; k++) { g.beginPath(); g.moveTo(k * 512, dy); g.lineTo((k + 3) * 512, 240 + dy); g.stroke(); }
   }
@@ -1375,14 +1375,5 @@ function checkerTex() {
   const [c, g] = makeCanvas(128, 80);
   for (let y = 0; y < 5; y++) for (let x = 0; x < 8; x++) { g.fillStyle = (x + y) % 2 ? '#111' : '#fff'; g.fillRect(x * 16, y * 16, 16, 16); }
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.magFilter = THREE.NearestFilter;
-  return t;
-}
-
-function tileTex() {
-  const [c, g] = makeCanvas(256, 256);
-  g.fillStyle = '#d9d6cf'; g.fillRect(0, 0, 256, 256);
-  g.strokeStyle = '#bdb8ae'; g.lineWidth = 3; g.strokeRect(0, 0, 256, 256);
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
-  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(100, 100);
   return t;
 }

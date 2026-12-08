@@ -8,7 +8,7 @@ export const FIELD = [
   { id: 'ember',    name: 'Mercury', title: 'Closest to the Sun', accent: '#b4b8c4',
     look: { style: 'cratered', base: '#8f8b87', light: '#b9b5ae', dark: '#5d5955' } },
   { id: 'riptide',  name: 'Venus',   title: 'Veiled in Cloud',    accent: '#f8eab8',
-    look: { style: 'clouds', base: '#ecd07c', light: '#f8e9b0', dark: '#cfa85c' } },
+    look: { style: 'clouds', base: '#efcc4a', light: '#f8e48e', dark: '#cc9c30' } },
   { id: 'moss',     name: 'Earth',   title: 'The Blue Marble',    accent: '#4ab8ff',
     look: { style: 'earth', base: '#1c4cae', light: '#2f78d0', land: '#3d7f3a', desert: '#9a7b47', cloud: '#ffffff' } },
   { id: 'sol',      name: 'Mars',    title: 'The Red Planet',     accent: '#e8483a',
@@ -16,7 +16,7 @@ export const FIELD = [
   { id: 'jam',      name: 'Jupiter', title: 'King of the Planets', accent: '#f59a4e',
     look: { style: 'bands', base: '#e2c69c', light: '#f4e7d0', dark: '#c8743c', deep: '#94502c', spot: '#c4402a' } },
   { id: 'obsidian', name: 'Saturn',  title: 'Lord of the Rings',  accent: '#e4cf78',
-    look: { style: 'ringed', base: '#dcbd72', light: '#f3e2b2', dark: '#b8955a', ring: '#f6ead0', gap: '#4b3a26' } },
+    look: { style: 'ringed', base: '#c9974e', light: '#e6c283', dark: '#9c6a3a', ring: '#f4e8cc', gap: '#3e2c1c' } },
   { id: 'aurora',   name: 'Neptune', title: 'Child of the Deep',  accent: '#6a72ff',
     look: { style: 'deep', base: '#2a4fd0', light: '#5a83ec', dark: '#16288a', spot: '#0e1a5a', cloud: '#dfe8ff' } },
 ].map((m, i) => ({ ...m, no: i + 1 }));

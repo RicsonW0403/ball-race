@@ -24,6 +24,7 @@ import { makeMarble, marbleThumb, studioEnv } from '../marbles.js';
 import { sfx } from '../sfx.js';
 import { wait } from '../anim.js';
 import { dotTexture } from '../textures.js';
+import { buildSky } from '../space.js';
 import { chaseOffset, followCamera, FULL, introView, LeadCalls, StartPhase, standings, startView } from './start.js';
 import { AWAY, clearRamp, poseRamp, ROLL_SECONDS, rollPlan, rollPose, rollRate, waitSpot } from './pour.js';
 
@@ -44,15 +45,18 @@ export class RaceScene {
   constructor(renderer) {
     this.renderer = renderer;
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0xe9e4da);
-    this.scene.fog = new THREE.Fog(0xe9e4da, 18, 60);
+    // Space, as in sword-forging: a deep navy background and a nebula sky (which keeps out of the fog), the far track
+    // fading into the dark, and cool light
+    this.scene.background = new THREE.Color(0x03030f);
+    this.scene.fog = new THREE.Fog(0x070826, 30, 110);
     this.camera = new THREE.PerspectiveCamera(52, 1, 0.05, 200);
+    this.sky = buildSky(this.scene);
     const pmrem = new THREE.PMREMGenerator(renderer);
     this.scene.environment = pmrem.fromScene(studioEnv(), 0.04).texture;
     this.scene.environmentIntensity = 0.5;
 
-    this.scene.add(new THREE.HemisphereLight(0xfff6e8, 0x8a7a66, 1.3));
-    const sun = new THREE.DirectionalLight(0xfff1dc, 2.4);
+    this.scene.add(new THREE.HemisphereLight(0xb8b0ff, 0x1a1640, 1.5));
+    const sun = new THREE.DirectionalLight(0xeef2ff, 2.6);
     sun.castShadow = true;
     sun.shadow.mapSize.set(1024, 1024);
     Object.assign(sun.shadow.camera, { left: -7, right: 7, top: 7, bottom: -7, near: 0.5, far: 40 });
@@ -413,6 +417,8 @@ export class RaceScene {
     }
     this.updateParticles(dt);
     this.updateCamera(dt);
+    this.sky.group.position.copy(this.camera.position);
+    this.sky.update(dt);
     if (!this.$timer) return;   // grid preview: no race HUD yet
     // over the roll: no standings, timer or name tags (they come with the countdown), and captions in the strip along
     // the bottom that the roll's view leaves free (CAPTION_STRIP)

@@ -26,55 +26,100 @@ function toTex(c, repeat = [1, 1]) {
 
 const cache = {};
 
-// Hardboard / MDF like the race board surface.
-export function mdfTexture() {
-  if (cache.mdf) return cache.mdf;
-  const [c, g] = canvas(512, 512);
-  g.fillStyle = '#a5794f'; g.fillRect(0, 0, 512, 512);
-  const r = rng(7);
-  for (let i = 0; i < 9000; i++) {
-    const v = r();
-    g.fillStyle = v > 0.5 ? `rgba(255,225,180,${r() * 0.12})` : `rgba(70,40,15,${r() * 0.14})`;
-    const x = r() * 512, y = r() * 512, l = 1 + r() * 5;
-    g.fillRect(x, y, l, 1);
+// The Milky Way board's base colour, under its band of stars and haze. Every planet's accent stands out from it.
+export const BOARD_BASE = '#11123a';
+
+// The Milky Way board: BOARD_BASE under a band of violet and cyan haze with dark dust lanes and stars, running along
+// the board (the texture's v axis, which repeats along it every 3 units) and centred across it (u), meandering a
+// little. It wraps seamlessly in v. One canvas, shared by every board (each clones the texture for its own repeat).
+// Drawn from its own seeded rng; without a DOM (the server) it is left unpainted (the layout never reads it).
+export function milkyWayTexture() {
+  if (cache.milky) return cache.milky;
+  const W = 512, H = 512;
+  const [c, g] = canvas(W, H);
+  if (HEADLESS) return (cache.milky = toTex(c));
+  g.fillStyle = BOARD_BASE; g.fillRect(0, 0, W, H);
+  const r = rng(41);
+  const mid = y => W * (0.5 + Math.sin((y / H) * Math.PI * 2) * 0.07);   // the band's centre at canvas y
+  const across = spread => (r() + r() + r() - 1.5) / 1.5 * spread;   // (bunched toward the middle)
+  // a soft round blob at (x, y), drawn again a tile up and down so the texture wraps along the board
+  const blob = (x, y, rad, rgb, a) => {
+    for (const dy of [0, -H, H]) {
+      const gr = g.createRadialGradient(x, y + dy, 0, x, y + dy, rad);
+      gr.addColorStop(0, `rgba(${rgb},${a})`); gr.addColorStop(1, `rgba(${rgb},0)`);
+      g.fillStyle = gr; g.fillRect(x - rad, y + dy - rad, rad * 2, rad * 2);
+    }
+  };
+  // the haze: many faint overlapping blobs in sword-forging's nebula hues, strongest along the band
+  g.globalCompositeOperation = 'lighter';
+  const hues = ['123,92,255', '214,72,200', '63,200,255', '90,60,190'];
+  for (let i = 0; i < 150; i++) {
+    const y = r() * H, rad = 24 + r() * 80;
+    blob(mid(y) + across(W * 0.2), y, rad, hues[Math.floor(r() * hues.length)], 0.025 + r() * 0.035);
   }
-  return (cache.mdf = toTex(c));
+  // dust lanes: darker streaks through the bright band
+  g.globalCompositeOperation = 'source-over';
+  for (let i = 0; i < 26; i++) {
+    const y = r() * H;
+    blob(mid(y) + across(W * 0.08), y, 20 + r() * 40, '4,4,18', 0.28);
+  }
+  // stars: faint ones everywhere, denser in the band, and a few bright ones with a soft halo
+  for (let i = 0; i < 1500; i++) {
+    const y = r() * H, x = i % 3 ? mid(y) + across(W * 0.3) : r() * W;
+    g.fillStyle = `rgba(${200 + r() * 55 | 0},${200 + r() * 55 | 0},255,${0.15 + r() * 0.5})`;
+    g.fillRect(x, y, 1, 1);
+  }
+  for (let i = 0; i < 26; i++) {
+    const y = r() * H, x = mid(y) + across(W * 0.3);
+    blob(x, y, 5, '200,240,255', 0.35);
+    g.fillStyle = 'rgba(240,248,255,0.95)'; g.fillRect(x - 1, y - 1, 2, 2);
+  }
+  return (cache.milky = toTex(c));
 }
 
-// Pine planks for the rails and frames.
-export function woodTexture(base = '#e3c08f', dark = '#b98a55', seed = 3) {
-  const k = `wood${base}${seed}`;
-  if (cache[k]) return cache[k];
-  const [c, g] = canvas(256, 1024);
-  g.fillStyle = base; g.fillRect(0, 0, 256, 1024);
-  const r = rng(seed);
-  for (let i = 0; i < 70; i++) {
-    const x0 = r() * 256, amp = 3 + r() * 10, freq = 0.004 + r() * 0.01, w = 0.5 + r() * 2.5;
-    g.strokeStyle = dark; g.globalAlpha = 0.15 + r() * 0.35; g.lineWidth = w;
-    g.beginPath();
-    for (let y = 0; y <= 1024; y += 8) g.lineTo(x0 + Math.sin(y * freq + i) * amp, y);
-    g.stroke();
+// Dark brushed metal for the rails and obstacles: a neutral grain the material's colour tints (as its map).
+export function metalTexture() {
+  if (cache.metal) return cache.metal;
+  const [c, g] = canvas(256, 256);
+  g.fillStyle = '#9c9c9c'; g.fillRect(0, 0, 256, 256);
+  const r = rng(53);
+  for (let i = 0; i < 900; i++) {
+    g.fillStyle = r() > 0.5 ? `rgba(255,255,255,${r() * 0.1})` : `rgba(0,0,0,${r() * 0.14})`;
+    g.fillRect(r() * 256, r() * 256, 10 + r() * 60, 1);
   }
-  g.globalAlpha = 1;
-  return (cache[k] = toTex(c));
+  return (cache.metal = toTex(c));
 }
 
+// The edge glow (as an emissive map): black, with a bright line round the border, so each face of a box or the ends
+// of a cylinder glow along their edges in the material's emissive colour.
+export function edgeGlowTexture() {
+  if (cache.edge) return cache.edge;
+  const [c, g] = canvas(256, 256);
+  g.fillStyle = '#000'; g.fillRect(0, 0, 256, 256);
+  for (const [w, a] of [[14, 0.12], [9, 0.3], [5, 0.7], [2, 1]]) {
+    g.strokeStyle = `rgba(255,255,255,${a})`; g.lineWidth = w * 2; g.strokeRect(0, 0, 256, 256);
+  }
+  return (cache.edge = toTex(c));
+}
+
+// Dark violet nebula felt (the slow catch trays and buffers).
 export function feltTexture() {
   if (cache.felt) return cache.felt;
   const [c, g] = canvas(256, 256);
-  g.fillStyle = '#3f8f5a'; g.fillRect(0, 0, 256, 256);
+  g.fillStyle = '#35206a'; g.fillRect(0, 0, 256, 256);
   const r = rng(11);
   for (let i = 0; i < 6000; i++) {
-    g.fillStyle = r() > 0.5 ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.12)';
+    g.fillStyle = r() > 0.5 ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.14)';
     g.fillRect(r() * 256, r() * 256, 1, 1 + r() * 2);
+  }
+  for (let i = 0; i < 120; i++) {
+    g.fillStyle = r() > 0.5 ? 'rgba(214,120,255,0.22)' : 'rgba(95,216,255,0.2)';
+    g.fillRect(r() * 256, r() * 256, 1, 1);
   }
   return (cache.felt = toTex(c, [2, 2]));
 }
 
 // ---------- Planet surface textures (equirectangular) ----------
-
-// The Milky Way board's base colour, under its band of stars and haze. Every planet's accent stands out from it.
-export const BOARD_BASE = '#11123a';
 
 function hexToRgb(h) {
   const n = parseInt(h.slice(1), 16);
