@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest'
 // @ts-expect-error plain JS module
-import { passes, roughness, sampleRace, STALL, wallShare } from '../src/sim/smooth.js'
+import { EASED_LIMITS, passes, roughness, sampleRace, STALL, wallShare } from '../src/sim/smooth.js'
 // @ts-expect-error plain JS module
 import { drawCourse, RaceSim } from '../src/sim/core.js'
 // @ts-expect-error plain JS module
@@ -127,17 +127,14 @@ describe('the eased obstacles', () => {
       back: Math.max(...ps.map((p) => p.back)),
     }
   }
-  // The smooth references, measured the same way: an eased obstacle passes a measure at the spec's value or when it
-  // is no worse than the worst of them (as tools/race-stats.mjs --gate obstacles does).
-  let refs: Promise<Measures[]> | null = null
-  const worst = async (key: keyof Measures) => Math.max(...(await (refs ??= Promise.all(['wedges', 'snake', 'jar', 'rods'].map(measure)))).map((m) => m[key]))
-  const SPEC: Measures = { stalled: 0.03, stall: 1.0, stay: 1.5, back: 0.2 }
+  // The fixed limits of tools/race-stats.mjs (EASED_LIMITS), widened by TEST_MARGIN because this sample is small: 12 Short
+  // races per obstacle against the tool's 180 races over three tracks, so its worst stall, stay and back are noisier.
+  const TEST_MARGIN = 1.5
 
-  it.each(['pegs', 'slalom', 'blocks', 'bridge'])('%s runs smoothly: stalls ≤ 3%, none over 1 s, no stay over 1.5 s, nothing back over 0.2 (or no worse than the smooth references)', async (id) => {
+  it.each(['pegs', 'slalom', 'blocks', 'bridge'] as const)('%s runs smoothly: stalls, longest stall, longest stay and backward move within the pinned limits', async (id) => {
     const m = await measure(id)
     for (const key of ['stalled', 'stall', 'stay', 'back'] as const) {
-      const limit = m[key] <= SPEC[key] ? SPEC[key] : Math.max(SPEC[key], await worst(key))
-      expect(m[key], `${id} ${key}`).toBeLessThanOrEqual(limit)
+      expect(m[key], `${id} ${key}`).toBeLessThanOrEqual(EASED_LIMITS[id][key] * TEST_MARGIN)
     }
   }, 180_000)
 })

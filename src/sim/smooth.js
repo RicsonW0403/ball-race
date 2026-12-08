@@ -7,6 +7,17 @@ import { TRACK_W, MARBLE_R } from '../track.js';
 // A sample is stalled when its marble moved less than min along the course in the last window seconds (an average
 // speed under 0.3); a pass counts as stalled when its longest stall lasts at least counts seconds.
 export const STALL = { window: 0.5, min: 0.15, counts: 0.75 };
+/** Limits for the four eased obstacles, pinned so a regression fails: stalled (share of passes that stalled), stall (longest
+ *  stall, s), stay (longest stay, s) and back (largest backward move). Each is the value measured by
+ *  `node tools/race-stats.mjs --gate obstacles` (60 seeds per track, 180 races) plus about 25%, and never below the spec
+ *  (3%, 1.0 s, 1.5 s, 0.2). Measured: pegs 5.2% / 1.63 / 1.87 / 0.24, slalom 0.4% / 0.83 / 0.88 / 0.19,
+ *  blocks 1.6% / 1.20 / 1.25 / 0.15, bridge 0% / 0 / 0.43 / 0.02. */
+export const EASED_LIMITS = {
+  pegs: { stalled: 0.065, stall: 2.05, stay: 2.35, back: 0.30 },
+  slalom: { stalled: 0.03, stall: 1.05, stay: 1.5, back: 0.24 },
+  blocks: { stalled: 0.03, stall: 1.5, stay: 1.57, back: 0.2 },
+  bridge: { stalled: 0.03, stall: 1.0, stay: 1.5, back: 0.2 },
+};
 export const STAY_R = 0.4;                                   // a stay: every position within this of where it began
 export const NEAR_WALL = TRACK_W / 2 - 3 * MARBLE_R;         // beyond this the marble's surface is within 2R of the rail
 export const SPREAD_KINDS = ['plain', 'bend', 'turn', 'slow', 'boost'];

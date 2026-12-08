@@ -283,6 +283,19 @@ describe('room courses', () => {
     expect((await owner.post(`/api/admin/rooms/${room.id}`, { course: zoneFirst })).json.error).toBe('A course starts with an obstacle')
   })
 
+  it('a Long room saved with an old default that has a Spiral Drop runs the new default, and keeps the saved one', async () => {
+    const room = await recordRoom('long')
+    const oldDefault = ['bridge', 'rods', 'boost', 'spiral', 'slow', 'blocks', 'boost']
+    const reason = courseError(oldDefault, 'long')
+    expect(reason).toMatch(/Spiral Drop/)
+    await sql`update race_rooms set course = ${sql.json(oldDefault)} where id = ${room.id}`
+    const read = (await store.room(room.id))!
+    expect(read.course).toEqual(defaultCourse('long', room.position))
+    expect(read.saved_course).toEqual(oldDefault)
+    expect(read.saved_course_error).toBe(reason)
+    expect(await stored(room.id)).toEqual(oldDefault)
+  })
+
   it('the admin rooms say when a saved course is refused, and show the default as the course', async () => {
     const room = await recordRoom('short')
     const view = async () => (await owner.get('/api/admin/overview')).json.rooms.find((x: { id: string }) => x.id === String(room.id))

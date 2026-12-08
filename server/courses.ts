@@ -116,8 +116,8 @@ export function courseError(course: unknown, track: string): string | null {
   }
   if (isZone(course[0])) return 'A course starts with an obstacle'
   const length = trackRun(course, track)
-  if (T.run && length > T.run[1]) return `Too long for ${T.name}: its races would run past ${T.seconds[1]} s. Use shorter obstacles or another order`
-  if (T.run && length < T.run[0]) return `Too short for ${T.name}: its races would finish before ${T.seconds[0]} s. Use longer obstacles or another order`
+  if (T.run && length > T.run[1]) return `Too long for ${T.name}: its races would run past ${T.seconds[1]} s. Use shorter obstacles`
+  if (T.run && length < T.run[0]) return `Too short for ${T.name}: its races would finish before ${T.seconds[0]} s. Use longer obstacles`
   return null
 }
 

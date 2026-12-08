@@ -27,10 +27,10 @@ it('says what is wrong with a course', () => {
   try {
     TRACKS.medium.run = [111, 112]
     TRACKS.long.run = [136, 145]
-    expect(e(['snake', 'slow', 'bridge', 'boost', 'blocks', 'boost'], 'medium')).toBe('Too long for Medium: its races would run past 45 s. Use shorter obstacles or another order')
-    expect(e(['pegs', 'slow', 'blocks', 'boost', 'bridge', 'boost'], 'medium')).toBe('Too short for Medium: its races would finish before 30 s. Use longer obstacles or another order')
-    expect(e(['pegs', 'slow', 'blocks', 'boost', 'bridge', 'boost', 'jar'], 'long')).toBe('Too short for Long: its races would finish before 45 s. Use longer obstacles or another order')
-    expect(e(['wedges', 'slow', 'slalom', 'boost', 'snake', 'boost', 'rods'], 'long')).toBe('Too long for Long: its races would run past 60 s. Use shorter obstacles or another order')
+    expect(e(['snake', 'slow', 'bridge', 'boost', 'blocks', 'boost'], 'medium')).toBe('Too long for Medium: its races would run past 45 s. Use shorter obstacles')
+    expect(e(['pegs', 'slow', 'blocks', 'boost', 'bridge', 'boost'], 'medium')).toBe('Too short for Medium: its races would finish before 30 s. Use longer obstacles')
+    expect(e(['pegs', 'slow', 'blocks', 'boost', 'bridge', 'boost', 'jar'], 'long')).toBe('Too short for Long: its races would finish before 45 s. Use longer obstacles')
+    expect(e(['wedges', 'slow', 'slalom', 'boost', 'snake', 'boost', 'rods'], 'long')).toBe('Too long for Long: its races would run past 60 s. Use shorter obstacles')
   } finally { Object.assign(TRACKS.medium, { run: runs.medium }); Object.assign(TRACKS.long, { run: runs.long }) }
 })
 it('every course starts with an obstacle, not a zone', () => {
