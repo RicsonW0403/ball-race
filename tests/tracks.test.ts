@@ -134,6 +134,7 @@ it('every board meets the next one flush: no step down, no gap', () => {
   for (const track of Object.keys(TRACKS)) for (let i = 0; i < 3; i++) courses.push([drawCourse(rand, { track }), track])
   courses.push([[...OBSTACLES.filter((k) => k !== 'spiral'), 'spiral', 'slow', 'boost'], null, 3])
   courses.push([['spiral', 'bridge', 'snake', 'rods', 'bridge', 'spiral'], null, 3])
+  courses.push([['pegs', 'boost', 'spiral', 'slow', 'jar', 'boost'], 'medium']) // (a hand-given course: a Spiral Drop between bends)
   for (const [order, track, levels] of courses) expect(jointSteps(order, track, levels), order.join()).toEqual([])
 })
 
