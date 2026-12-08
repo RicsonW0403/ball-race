@@ -7,45 +7,42 @@
 //   update  advance the twinkle
 import * as THREE from 'three';
 import { rng } from './rng.js';
+import { makeCanvas, putPixels, softBlob } from './textures.js';
 
 const RADIUS = 180;   // the sky sphere: just inside the race camera's far plane (200)
 
-// The sky: deep space with soft nebula clouds and baked faint stars, as an equirectangular canvas.
+// The sky: deep space with soft nebula clouds and baked faint stars, as an equirectangular canvas. The clouds are
+// painted into pixels (softBlob: canvas gradients are dithered, and hundreds laid over each other show it as a grid)
+// at half size, as they are smooth, and scaled up; the stars go on at full size.
 function nebulaCanvas({ w = 2048, h = 1024, seed = 17 } = {}) {
-  const c = document.createElement('canvas');
-  c.width = w; c.height = h;
-  const g = c.getContext('2d');
+  const sw = w / 2, sh = h / 2, px = new Float32Array(sw * sh * 3);
   const r = rng(seed);
-  const sky = g.createLinearGradient(0, 0, 0, h);
-  sky.addColorStop(0, '#04051a');
-  sky.addColorStop(0.5, '#0a0b2e');
-  sky.addColorStop(1, '#03030f');
-  g.fillStyle = sky;
-  g.fillRect(0, 0, w, h);
-  const band = x => h * (0.5 + Math.sin((x / w) * Math.PI * 2 + 0.8) * 0.16);   // the bright band's middle at x
-  // a soft round blob, drawn again a width either side so the sky wraps round
-  const blob = (x, y, rad, rgb, a) => {
-    const gr = g.createRadialGradient(x, y, 0, x, y, rad);
-    gr.addColorStop(0, `rgba(${rgb},${a})`);
-    gr.addColorStop(1, `rgba(${rgb},0)`);
-    g.fillStyle = gr;
-    for (const dx of [0, -w, w]) { g.save(); g.translate(dx, 0); g.fillRect(x - rad, y - rad, rad * 2, rad * 2); g.restore(); }
-  };
+  // deep navy, a little lighter at the middle
+  const stops = [[4, 5, 26], [10, 11, 46], [3, 3, 15]];
+  for (let y = 0; y < sh; y++) {
+    const t = y / (sh - 1) * 2, [a, b] = t < 1 ? [stops[0], stops[1]] : [stops[1], stops[2]], f = t < 1 ? t : t - 1;
+    for (let x = 0; x < sw; x++) for (let n = 0; n < 3; n++) px[(y * sw + x) * 3 + n] = a[n] + (b[n] - a[n]) * f;
+  }
+  const band = x => sh * (0.5 + Math.sin((x / sw) * Math.PI * 2 + 0.8) * 0.16);   // the bright band's middle at x
+  const blob = (x, y, rad, rgb, a, add = true) => softBlob(px, sw, sh, x, y, rad, rgb, a, { add, wrapX: true });
   // nebula: many soft overlapping blobs in a few hues, strongest along a band across the sky
-  g.globalCompositeOperation = 'lighter';
-  const hues = ['123,92,255', '214,72,200', '63,200,255', '90,60,190'];
+  const hues = [[123, 92, 255], [214, 72, 200], [63, 200, 255], [90, 60, 190]];
   for (let i = 0; i < 260; i++) {
-    const x = r() * w, y = band(x) + (r() - 0.5) * h * 0.34;
-    blob(x, y, 30 + r() * 170, hues[Math.floor(r() * hues.length)], 0.05 + r() * 0.07);
+    const x = r() * sw, y = band(x) + (r() - 0.5) * sh * 0.34;
+    blob(x, y, (30 + r() * 170) / 2, hues[Math.floor(r() * hues.length)], 0.05 + r() * 0.07);
   }
   // the galaxy's core: a brighter glow on the band
-  for (const [rad, a] of [[260, 0.1], [130, 0.14], [50, 0.2]]) blob(w * 0.3, band(w * 0.3), rad, '255,214,240', a);
+  for (const [rad, a] of [[130, 0.1], [65, 0.14], [25, 0.2]]) blob(sw * 0.3, band(sw * 0.3), rad, [255, 214, 240], a);
   // dust lanes: darker streaks through the bright band
-  g.globalCompositeOperation = 'source-over';
   for (let i = 0; i < 40; i++) {
-    const x = r() * w, y = band(x) + (r() - 0.5) * h * 0.12;
-    blob(x, y, 40 + r() * 90, '2,2,12', 0.35);
+    const x = r() * sw, y = band(x) + (r() - 0.5) * sh * 0.12;
+    blob(x, y, (40 + r() * 90) / 2, [2, 2, 12], 0.35, false);
   }
+  const [small, sg] = makeCanvas(sw, sh);
+  putPixels(sg, px, sw, sh);
+  const [c, g] = makeCanvas(w, h);
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(small, 0, 0, w, h);
   // faint stars
   for (let i = 0; i < 4200; i++) {
     const x = r() * w, y = r() * h;

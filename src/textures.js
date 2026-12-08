@@ -29,6 +29,33 @@ const cache = {};
 // The Milky Way board's base colour, under its band of stars and haze. Every planet's accent stands out from it.
 export const BOARD_BASE = '#11123a';
 
+// Soft round blobs painted straight into a buffer of pixels (W×H, RGB, 0-255), each fading linearly from its centre
+// out to rad, as a two-stop radial gradient does. (Canvas gradients are dithered, and many faint ones laid over each
+// other show the dither as a fine grid.) add: true adds its colour times its weight ('lighter'), false mixes toward
+// it ('source-over'). wrapX, wrapY: drawn again a width or a height over, so the picture wraps that way.
+export function softBlob(px, W, H, x, y, rad, rgb, a, { add = true, wrapX = false, wrapY = false } = {}) {
+  for (const dx of wrapX ? [0, -W, W] : [0]) for (const dy of wrapY ? [0, -H, H] : [0]) {
+    const cx = x + dx, cy = y + dy;
+    const x0 = Math.max(0, Math.floor(cx - rad)), x1 = Math.min(W - 1, Math.ceil(cx + rad));
+    const y0 = Math.max(0, Math.floor(cy - rad)), y1 = Math.min(H - 1, Math.ceil(cy + rad));
+    for (let j = y0; j <= y1; j++) for (let i = x0; i <= x1; i++) {
+      const d = Math.hypot(i + 0.5 - cx, j + 0.5 - cy);
+      if (d >= rad) continue;
+      const w = a * (1 - d / rad), k = (j * W + i) * 3;
+      for (let n = 0; n < 3; n++) px[k + n] += add ? rgb[n] * w : (rgb[n] - px[k + n]) * w;
+    }
+  }
+}
+
+// A buffer of pixels (see softBlob) onto a canvas, at its top left.
+export function putPixels(g, px, W, H) {
+  const img = g.createImageData(W, H), d = img.data;
+  for (let i = 0; i < W * H; i++) {
+    d[i * 4] = px[i * 3]; d[i * 4 + 1] = px[i * 3 + 1]; d[i * 4 + 2] = px[i * 3 + 2]; d[i * 4 + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+}
+
 // The Milky Way board: BOARD_BASE under a band of violet and cyan haze with dark dust lanes and stars, running along
 // the board (the texture's v axis, which repeats along it every 3 units) and centred across it (u), meandering a
 // little. It wraps seamlessly in v. One canvas, shared by every board (each clones the texture for its own repeat).
@@ -38,42 +65,34 @@ export function milkyWayTexture() {
   const W = 512, H = 512;
   const [c, g] = canvas(W, H);
   if (HEADLESS) return (cache.milky = toTex(c));
-  g.fillStyle = BOARD_BASE; g.fillRect(0, 0, W, H);
+  const px = new Float32Array(W * H * 3), base = hexToRgb(BOARD_BASE);
+  for (let i = 0; i < px.length; i++) px[i] = base[i % 3];
   const r = rng(41);
   const mid = y => W * (0.5 + Math.sin((y / H) * Math.PI * 2) * 0.07);   // the band's centre at canvas y
   const across = spread => (r() + r() + r() - 1.5) / 1.5 * spread;   // (bunched toward the middle)
-  // a soft round blob at (x, y), drawn again a tile up and down so the texture wraps along the board
-  const blob = (x, y, rad, rgb, a) => {
-    for (const dy of [0, -H, H]) {
-      const gr = g.createRadialGradient(x, y + dy, 0, x, y + dy, rad);
-      gr.addColorStop(0, `rgba(${rgb},${a})`); gr.addColorStop(1, `rgba(${rgb},0)`);
-      g.fillStyle = gr; g.fillRect(x - rad, y + dy - rad, rad * 2, rad * 2);
-    }
-  };
+  const blob = (x, y, rad, rgb, a, add = true) => softBlob(px, W, H, x, y, rad, rgb, a, { add, wrapY: true });
   // the haze: many faint overlapping blobs in sword-forging's nebula hues, strongest along the band
-  g.globalCompositeOperation = 'lighter';
-  const hues = ['123,92,255', '214,72,200', '63,200,255', '90,60,190'];
+  const hues = [[123, 92, 255], [214, 72, 200], [63, 200, 255], [90, 60, 190]];
   for (let i = 0; i < 150; i++) {
     const y = r() * H, rad = 24 + r() * 80;
     blob(mid(y) + across(W * 0.2), y, rad, hues[Math.floor(r() * hues.length)], 0.025 + r() * 0.035);
   }
   // dust lanes: darker streaks through the bright band
-  g.globalCompositeOperation = 'source-over';
   for (let i = 0; i < 26; i++) {
     const y = r() * H;
-    blob(mid(y) + across(W * 0.08), y, 20 + r() * 40, '4,4,18', 0.28);
+    blob(mid(y) + across(W * 0.08), y, 20 + r() * 40, [4, 4, 18], 0.28, false);
   }
   // stars: faint ones everywhere, denser in the band, and a few bright ones with a soft halo
-  for (let i = 0; i < 1500; i++) {
+  const stars = Array.from({ length: 1500 }, (_, i) => {
     const y = r() * H, x = i % 3 ? mid(y) + across(W * 0.3) : r() * W;
-    g.fillStyle = `rgba(${200 + r() * 55 | 0},${200 + r() * 55 | 0},255,${0.15 + r() * 0.5})`;
-    g.fillRect(x, y, 1, 1);
-  }
-  for (let i = 0; i < 26; i++) {
-    const y = r() * H, x = mid(y) + across(W * 0.3);
-    blob(x, y, 5, '200,240,255', 0.35);
-    g.fillStyle = 'rgba(240,248,255,0.95)'; g.fillRect(x - 1, y - 1, 2, 2);
-  }
+    return [x, y, `rgba(${200 + r() * 55 | 0},${200 + r() * 55 | 0},255,${0.15 + r() * 0.5})`];
+  });
+  const bright = Array.from({ length: 26 }, () => { const y = r() * H; return [mid(y) + across(W * 0.3), y]; });
+  for (const [x, y] of bright) blob(x, y, 5, [200, 240, 255], 0.35);
+  putPixels(g, px, W, H);
+  for (const [x, y, col] of stars) { g.fillStyle = col; g.fillRect(x, y, 1, 1); }
+  g.fillStyle = 'rgba(240,248,255,0.95)';
+  for (const [x, y] of bright) g.fillRect(x - 1, y - 1, 2, 2);
   return (cache.milky = toTex(c));
 }
 
