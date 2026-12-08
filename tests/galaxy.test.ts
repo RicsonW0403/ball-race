@@ -12,10 +12,11 @@ import { rng } from '../src/rng.js'
 // @ts-expect-error plain JS module
 import { FIELD } from '../src/data.js'
 // @ts-expect-error plain JS module
-import { BOARD_BASE, planetTexture } from '../src/textures.js'
+import { BOARD_BASE, planetTexture, softBlob } from '../src/textures.js'
 // @ts-expect-error plain JS module
 import { makeMarble } from '../src/marbles.js'
 import { FIELD as SERVER_FIELD } from '../server/rules.ts'
+import { readFileSync } from 'node:fs'
 
 /** fingerprint() of the race for this seed and track: the course drawn from rng(seed), simulated in one go. */
 const fp = async (seed: number, track: string) =>
@@ -107,4 +108,45 @@ it('no room floor and no trestle legs are drawn; floorY is still set', () => {
 it('builds headless', () => {
   const order = drawCourse(rng(1), { track: 'long' })
   expect(() => new RaceSim({ seed: 1, order, track: 'long' })).not.toThrow()
+})
+
+// softBlob as first written: Math.hypot on every pixel of the blob's square (the painters' output must not change).
+function softBlobByHypot(px: Float32Array, W: number, H: number, x: number, y: number, rad: number, rgb: number[], a: number,
+  { add = true, wrapX = false, wrapY = false } = {}) {
+  for (const dx of wrapX ? [0, -W, W] : [0]) for (const dy of wrapY ? [0, -H, H] : [0]) {
+    const cx = x + dx, cy = y + dy
+    const x0 = Math.max(0, Math.floor(cx - rad)), x1 = Math.min(W - 1, Math.ceil(cx + rad))
+    const y0 = Math.max(0, Math.floor(cy - rad)), y1 = Math.min(H - 1, Math.ceil(cy + rad))
+    for (let j = y0; j <= y1; j++) for (let i = x0; i <= x1; i++) {
+      const d = Math.hypot(i + 0.5 - cx, j + 0.5 - cy)
+      if (d >= rad) continue
+      const w = a * (1 - d / rad), k = (j * W + i) * 3
+      for (let n = 0; n < 3; n++) px[k + n] += add ? rgb[n] * w : (rgb[n] - px[k + n]) * w
+    }
+  }
+}
+
+it('softBlob paints the same pixels as the plain Math.hypot version', () => {
+  const W = 64, H = 48
+  const blobs: [number, number, number, number[], number, object][] = [
+    [20.3, 17.8, 11.6, [123, 92, 255], 0.3, {}],
+    [2.2, 45.1, 9, [63, 200, 255], 0.4, { wrapX: true, wrapY: true }],   // over two edges, wrapping both ways
+    [62.5, 3, 14.2, [214, 72, 200], 0.2, { wrapX: true }],
+    [31, 0.5, 20, [90, 60, 190], 0.25, { wrapY: true }],
+    [40.7, 24.4, 17.3, [2, 2, 12], 0.35, { add: false }],   // a dust lane: mixes toward its colour
+    [5, 5, 0.4, [255, 255, 255], 1, {}],   // smaller than a pixel
+  ]
+  const [p, q] = [new Float32Array(W * H * 3).fill(20), new Float32Array(W * H * 3).fill(20)]
+  for (const [x, y, rad, rgb, a, o] of blobs) { softBlob(p, W, H, x, y, rad, rgb, a, o); softBlobByHypot(q, W, H, x, y, rad, rgb, a, o) }
+  let worst = 0
+  for (let i = 0; i < p.length; i++) worst = Math.max(worst, Math.abs(p[i] - q[i]))
+  expect(worst).toBeLessThan(1e-3)
+  expect(p.some((v, i) => v !== 20 && q[i] !== 20)).toBe(true)   // (it painted something)
+})
+
+it('the stylesheet is galaxy: sword-forging palette and fonts, no old toy colours', () => {
+  const css = readFileSync('src/style.css', 'utf8')
+  for (const v of ['--accent: #9b8cff', '--glow: #5fd8ff', '--ink: #e8ecff', '--panel: rgba(9, 10, 30, .86)']) expect(css).toContain(v)
+  expect(css).toContain('"Orbitron"')
+  for (const old of ['#fff7ea', '#e8344e', '"Nunito"']) expect(css).not.toContain(old)
 })

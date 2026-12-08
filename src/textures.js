@@ -38,11 +38,17 @@ export function softBlob(px, W, H, x, y, rad, rgb, a, { add = true, wrapX = fals
     const cx = x + dx, cy = y + dy;
     const x0 = Math.max(0, Math.floor(cx - rad)), x1 = Math.min(W - 1, Math.ceil(cx + rad));
     const y0 = Math.max(0, Math.floor(cy - rad)), y1 = Math.min(H - 1, Math.ceil(cy + rad));
-    for (let j = y0; j <= y1; j++) for (let i = x0; i <= x1; i++) {
-      const d = Math.hypot(i + 0.5 - cx, j + 0.5 - cy);
-      if (d >= rad) continue;
-      const w = a * (1 - d / rad), k = (j * W + i) * 3;
-      for (let n = 0; n < 3; n++) px[k + n] += add ? rgb[n] * w : (rgb[n] - px[k + n]) * w;
+    const rad2 = rad * rad;
+    // (squared distances first: a square root only for the pixels inside the circle)
+    for (let j = y0; j <= y1; j++) {
+      const ey = j + 0.5 - cy, ey2 = ey * ey;
+      if (ey2 >= rad2) continue;
+      for (let i = x0; i <= x1; i++) {
+        const ex = i + 0.5 - cx, d2 = ex * ex + ey2;
+        if (d2 >= rad2) continue;
+        const w = a * (1 - Math.sqrt(d2) / rad), k = (j * W + i) * 3;
+        for (let n = 0; n < 3; n++) px[k + n] += add ? rgb[n] * w : (rgb[n] - px[k + n]) * w;
+      }
     }
   }
 }

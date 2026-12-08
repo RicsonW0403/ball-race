@@ -175,7 +175,7 @@ export function renderResults(v) {
           <span class="pl">${['🥇', '🥈', '🥉'][i] || i + 1}</span>${ballLabel(d)}<img src="${marbleThumb(d)}" alt="">
           <span class="nm">${d.name}</span>
           <span class="tm">${v.timeOf[id] != null ? v.timeOf[id].toFixed(2) + 's' : ''}</span>
-          <span class="pay">${stake ? (mult ? `+${coins(stake * mult)}` : `−${coins(stake)}`) : ''}</span>
+          <span class="pay ${stake ? (mult ? 'up' : 'down') : ''}">${stake ? (mult ? `+${coins(stake * mult)}` : `−${coins(stake)}`) : ''}</span>
         </div>`;
       }).join('')}</div>
       ${Object.entries(v.bets).filter(([key]) => isExact(key)).map(([key, stake]) => {
@@ -248,8 +248,13 @@ function renderRecord(v) {
 // as its own close button does (what it was still loading is dropped).
 export function wireChrome({ history, record, inRoom }) {
   const muteBtn = $('#mute-btn');
-  muteBtn.textContent = isMuted() ? '🔇' : '🔊';
-  muteBtn.onclick = () => { muteBtn.textContent = toggleMute() ? '🔇' : '🔊'; };
+  // a speaker, with waves or crossed out (drawn as sword-forging's top bar draws it)
+  const drawMute = m => {
+    muteBtn.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/>${m ? '<path d="M17 9l5 6M22 9l-5 6"/>' : '<path d="M17 8.5a5 5 0 0 1 0 7M19.5 6a8.5 8.5 0 0 1 0 12"/>'}</svg>`;
+    muteBtn.title = m ? 'Sound off' : 'Sound on';
+  };
+  drawMute(isMuted());
+  muteBtn.onclick = () => drawMute(toggleMute());
   // Counts what the dialog is asked to show (and its closing): what arrives for an earlier count is dropped.
   let asked = 0;
   const show = async (load, render) => {
