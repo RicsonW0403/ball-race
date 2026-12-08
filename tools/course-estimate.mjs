@@ -6,12 +6,12 @@
 // Usage: node tools/course-estimate.mjs [--fit]   (Node only; on 32 threads about 1 minute, --fit 4)
 import { availableParallelism } from 'node:os';
 import { isMainThread, parentPort, Worker } from 'node:worker_threads';
-import { courseError, courseEstimate, courseRun, OBSTACLES, TRACKS } from '../server/courses.ts';
+import { courseError, courseEstimate, OBSTACLES, trackRun, TRACKS } from '../server/courses.ts';
 import { drawCourse, RaceSim } from '../src/sim/core.js';
 import { rng } from '../src/rng.js';
 
 const SEEDS = 8;
-const FITTED = OBSTACLES.filter(k => k !== 'spiral');   // in every Long course and no other: part of the base
+const FITTED = OBSTACLES.filter(k => k !== 'spiral');   // in no track's course
 const RIDGE = 1e-3;                                     // the pieces add up to a constant, so some weights are free
 
 // Up to n different courses a room could have on a track.
@@ -57,7 +57,7 @@ function solve(A, b) {
 }
 
 function fit(track, courses, ends) {
-  const X = courses.map(c => [1, courseRun(c, TRACKS[track].levels), ...FITTED.map(k => +c.includes(k))]);
+  const X = courses.map(c => [1, trackRun(c, track), ...FITTED.map(k => +c.includes(k))]);
   const n = X[0].length;
   const A = Array.from({ length: n }, (_, i) => Array.from({ length: n }, (_, j) => X.reduce((s, x) => s + x[i] * x[j], i === j ? RIDGE : 0)));
   const [base, perLength, ...w] = solve(A, Array.from({ length: n }, (_, i) => X.reduce((s, x, k) => s + x[i] * ends[k], 0)));

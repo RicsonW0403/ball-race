@@ -2,8 +2,8 @@
 // in number order, held by a steel bar; once bets close and the result is known, each marble's piece of the bar drops
 // and it rolls in one smooth line (seen from above) down the ramp, over the lip and across the pen into its slot in the
 // line-up (Course.pileSlots), every marble clear of every other all the way. The roll is built, not searched for: these
-// tests check it for every result of seven marbles on several line-ups (among them every one of seven seen in
-// 300 drawn with two marbles behind the gate row), for every result of fewer, and for results on line-ups drawn from
+// tests check it for every result of seven marbles on several line-ups (among them three of the five seen in 300
+// drawn per track with two marbles behind the gate row), for every result of fewer, and for results on line-ups drawn from
 // seeds never looked at while it was built. It is only a picture: no physics bodies, no draws from the course's
 // stream, and the race is the same with or without it.
 
@@ -317,11 +317,12 @@ it('every marble not yet let go has its piece of the bar up in front of it, and 
   }
 }, 900_000)
 
-// Every result of seven marbles, on line-ups with two marbles behind the gate row (each of the three seen in 300
-// drawn: the case where one may have to pass the other's slot) and on three drawn from seeds not looked at.
-for (const [track, seed] of [['medium', 38], ['long', 51], ['long', 74], ['short', 901], ['medium', 902], ['long', 903]] as [string, number][]) {
+// Every result of seven marbles, on line-ups with two marbles behind the gate row (the first three of the five seen in
+// 300 drawn per track: the case where one may have to pass the other's slot) and on three drawn from seeds not
+// looked at.
+for (const [track, seed] of [['medium', 48], ['long', 26], ['medium', 163], ['short', 901], ['medium', 902], ['long', 903]] as [string, number][]) {
   it(`every result of seven on ${track} ${seed}: clear all the way, in place, fits the slot, speeding up down the ramp, no snaps, worked out in ${PLAN_MOST} ms`, () => {
-    if (seed < 100) expect(sim(track, seed).course.layout(7).slots.filter((p: any) => p.z > -0.9).length).toBe(2)
+    if (seed < 900) expect(sim(track, seed).course.layout(7).slots.filter((p: any) => p.z > -0.9).length).toBe(2)
     everyResult(track, seed, 7)
   }, 600_000)
 }
@@ -351,7 +352,9 @@ function checkSafe(course: any, n: number, slotOf: number[], P: any, at: string)
   return closestOf(xs, K, n).d
 }
 
-for (const [track, seed] of [['long', 51], ['medium', 38], ['long', 74]] as [string, number][]) {
+// (on the three line-ups with two marbles behind the gate row above: the first three of the five seen in 300 drawn per
+// track; the greedy plan is never the last resort for any result on them, so it is checked here on its own)
+for (const [track, seed] of [['long', 26], ['medium', 48], ['medium', 163]] as [string, number][]) {
   it(`the last-resort roll works for every result of seven on ${track} ${seed}`, () => {
     const course = sim(track, seed).course
     let closest = Infinity, last = 0
@@ -365,7 +368,9 @@ for (const [track, seed] of [['long', 51], ['medium', 38], ['long', 74]] as [str
 }
 
 it('the planner falls back to the last resort when the greedy plan is stuck', () => {
-  for (const [track, seed] of [['long', 51], ['medium', 38]] as [string, number][]) {
+  // (two of the line-ups with two marbles behind the gate row; on them the full greedy plan never falls back, for
+  // any result)
+  for (const [track, seed] of [['long', 26], ['medium', 48]] as [string, number][]) {
     const course = sim(track, seed).course
     for (const slotOf of drawn(7, 40, seed)) {
       const P = rollPlan(course, 7, slotOf, { greedyTries: 0 })
@@ -376,10 +381,11 @@ it('the planner falls back to the last resort when the greedy plan is stuck', ()
   }
 }, 120_000)
 
-it('the planner falls back to the last resort when greedy ran and still left a marble stuck (one try on long 51)', () => {
-  const course = sim('long', 51).course, slotOf = [5, 4, 6, 0, 2, 1, 3]
-  // (found by searching: this result's single greedy plan leaves a marble without a way)
-  checkSafe(course, 7, slotOf, rollPlan(course, 7, slotOf, { greedyTries: 1 }), `long 51 [${slotOf}]`)
+it('the planner falls back to the last resort when greedy ran and still left a marble stuck (one try on long 26)', () => {
+  const course = sim('long', 26).course, slotOf = [0, 1, 3, 4, 6, 5, 2]
+  // (found by searching every result of seven on long 26 in perms() order with { greedyTries: 1 }: the first whose
+  // single greedy plan leaves a marble without a way; 235 of the 5040 do, and none with the full greedy plan)
+  checkSafe(course, 7, slotOf, rollPlan(course, 7, slotOf, { greedyTries: 1 }), `long 26 [${slotOf}]`)
 }, 60_000)
 
 it('the last resort\'s order exists for every result (every track, seeds 1..10, two to seven marbles): no way passes a slot filled before it', () => {
@@ -424,14 +430,15 @@ function startMeshes(c: any) {
   return { ramp, board }
 }
 
-/** Every result of seven on the two line-ups with two marbles behind the gate row that the S-curves are counted on,
+/** Every result of seven on the two line-ups with two marbles behind the gate row that the S-curves are counted on
+ *  (medium 48 and long 26: the first of the five seen in 300 drawn per track on each of those tracks),
  *  planned once (the first time it is asked for) and kept: for each, its field, every roll's P.last, how many rolls
  *  have a marble on an S-curve (sCurve in src/scenes/pour.js: more than a marble's width across, most of it after the
  *  lip), and the
  *  first 60 results with a way bent the most (rank 5 or more: leaving straight down the ramp). */
 let sevensKept: { f: Field; lasts: number[]; curves: number; bent: number[][] }[] | null = null
 function sevens() {
-  sevensKept ??= ([['medium', 38], ['long', 74]] as [string, number][]).map(([track, seed]) => {
+  sevensKept ??= ([['medium', 48], ['long', 26]] as [string, number][]).map(([track, seed]) => {
     const sm = sim(track, seed), f = { track, seed, n: 7, course: sm.course, slots: sm.slots }, lasts: number[] = [], bent: number[][] = []
     let curves = 0
     for (const so of perms(7)) {
@@ -463,13 +470,13 @@ it('marbles keep a visible gap: GAP between their surfaces whenever one moves, b
   expect(worst, where).toBeLessThanOrEqual(0)
 }, 300_000)
 
-it('few S-curves: at most 1 roll of seven in 10 has a marble going more than a marble\'s width across, most of it after the lip (sCurve; every result on medium 38 and long 74)', () => {
+it('few S-curves: at most 1 roll of seven in 10 has a marble going more than a marble\'s width across, most of it after the lip (sCurve; every result on medium 48 and long 26)', () => {
   const all = sevens(), share = all.reduce((s, x) => s + x.curves, 0) / all.reduce((s, x) => s + x.lasts.length, 0)
   console.log(`S-curves: ${all.map((x) => `${x.f.track} ${x.f.seed} ${(100 * x.curves / x.lasts.length).toFixed(1)}%`).join(', ')}; all ${(100 * share).toFixed(1)}%`)
   expect(share).toBeLessThanOrEqual(0.1)
 }, 300_000)
 
-it('rolls fit the slot: 99 in 100 are over inside ROLL_SECONDS unhurried, and none needs more than RATE_MOST (every result on medium 38 and long 74)', () => {
+it('rolls fit the slot: 99 in 100 are over inside ROLL_SECONDS unhurried, and none needs more than RATE_MOST (every result on medium 48 and long 26)', () => {
   const lasts = sevens().flatMap((x) => x.lasts).sort((a, b) => a - b)
   const p99 = lasts[Math.min(lasts.length - 1, Math.floor(0.99 * lasts.length))], max = lasts[lasts.length - 1]
   console.log(`last: p99 ${p99.toFixed(2)} s, max ${max.toFixed(2)} s`)

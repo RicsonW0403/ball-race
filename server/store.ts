@@ -8,7 +8,7 @@ import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto'
 import { HttpError } from './http.ts'
 import type { Sql, Tx } from './db.ts'
 import { jackpotSplit, payoutPct, picksOf, placeOf } from './bets.ts'
-import { courseError, defaultCourse } from './courses.ts'
+import { COURSE_VERSION, courseError, defaultCourse } from './courses.ts'
 import { DEFAULT_RULES, isTrack, storedOverrides, storedRules, trackForPosition, type GameRules, type RoomOverrides, type Track } from './rules.ts'
 
 export type LedgerReason = 'signup' | 'bet' | 'refund' | 'payout' | 'jackpot' | 'admin'
@@ -407,9 +407,9 @@ export function createStore(sql: Sql) {
 
     async createRound(r: Omit<RoundRow, 'id' | 'phase' | 'race_starts_at' | 'ends_at' | 'duration_ms' | 'times' | 'total_staked' | 'total_returned' | 'jackpot_added' | 'jackpot_paid' | 'settled_at'>) {
       const [row] = await sql<{ id: number }[]>`
-        insert into race_rounds (room_id, number, seed, course, result, salt, result_hash, rules, opens_at, closes_at)
+        insert into race_rounds (room_id, number, seed, course, result, salt, result_hash, rules, opens_at, closes_at, course_version)
         values (${r.room_id}, ${r.number}, ${r.seed}, ${sql.json(r.course)}, ${sql.json(r.result)}, ${r.salt}, ${r.result_hash},
-                ${sql.json(r.rules as never)}, ${r.opens_at}, ${r.closes_at})
+                ${sql.json(r.rules as never)}, ${r.opens_at}, ${r.closes_at}, ${COURSE_VERSION})
         returning id`
       return row.id
     },
@@ -578,21 +578,22 @@ export function createStore(sql: Sql) {
     },
 
     /**
-     * Clear every Best Run record set by a round that ran another course than its room runs now; the jackpots stay.
-     * A record whose round isn't known is left alone. Returns the rooms cleared.
+     * Clear every Best Run record set by a round that ran another course than its room runs now, or ran it on an
+     * older version of the courses' geometry (COURSE_VERSION: a round from an older server has none); the jackpots
+     * stay. A record whose round isn't known is left alone. Returns the rooms cleared.
      */
     async clearOtherCourseRecords(): Promise<Room[]> {
       return sql.begin(async (tx) => {
         await tx`set local lock_timeout = '5s'` // fails rather than wait on a save that never ends
         const rooms = (await tx`select ${roomCols} from race_rooms order by id for update`).map(roomOf)
         // read after the locks, so it's the round of the record as it is now
-        const rounds = await tx<{ id: number; course: unknown }[]>`
-          select id, course from race_rounds where id in (select best_round_id from race_rooms)`
-        const ran = new Map(rounds.map((r) => [r.id, r.course]))
+        const rounds = await tx<{ id: number; course: unknown; course_version: number | null }[]>`
+          select id, course, course_version from race_rounds where id in (select best_round_id from race_rooms)`
+        const ran = new Map(rounds.map((r) => [r.id, r]))
         const cleared = rooms.filter((r) => {
-          if (r.best_round_id === null || !ran.has(r.best_round_id)) return false
-          const course = ran.get(r.best_round_id)
-          return !isPieceList(course) || !sameCourse(course, r.course)
+          const round = r.best_round_id === null ? undefined : ran.get(r.best_round_id)
+          if (!round) return false
+          return round.course_version !== COURSE_VERSION || !isPieceList(round.course) || !sameCourse(round.course, r.course)
         })
         if (cleared.length) {
           await tx`

@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { Course, MARBLE_R, GROUP, TRACK_W, randomCourse } from '../track.js';
 import { rng } from '../rng.js';
-import { courseRun, defaultCourse, TRACKS } from '../../server/courses.ts';
+import { defaultCourse, trackRun, TRACKS } from '../../server/courses.ts';
 
 export { TRACKS };
 
@@ -101,11 +101,11 @@ export function raceMiss(times, track) {
 export function drawCourse(rand = Math.random, { modules = RACE.modules, spirals = RACE.spirals, track = null } = {}) {
   const T = TRACKS[track];
   if (!T) return randomCourse(modules, rand, spirals);
-  // Obstacles differ in length, and every level is padded to its longest, so the draw is kept to courses
-  // whose length (T.run) races in the track's time window.
+  // Obstacles differ in length, so the draw is kept to courses whose length (T.run, see trackRun) races in the
+  // track's time window.
   for (let tries = 0; tries < 200; tries++) {
     const out = trackCourse(T, rand);
-    if (!T.run || (courseRun(out, T.levels) >= T.run[0] && courseRun(out, T.levels) <= T.run[1])) return out;
+    if (!T.run || (trackRun(out, track) >= T.run[0] && trackRun(out, track) <= T.run[1])) return out;
   }
   // none of the draws fit the limits: the track's default course (one of its three, by the draw), never a course the
   // track refuses
@@ -133,7 +133,7 @@ export const yieldNow = () => new Promise(r => { waiting.push(r); chan.port2.pos
 export class RaceSim {
   // seed: integer; order: module list; n: marbles; scene: where the course meshes go.
   // log(e): optional telemetry for stalls, respawns and shortcuts.
-  // track: the TRACKS key the course was drawn for (sets the levels, the pace, and the cut-off at the end of
+  // track: the TRACKS key the course was drawn for (sets the levels, the bends, the pace, and the cut-off at the end of
   // its window, which only stops a race that won't fit anyway); none = the old course.
   // launch: the start board's pace multiple (LAUNCH; tests compare against 1).
   constructor({ seed, order, n = 7, track = null, levels = TRACKS[track]?.levels ?? RACE.levels, pace = TRACKS[track]?.pace ?? RACE.pace, scene = new THREE.Scene(), log = null, launch = LAUNCH }) {
@@ -149,10 +149,11 @@ export class RaceSim {
     world.broadphase.useBoundingBoxes = true;   // AABB pre-check: much tighter than bounding spheres for long boards
     world.allowSleep = false;
     world.solver.iterations = 12;
-    // obstacles are lively, but at race pace a kick can't launch a marble over a rail
-    const mats = { board: new CANNON.Material({ friction: 1, restitution: 0.4 }), obst: new CANNON.Material({ friction: 0.5, restitution: 0.65 }) };
+    // obstacles are lively, but at race pace a kick can't launch a marble over a rail; the side rails are frictionless
+    // and springy, so a marble that meets one is bounced back toward the middle instead of rolling along it
+    const mats = { board: new CANNON.Material({ friction: 1, restitution: 0.4 }), obst: new CANNON.Material({ friction: 0.5, restitution: 0.65 }), rail: new CANNON.Material({ friction: 0, restitution: 1.5 }) };
     this.course = new Course(scene, world, mats, this.seed);
-    this.course.build(order, levels);
+    this.course.build(order, levels, { bends: TRACKS[track]?.bends ?? 0, bendRun: TRACKS[track]?.bendRun ?? 0 });
     this.slots = this.course.pileSlots(n);
     const ballMat = new CANNON.Material({ friction: PHYS.grip, restitution: PHYS.bounce * 1.8 });
     // marble against marble: a soft knock, not a spring, so collisions in the pack don't launch anyone

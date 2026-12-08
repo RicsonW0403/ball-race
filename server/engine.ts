@@ -176,9 +176,10 @@ export class RoomEngine {
     }
 
     // The server this one replaces may have gone on settling rounds after the migration gave the rooms their
-    // courses. It has stopped now, so whatever record it left on another course goes before any round here.
+    // courses, or cleared the records set before the courses' current version. It has stopped now, so whatever
+    // record it left on another course, or on the old geometry, goes before any round here.
     await this.store.clearOtherCourseRecords().then(
-      (cleared) => cleared.length && this.log(`cleared Best Run records set on another course: ${cleared.map((r) => r.name).join(', ')}`),
+      (cleared) => cleared.length && this.log(`cleared Best Run records set on another course or an older version of it: ${cleared.map((r) => r.name).join(', ')}`),
       (err) => this.log(`could not check the Best Run records: ${err?.stack || err}`),
     )
 

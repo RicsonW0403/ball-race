@@ -21,7 +21,7 @@
 import { availableParallelism } from 'node:os';
 import { isMainThread, parentPort, Worker } from 'node:worker_threads';
 import { writeFileSync } from 'node:fs';
-import { courseError, courseRun, DEFAULT_COURSES, OBSTACLES, TRACKS } from '../server/courses.ts';
+import { courseError, DEFAULT_COURSES, OBSTACLES, trackRun, TRACKS } from '../server/courses.ts';
 import { raceFits, RaceSim } from '../src/sim/core.js';
 import { rng } from '../src/rng.js';
 
@@ -95,7 +95,7 @@ async function main() {
     const rows = courses.map(order => {
       const rs = jobs.map((j, k) => j.track === track && j.order === order ? res[k] : null).filter(Boolean);
       const first = rs.map(r => Math.min(...r.times.filter(t => t !== null))), last = rs.map(r => r.times.includes(null) ? Infinity : Math.max(...r.times));
-      return { order, run: courseRun(order, T.levels), fits: rs.filter(r => r.fits).length, n: rs.length, first, last,
+      return { order, run: trackRun(order, track), fits: rs.filter(r => r.fits).length, n: rs.length, first, last,
         early: first.filter(t => t < T.seconds[0]).length, late: last.filter(t => t > T.seconds[1]).length,
         hops: rs.reduce((s, r) => s + r.hops, 0), respawns: rs.reduce((s, r) => s + r.respawns, 0), shortcuts: rs.reduce((s, r) => s + r.shortcuts, 0) };
     }).sort((a, b) => a.run - b.run);

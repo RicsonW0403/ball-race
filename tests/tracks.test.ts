@@ -4,7 +4,7 @@ import { expect, it } from 'vitest'
 // @ts-expect-error no types for three
 import * as THREE from 'three'
 import * as CANNON from 'cannon-es'
-import { courseError, courseRun, DEFAULT_COURSES, OBSTACLES, TRACKS } from '../server/courses.ts'
+import { bendGaps, courseError, DEFAULT_COURSES, defaultCourse, OBSTACLES, trackRun, TRACKS } from '../server/courses.ts'
 import { TRACKS as SERVER_TRACKS } from '../server/rules.ts'
 // @ts-expect-error plain JS module
 import { drawCourse, raceFits, raceMiss, RaceSim, REC_DT } from '../src/sim/core.js'
@@ -29,7 +29,7 @@ it('every course has its obstacles, one slow zone and its boost pads, never two 
       expect(order.filter((k) => k === 'spiral')).toHaveLength(T.spirals)
       order.forEach((k, j) => { if (j) expect(zone(k) && zone(order[j - 1])).toBe(false) })
       if (T.run) {
-        const run = courseRun(order, T.levels)
+        const run = trackRun(order, id)
         expect(run).toBeGreaterThanOrEqual(T.run[0])
         expect(run).toBeLessThanOrEqual(T.run[1])
       }
@@ -134,6 +134,7 @@ it('every board meets the next one flush: no step down, no gap', () => {
   for (const track of Object.keys(TRACKS)) for (let i = 0; i < 3; i++) courses.push([drawCourse(rand, { track }), track])
   courses.push([[...OBSTACLES.filter((k) => k !== 'spiral'), 'spiral', 'slow', 'boost'], null, 3])
   courses.push([['spiral', 'bridge', 'snake', 'rods', 'bridge', 'spiral'], null, 3])
+  courses.push([['pegs', 'boost', 'spiral', 'slow', 'jar', 'boost'], 'medium']) // (a hand-given course: a Spiral Drop between bends)
   for (const [order, track, levels] of courses) expect(jointSteps(order, track, levels), order.join()).toEqual([])
 })
 
@@ -361,4 +362,108 @@ it('a draw that finds no course within the limits gives the track\'s default cou
     const rand = rng(3)
     for (let i = 0; i < 20; i++) expect(DEFAULT_COURSES.medium).toContainEqual(drawCourse(rand, { track: 'medium' }))
   } finally { TRACKS.medium.run = run }
+})
+
+// One line from the start to the funnel: no hairpins, and on Medium and Long a few gentle bends between pieces,
+// 15-30° each, alternating left and right (side 1 is a right turn), drawn from the course's own stream.
+const DEG = Math.PI / 180
+const bendsOf = (sim: any) => (sim.course.segments as any[]).filter((s) => s.kind === 'bend')
+
+it('no hairpins on any track: Medium and Long have their bends, alternating, 15–30°', () => {
+  for (const track of Object.keys(TRACKS)) for (let seed = 1; seed <= 20; seed++) {
+    const at = `${track} seed ${seed}`, order: string[] = drawCourse(rng(seed), { track })
+    const sim = new RaceSim({ seed, order, track }), segs = sim.course.segments as any[]
+    expect(segs.filter((s) => s.kind === 'turn'), at).toEqual([])
+    const turns = bendsOf(sim)
+    expect(turns.length, at).toBe(TRACKS[track].bends)
+    for (const s of turns) {
+      expect(s.sweep, at).toBeGreaterThanOrEqual(15 * DEG - 1e-9)
+      expect(s.sweep, at).toBeLessThanOrEqual(30 * DEG + 1e-9)
+      // the board after it heads where the bend ends
+      const t = sim.course.turnTangent(s, s.sweep), next = segs[s.index + 1]
+      expect(next.fwd.distanceTo(t), at).toBeLessThan(1e-9)
+    }
+    for (let i = 1; i < turns.length; i++) expect(turns[i].side, at).toBe(-turns[i - 1].side)
+    // each after the piece bendGaps names: segments are the start, then the pieces in order with the bends among them
+    const pieces = segs.filter((s) => s.kind !== 'bend').slice(1, 1 + order.length)
+    expect(pieces.map((s) => s.kind), at).toEqual(order)
+    expect(turns.map((s) => pieces.indexOf(segs[s.index - 1])), at).toEqual(bendGaps(order, TRACKS[track].bends))
+  }
+})
+
+it('the same seed builds the same bends', () => {
+  for (const track of ['medium', 'long']) {
+    const order = drawCourse(rng(6), { track })
+    const bends = () => bendsOf(new RaceSim({ seed: 6, order, track })).map((s: any) => [s.sweep, s.side])
+    expect(bends()).toEqual(bends())
+    expect(bends().length).toBe(TRACKS[track].bends)
+  }
+})
+
+it('on a bend, progress only grows along the centreline and locate gives x across it', () => {
+  for (const track of ['medium', 'long']) for (const seed of [1, 2]) {
+    const sim = new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track }), c = sim.course
+    expect(bendsOf(sim).length).toBeGreaterThan(0)
+    for (const s of bendsOf(sim)) {
+      const at = `${track} seed ${seed} bend ${s.index}`
+      // (the board before it still claims its first 0.3, and it claims 0.3 past its end)
+      const from = 0.35 / s.R, to = s.sweep - 0.35 / s.R
+      let last = -Infinity
+      for (let i = 0; i <= 50; i++) {
+        const phi = from + (to - from) * i / 50, p = c.turnPoint(s, phi, s.R), l = c.locate(p)
+        expect(l.kind, at).toBe('bend')
+        expect(Math.abs(l.x), at).toBeLessThan(1e-6)
+        const prog = c.progress(p)
+        expect(prog, at).toBeGreaterThan(last)
+        last = prog
+        // across it: x is right of travel, so the inside of a right bend (side 1) is +x
+        for (const k of [-1, 1]) {
+          const q = c.locate(c.turnPoint(s, phi, s.R + k * (TRACK_W / 2 - 0.01)))
+          expect(q.kind, at).toBe('bend')
+          expect(q.x, at).toBeCloseTo(-k * s.side * (TRACK_W / 2 - 0.01), 6)
+        }
+      }
+      // and across its joints, from 1 before it to 1 after: nothing jumps back by more than a hair
+      const before = segs(c)[s.index - 1], after = segs(c)[s.index + 1]
+      const walk = [
+        ...Array.from({ length: 20 }, (_, i) => s.S.clone().addScaledVector(before.fwd, -1 + i / 20)),
+        ...Array.from({ length: 41 }, (_, i) => c.turnPoint(s, s.sweep * i / 40, s.R)),
+        ...Array.from({ length: 20 }, (_, i) => after.origin.clone().addScaledVector(after.fwd, (i + 1) / 20)),
+      ]
+      let top = -Infinity
+      for (const p of walk) {
+        const prog = c.progress(p.clone().setY(p.y + MARBLE_R))
+        expect(prog, at).toBeGreaterThan(top - 0.02)
+        top = Math.max(top, prog)
+      }
+    }
+  }
+})
+const segs = (c: any) => c.segments as any[]
+
+it('the finish funnel follows the line: off the run-in\'s end in its own heading, wherever the bends leave it', () => {
+  // (as on the old course, which heads -Z there: 0.45 right of the run-in's centreline and 0.8 on past its end)
+  for (const track of Object.keys(TRACKS)) for (const seed of [1, 2, 3]) {
+    const c = new RaceSim({ seed, order: drawCourse(rng(seed), { track }), track }).course
+    const E = c.runIn.end, d = c.funnel.center.clone().sub(E)
+    expect(d.dot(c.runIn.right), `${track} seed ${seed}`).toBeCloseTo(0.45, 9)
+    expect(d.dot(c.runIn.fwd), `${track} seed ${seed}`).toBeCloseTo(0.8, 9)
+    expect(c.funnel.fwd.distanceTo(c.runIn.fwd)).toBeLessThan(1e-12)
+    // a marble in the bowl is told the run-in's heading, so the camera doesn't swing round as it drops in
+    const l = c.locate(c.funnel.center.clone().addScaledVector(c.runIn.right, 1).setY(c.funnel.center.y + 0.5))
+    expect(l.kind).toBe('funnel')
+    expect(l.fwd.distanceTo(c.runIn.fwd)).toBeLessThan(1e-12)
+    expect(l.x).toBeCloseTo(1, 9)
+  }
+})
+
+it('a saved Long course with a Spiral Drop runs the default instead', () => {
+  // (roomOf in server/store.ts runs defaultCourse(track, position) when courseError refuses the saved course)
+  const saved = ['bridge', 'rods', 'boost', 'spiral', 'slow', 'blocks', 'boost']
+  expect(courseError(saved, 'long')).not.toBeNull()
+  for (let p = 1; p <= 9; p++) {
+    const c = defaultCourse('long', p)
+    expect(courseError(c, 'long')).toBeNull()
+    expect(c).not.toContain('spiral')
+  }
 })
