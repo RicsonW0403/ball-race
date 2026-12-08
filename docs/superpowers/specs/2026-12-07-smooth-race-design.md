@@ -1,6 +1,6 @@
 # Smoother races: design
 
-Status: draft for the user's approval (2026-12-07). A builder check has been done; its questions are answered inline.
+Status: approved by the user (2026-12-08). A builder check has been done; its questions are answered inline.
 
 ## Intent and why
 
@@ -100,5 +100,4 @@ This replaces the earlier idea of copying the photo of a real track (`.orca/drop
   stays roughly on one heading. *(My call.)*
 - Where a course has no plain stretch to put a bend on (Short especially), the bend is skipped rather than adding
   length. Bends sit on the plain stretches, so their length counts toward the time windows. *(My call.)*
-- How old rounds are told apart.
 - How course lengths are adjusted to keep the time windows.
