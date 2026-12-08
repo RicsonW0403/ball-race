@@ -287,9 +287,10 @@ it('every marble not yet let go has its piece of the bar up in front of it, and 
   }
 }, 900_000)
 
-// Every result of seven marbles, on line-ups with two marbles behind the gate row (each of the three seen in 300
-// drawn: the case where one may have to pass the other's slot) and on three drawn from seeds not looked at.
-for (const [track, seed] of [['medium', 38], ['long', 51], ['long', 74], ['short', 901], ['medium', 902], ['long', 903]] as [string, number][]) {
+// Every result of seven marbles, on line-ups with two marbles behind the gate row (the first three under 100 of the
+// eight seen in 300 drawn: the case where one may have to pass the other's slot) and on three drawn from seeds not
+// looked at.
+for (const [track, seed] of [['medium', 87], ['long', 2], ['long', 27], ['short', 901], ['medium', 902], ['long', 903]] as [string, number][]) {
   it(`every result of seven on ${track} ${seed}: clear all the way, in place, fits the slot, speeding up down the ramp, no snaps, worked out in ${PLAN_MOST} ms`, () => {
     if (seed < 100) expect(sim(track, seed).course.layout(7).slots.filter((p: any) => p.z > -0.9).length).toBe(2)
     everyResult(track, seed, 7)

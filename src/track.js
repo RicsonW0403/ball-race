@@ -624,14 +624,22 @@ export class Course {
 
   mod_pegs() {
     const [L, sl] = DIMS.pegs, seg = this.addSegment('pegs', L, sl);
-    // Alternate rows: free pegs 0.78 apart, then the offset row with half-pegs set into the walls
-    // (no marble-trapping gaps).
-    const dz = 0.72, half = TRACK_W / 2;
-    for (let row = 0, z = -1.2; z > -L + 0.8; row++, z -= dz) {
-      const xs = row % 2 ? [-half, -1.17, -0.39, 0.39, 1.17, half] : [-1.56, -0.78, 0, 0.78, 1.56];
+    // Six rows 1.1 apart: three pegs 1.2 apart, then two in their gaps. Every gap is at least 0.8 (two marbles
+    // abreast) after the jitter, across a row and diagonally between rows, and no peg stands near a rail, so there
+    // is no pocket to wait in. The pegs are square, set corner first: a marble that meets one glances off a face at
+    // 45 degrees (on a round peg's nearly square-on face it could come to a stop).
+    // In the second and the last row of two, a plate off each rail (inner end downhill, 0.6 across over 1.0 along)
+    // turns marbles running beside the rail back into the field: nothing else reaches them there, and without the
+    // plates the pegs would sort the field out to the rails.
+    for (let row = 0, z = -1.3; z > -L + 0.8; row++, z -= 1.1) {
+      const xs = row % 2 ? [-0.6, 0.6] : [-1.2, 0, 1.2];
+      if (row % 4 === 1) for (const s of [-1, 1]) {
+        const dx = -s * 0.6, dz = -1.0;
+        this.box(seg, s * (TRACK_W / 2 - 0.3), OBST_H / 2, z + 0.4, 0.08, OBST_H, Math.hypot(dx, dz), { mat: this.matDark, body: 'obst', rot: [0, Math.atan2(dx, dz), 0] });
+      }
       for (const x0 of xs) {
-        const x = Math.abs(x0) === half ? x0 : x0 + this.rnd(-0.05, 0.05);
-        this.cyl(seg, x, OBST_H / 2, z, 0.1, OBST_H, 12, { mat: this.matWhite });   // thick enough to matter; gaps stay 0.58
+        const x = x0 + this.rnd(-0.05, 0.05);
+        this.cyl(seg, x, OBST_H / 2, z, 0.1, OBST_H, 4, { mat: this.matWhite });
         const cap = new THREE.Mesh(new THREE.SphereGeometry(0.115, 12, 8), this.matWhite);
         cap.position.set(x, OBST_H + 0.01, z); seg.group.add(cap);
       }
@@ -640,35 +648,37 @@ export class Course {
 
   mod_slalom() {
     const [L, sl] = DIMS.slalom, seg = this.addSegment('slalom', L, sl);
-    // Baffles at a glancing angle, each reaching from its wall to 0.6 past the centreline (inner end downhill,
-    // so nothing gets pinned), alternating sides: marbles have to weave instead of running down the middle.
-    const ang = 0.55, reach = TRACK_W / 2 + 0.6, len = reach / Math.cos(ang);
-    for (let i = 0, z = -1.6; z > -L + 1; i++, z -= 2.6) {
+    // Two baffles, the first off the left rail, the second off the right, each 30 degrees off the line of the
+    // track (inner end downhill) and reaching 2.0 across, so they stop 0.25 short of the centreline: a marble that
+    // meets one glances along it toward the middle, and a clear lane 0.5 wide runs straight down the middle.
+    const a = THREE.MathUtils.degToRad(30), reach = 2.0, dz = reach / Math.tan(a), len = reach / Math.sin(a);
+    for (let i = 0, z = -1.2; i < 2; i++, z -= dz + 1.0) {
       const s = i % 2 ? 1 : -1;
-      const x = s * (TRACK_W / 2 - reach / 2);
-      this.box(seg, x, 0.2, z, len, 0.4, 0.14, { mat: this.matRail, body: 'obst', rot: [0, -s * ang, 0] });
+      this.box(seg, s * (TRACK_W / 2 - reach / 2), 0.2, z - dz / 2, len, 0.4, 0.14, { mat: this.matRail, body: 'obst', rot: [0, -s * (Math.PI / 2 - a), 0] });
     }
+    // Felt over the last 3 units, from beside the second baffle: it soaks up the sideways swing the baffle gave, so
+    // marbles leave near the middle instead of running on across to the far rail.
+    const felt = new THREE.Mesh(new THREE.PlaneGeometry(TRACK_W, 3), this.matFelt);
+    felt.rotation.x = -Math.PI / 2; felt.position.set(0, 0.006, -L + 1.5); felt.receiveShadow = true;
+    seg.group.add(felt);
+    this.dampZones.push({ seg, z0: -L + 3, z1: -L, damp: 0.9 });
   }
 
   mod_blocks() {
     const [L, sl] = DIMS.blocks, seg = this.addSegment('blocks', L, sl);
     const colors = [0xe23b3b, 0x2f6fe0, 0xf2c419, 0x2fae5a, 0x7a3fc4, 0xf07c22];
-    // Staggered rows across the full width: three blocks (wall gaps 0.6), then two blocks with angled deflectors
-    // off both walls (inner end downhill), so there's no clear lane down the sides or the middle. Every gap is at
-    // least 0.6 (1.5 marbles), and 0.8 beside the deflectors: a gap about one marble wide would jam.
-    const size = 0.42;
+    // Four staggered rows of two blocks, 1.5 apart, each pair off-centre to the other side from the one before
+    // (which side comes first is drawn), turned so a corner points uphill. Every gap is at least 0.8 after the
+    // jitter (two marbles abreast): 0.9 to the near rail, 1.1 between the pair and to the far rail, and 0.8 or more
+    // diagonally between rows. Each rail has a block 0.9 from it every other row, so there's no clear lane along it.
+    const size = 0.42, first = this.rand() < 0.5 ? -1 : 1;
     let n = 0;
-    for (let row = 0, z = -1.4; z > -L + 1.1; row++, z -= 1.25) {
-      const xs = row % 2 ? [-0.68, 0.68] : [-1.35, 0, 1.35];
-      for (const x0 of xs) {
+    for (let row = 0, z = -1.5; z > -L + 1.1; row++, z -= 1.5) {
+      const s = row % 2 ? -first : first;
+      for (const x0 of [s * 1.0, -s * 0.8]) {
         const mat = new THREE.MeshStandardMaterial({ color: colors[n++ % colors.length], roughness: 0.45 });
-        // turned about 45 degrees so a corner points uphill: marbles glance off instead of stopping dead on a face
-        this.box(seg, x0 + this.rnd(-0.08, 0.08), size / 2, z + this.rnd(-0.1, 0.1), size, size, size, { mat, body: 'obst', rot: [0, Math.PI / 4 + this.rnd(-0.15, 0.15), 0] });
-      }
-      if (row % 2) for (const s of [-1, 1]) {
-        // short enough to leave 0.8 (two marbles abreast) to the nearest block: a bunched pack mustn't jam here
-        const dx = -s * 0.45, dz = -0.35;
-        this.box(seg, s * (TRACK_W / 2 - 0.225), OBST_H / 2, z + 0.175, 0.08, OBST_H, Math.hypot(dx, dz), { mat: this.matDark, body: 'obst', rot: [0, Math.atan2(dx, dz), 0] });
+        // a corner uphill: marbles glance off instead of stopping dead on a face
+        this.box(seg, x0 + this.rnd(-0.05, 0.05), size / 2, z + this.rnd(-0.05, 0.05), size, size, size, { mat, body: 'obst', rot: [0, Math.PI / 4 + this.rnd(-0.15, 0.15), 0] });
       }
     }
   }
@@ -978,12 +988,14 @@ export class Course {
         this.box(seg, (x0 + x1) / 2, -0.04, gapZ - len / 2 + 0.3, 0.07, 0.07, len, { mat: this.matStick, body: 'board', rot: [0, -ang, 0] });
       }
     }
-    // V-guides on the board leading into each lane. Neighbouring lanes' guides start from one shared point
-    // (with a rounded nose, so a marble arriving dead-centre glances off), and the outer guides start right at
-    // the rail, so there's no pocket for a marble to stop in.
+    // Guides on the board leading into each lane. Neighbouring lanes' guides start from one shared point
+    // (with a rounded nose, so a marble arriving dead-centre glances off), and the outer guides start flush with
+    // the rail, so there's no pocket for a marble to stop in. They barely narrow: each channel is still 0.88 wide
+    // where it meets the gap, so two marbles abreast never wedge in it; the one that isn't on the chopsticks falls.
     const half = lanes.length > 1 ? (lanes[1] - lanes[0]) / 2 : 0.5, za = -0.5, zb = gapZ + 0.05;
     for (const xc of lanes) for (const s of [-1, 1]) {
-      const xa = THREE.MathUtils.clamp(xc + s * half, -TRACK_W / 2, TRACK_W / 2), xb = xc + s * 0.28;
+      const outer = Math.abs(xc + s * half) > TRACK_W / 2 - 0.3;
+      const xa = outer ? s * (TRACK_W / 2 + 0.04) : xc + s * half, xb = xc + s * 0.48;
       const len = Math.hypot(xa - xb, za - zb), ang = Math.atan2(xb - xa, zb - za);
       this.box(seg, (xa + xb) / 2, 0.15, (za + zb) / 2, 0.08, 0.3, len, { mat: this.matRail, body: 'obst', rot: [0, ang, 0] });
     }

@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest'
 // @ts-expect-error plain JS module
-import { passes, roughness, sampleRace, wallShare } from '../src/sim/smooth.js'
+import { passes, roughness, sampleRace, STALL, wallShare } from '../src/sim/smooth.js'
 // @ts-expect-error plain JS module
 import { drawCourse, RaceSim } from '../src/sim/core.js'
 // @ts-expect-error plain JS module
@@ -100,4 +100,44 @@ describe('the rails', () => {
     }
     expect(wallShare(samples).near).toBeLessThanOrEqual(0.25)
   }, 60_000)
+})
+
+describe('the eased obstacles', () => {
+  /** The first `n` seeds (from 1) whose Short course, drawn from rng(seed), holds the obstacle. */
+  const seedsWith = (id: string, n: number) => {
+    const out: number[] = []
+    for (let seed = 1; out.length < n; seed++) if (drawCourse(rng(seed), { track: 'short' }).includes(id)) out.push(seed)
+    return out
+  }
+  type Measures = { stalled: number, stall: number, stay: number, back: number }
+  /** An obstacle over 12 Short races that hold it, 7 marbles each: the share of its passes that stalled, the longest
+   *  stall, the longest stay and the largest backward move. */
+  async function measure(id: string): Promise<Measures> {
+    const ps: { stall: number, stay: number, back: number }[] = []
+    for (const seed of seedsWith(id, 12)) {
+      const sim = new RaceSim({ seed, order: drawCourse(rng(seed), { track: 'short' }), track: 'short' })
+      await sim.run({ sliceMs: Infinity })
+      for (const marble of sampleRace(sim)) for (const p of passes(marble, [id])) ps.push(roughness(p))
+    }
+    expect(ps.length).toBeGreaterThanOrEqual(12 * 7)
+    return {
+      stalled: ps.filter((p) => p.stall >= STALL.counts).length / ps.length,
+      stall: Math.max(...ps.map((p) => p.stall)),
+      stay: Math.max(...ps.map((p) => p.stay)),
+      back: Math.max(...ps.map((p) => p.back)),
+    }
+  }
+  // The smooth references, measured the same way: an eased obstacle passes a measure at the spec's value or when it
+  // is no worse than the worst of them (as tools/race-stats.mjs --gate obstacles does).
+  let refs: Promise<Measures[]> | null = null
+  const worst = async (key: keyof Measures) => Math.max(...(await (refs ??= Promise.all(['wedges', 'snake', 'jar', 'rods'].map(measure)))).map((m) => m[key]))
+  const SPEC: Measures = { stalled: 0.03, stall: 1.0, stay: 1.5, back: 0.2 }
+
+  it.each(['pegs', 'slalom', 'blocks', 'bridge'])('%s runs smoothly: stalls ≤ 3%, none over 1 s, no stay over 1.5 s, nothing back over 0.2 (or no worse than the smooth references)', async (id) => {
+    const m = await measure(id)
+    for (const key of ['stalled', 'stall', 'stay', 'back'] as const) {
+      const limit = m[key] <= SPEC[key] ? SPEC[key] : Math.max(SPEC[key], await worst(key))
+      expect(m[key], `${id} ${key}`).toBeLessThanOrEqual(limit)
+    }
+  }, 180_000)
 })

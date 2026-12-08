@@ -14,10 +14,10 @@ export interface Piece {
 // what a seed draws. Names match MODULE_INFO in src/track.js.
 export const PIECES: Piece[] = [
   { id: 'wedges', name: 'Wedge Gauntlet', kind: 'obstacle', detail: 'Staggered rows of triangle deflectors with no clear lane along the rails.' },
-  { id: 'pegs', name: 'Peg Forest', kind: 'obstacle', detail: 'A field of thick pegs with gaps about 1.5 marbles wide.' },
-  { id: 'slalom', name: 'S-Bend Slalom', kind: 'obstacle', detail: 'Alternating baffles from each wall, so marbles weave from side to side.' },
-  { id: 'blocks', name: 'Block Party', kind: 'obstacle', detail: 'Toy blocks in staggered rows, corners pointing uphill.' },
-  { id: 'bridge', name: 'Chopstick Bridge', kind: 'obstacle', detail: 'Four lanes of chopstick rails over a gap; marbles that fall land on a slow felt tray.' },
+  { id: 'pegs', name: 'Peg Forest', kind: 'obstacle', detail: 'Six rows of square pegs set corner first, every gap at least two marbles wide; plates off the rails turn marbles back into the field.' },
+  { id: 'slalom', name: 'S-Bend Slalom', kind: 'obstacle', detail: 'Two long baffles, one off each wall at a glancing angle, so marbles swing from side to side; felt at the end calms the swing.' },
+  { id: 'blocks', name: 'Block Party', kind: 'obstacle', detail: 'Toy blocks in four staggered rows of two, corners pointing uphill, every gap at least two marbles wide.' },
+  { id: 'bridge', name: 'Chopstick Bridge', kind: 'obstacle', detail: 'Four lanes of chopstick rails over a gap; marbles that miss a lane fall to a slow felt tray and roll on.' },
   { id: 'snake', name: 'Snake Grooves', kind: 'obstacle', detail: 'Five serpentine lanes side by side; each marble follows one to the end.' },
   { id: 'spiral', name: 'Spiral Drop', kind: 'obstacle', detail: 'A spiral bowl marbles lap before they fall through the hole.' },
   { id: 'jar', name: 'Marble Jar', kind: 'obstacle', detail: 'Glass jars in three rows with no clear lane past them.' },
