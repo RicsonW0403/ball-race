@@ -53,7 +53,7 @@ const contrast = (a: string, b: string) => {
   return (hi + 0.05) / (lo + 0.05)
 }
 
-it('every planet has its own accent, and each stands out from the board', () => {
+it('every planet has its own tag accent, and each accent stands out from the board', () => {
   expect(BOARD_BASE).toMatch(HEX)
   for (const m of FIELD) {
     expect(m.accent, m.name).toMatch(HEX)
@@ -66,6 +66,12 @@ it('every planet has its own accent, and each stands out from the board', () => 
       expect(Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]), `${a.name} vs ${b.name}`).toBeGreaterThanOrEqual(60)
     }
   }
+})
+
+// The globes read through their land, cloud and clearcoat and the name tag, so their base colour only has to clear a
+// lower floor against the board: 2.0 (Earth's is 2.30 and Neptune's 2.67, the two nearest it).
+it('each planet\'s base colour clears the board at 2.0', () => {
+  for (const m of FIELD) expect(contrast(m.look.base, BOARD_BASE), m.name).toBeGreaterThanOrEqual(2)
 })
 
 it('no rarity is left in the field data', () => {

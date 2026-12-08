@@ -83,10 +83,11 @@ export function milkyWayTexture() {
     const y = r() * H, rad = 24 + r() * 80;
     blob(mid(y) + across(W * 0.2), y, rad, hues[Math.floor(r() * hues.length)], 0.025 + r() * 0.035);
   }
-  // dust lanes: darker streaks through the bright band
-  for (let i = 0; i < 26; i++) {
-    const y = r() * H;
-    blob(mid(y) + across(W * 0.08), y, 20 + r() * 40, [4, 4, 18], 0.28, false);
+  // dust lanes: a few faint dark streaks through the bright band, long along the direction of travel (the texture
+  // repeats every 3 units, so round blobs would read as a row of dark ovals down a straight)
+  for (let i = 0; i < 12; i++) {
+    const y = r() * H, x = mid(y) + across(W * 0.08), rad = 10 + r() * 16;
+    for (let k = -3; k <= 3; k++) blob(x, y + k * rad * 0.9, rad, [4, 4, 18], 0.28 / 3, false);
   }
   // stars: faint ones everywhere, denser in the band, and a few bright ones with a soft halo
   const stars = Array.from({ length: 1500 }, (_, i) => {
@@ -180,14 +181,15 @@ const ellipseAt = (u, v, u0, v0, ru, rv) => {
   return Math.sqrt((du / ru) ** 2 + (dv / rv) ** 2);
 };
 
-// The surface of one planet of the field, painted by its look's style: Mercury grey and cratered, Venus pale yellow
+// The surface of one planet of the field, painted by its look's style: Mercury grey and cratered, Venus yellow
 // cloud swirls, Earth blue with land, ice and cloud, Mars rust with dark patches and polar caps, Jupiter cream and
-// orange bands with the red spot, Saturn pale gold bands with its rings as a band round the middle, Neptune deep
-// blue with the dark spot. Each is drawn from its own seeded rng, so every page paints the same planet.
+// orange bands with the red spot, Saturn gold bands with its rings as a band round the middle, Neptune deep
+// blue with the dark spot. Each is drawn from its own seeded rng, so every page paints the same planet. The
+// texture is small (256×128): a planet is some 40 px across in a race and 24–32 px in a thumbnail.
 export function planetTexture(def) {
   const key = 'p_' + def.id;
   if (cache[key]) return cache[key];
-  const W = 512, H = 256;
+  const W = 256, H = 128;
   const [c, g] = canvas(W, H);
   const L = Object.fromEntries(Object.entries(def.look).filter(([, v]) => v[0] === '#').map(([k, v]) => [k, hexToRgb(v)]));
   const r = rng(def.id.split('').reduce((s, ch) => s * 31 + ch.charCodeAt(0), 7));
@@ -279,7 +281,7 @@ export function planetTexture(def) {
     // craters, lit from the upper left: a bright rim, then the shadowed floor; drawn wider toward the poles so
     // they are round on the sphere, and again across the seam
     for (let i = 0; i < 110; i++) {
-      const x = r() * W, y = H * (0.12 + r() * 0.76), rad = 2 + r() ** 3 * 16;
+      const x = r() * W, y = H * (0.12 + r() * 0.76), rad = 1 + r() ** 3 * 8;
       const sx = 1 / Math.cos((y / H - 0.5) * Math.PI);
       for (const dx of [0, -W, W]) {
         g.fillStyle = 'rgba(214,208,198,0.55)';
@@ -293,9 +295,10 @@ export function planetTexture(def) {
     // thin bright streaks of high cloud
     g.fillStyle = def.look.cloud;
     for (let i = 0; i < 9; i++) {
-      const x = r() * W, y = H * (0.2 + r() * 0.6), len = 20 + r() * 60;
+      const x = r() * W, y = H * (0.2 + r() * 0.6), len = 10 + r() * 30;
       g.globalAlpha = 0.25 + r() * 0.35;
-      for (const dx of [0, -W, W]) { g.beginPath(); g.ellipse(x + dx, y, len, 1.5 + r() * 1.5, 0, 0, Math.PI * 2); g.fill(); }
+      const h = 0.75 + r() * 0.75;   // (once per streak, so its three copies across the seam match)
+      for (const dx of [0, -W, W]) { g.beginPath(); g.ellipse(x + dx, y, len, h, 0, 0, Math.PI * 2); g.fill(); }
     }
     g.globalAlpha = 1;
   }
