@@ -5,11 +5,15 @@ import postgres from 'postgres'
 import { COURSE_VERSION, defaultCourse } from './courses.ts'
 import { isTrack, trackForPosition } from './rules.ts'
 
-/** The Long defaults before the smoother races (course version 2). */
+/** The Long defaults before the smoother races (course version 2): the last ones, and the older ones before Long
+ *  courses started with an obstacle (from 40c8d71 to 1aaabd7). */
 const OLD_LONG_DEFAULTS = [
   ['bridge', 'rods', 'boost', 'spiral', 'slow', 'blocks', 'boost'],
   ['pegs', 'boost', 'wedges', 'boost', 'slalom', 'spiral', 'slow'],
   ['rods', 'boost', 'jar', 'slow', 'snake', 'boost', 'spiral'],
+  ['bridge', 'boost', 'slalom', 'wedges', 'slow', 'spiral', 'boost'],
+  ['slow', 'spiral', 'blocks', 'slalom', 'boost', 'pegs', 'boost'],
+  ['slow', 'blocks', 'boost', 'snake', 'spiral', 'boost', 'rods'],
 ]
 
 export type Sql = postgres.Sql

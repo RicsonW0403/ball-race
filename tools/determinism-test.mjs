@@ -22,7 +22,7 @@ const page = await browser.newPage();
 await page.goto('http://localhost:5199/ball-race?mode=local&bettime=999');
 const runPage = c => page.evaluate(async c => {
   const { RaceSim, fingerprint } = await import('/src/sim/core.js');
-  return fingerprint(await new RaceSim({ seed: c.seed, order: c.order }).run({ sliceMs: Infinity }));
+  return fingerprint(await new RaceSim({ seed: c.seed, order: c.order, track: c.track }).run({ sliceMs: Infinity }));
 }, c);
 
 let bad = 0;

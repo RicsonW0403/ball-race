@@ -337,6 +337,16 @@ describe('room courses', () => {
     expect(await store.room(added.id)).toMatchObject(RECORD)
   })
 
+  it('the smoother-races update also moves a Long room on an older default (before Long courses started with an obstacle)', async () => {
+    // one of the three Long defaults from 40c8d71 to 1aaabd7 (written out here, not taken from the migration)
+    const older = ['slow', 'spiral', 'blocks', 'slalom', 'boost', 'pegs', 'boost']
+    const room = await recordRoom('long')
+    await sql`update race_rooms set course = ${sql.json(older)}, course_version = null where id = ${room.id}`
+    await migrate(sql)
+    expect(await stored(room.id)).toEqual(defaultCourse('long', room.position))
+    expect(await store.room(room.id)).toMatchObject({ ...NO_RECORD, course: defaultCourse('long', room.position), saved_course: null, saved_course_error: null })
+  })
+
   it('the admin rooms say when a saved course is refused, and show the default as the course', async () => {
     const room = await recordRoom('short')
     const view = async () => (await owner.get('/api/admin/overview')).json.rooms.find((x: { id: string }) => x.id === String(room.id))

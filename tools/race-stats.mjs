@@ -5,11 +5,14 @@
 // 2-4 s after a bend, the winner's and the last marble's time (5th-95th percentile) and the share of races that fit.
 // A stalled sample has an average speed under 0.3 u/s over the last 0.5 s; a pass stalled if its longest stall is at
 // least 0.75 s (STALL in smooth.js).
-// Targets: each gated obstacle stays within its fixed limits in EASED_LIMITS (smooth.js): the spec (stalls in at most 3%
-// of passes, no stall over 1.0 s, no stay over 1.5 s, no backward move over 0.2) or, where the eased obstacle measured
-// worse, its measured value plus about 25%. The limits are pinned so a regression fails; they come from the 60-seed
-// --gate all run recorded in .superpowers/sdd/2026-12-08-smooth-race/task-3-report.md. The smooth references
-// (wedges, snake, jar, rods) are printed for information only. A track has at most 0.25 of its samples near a wall, overall and after a bend. Prints ok or FAIL for each.
+// Targets: each gated obstacle stays within its fixed limits in EASED_LIMITS (smooth.js). Each limit is
+// max(spec, measured × 1.25) (rounded up a little): the spec (stalls in at most 3% of passes, no stall over 1.0 s, no
+// stay over 1.5 s, no backward move over 0.2), or the eased obstacle's measured value plus 25% where that is larger,
+// even where the measured value itself was within the spec (slalom's longest stall: 0.83 s measured, limit 1.05 s).
+// The limits are pinned so a regression fails; they come from the 60-seed --gate all run recorded in
+// .superpowers/sdd/2026-12-08-smooth-race/task-3-report.md. The smooth references (wedges, snake, jar, rods) are
+// printed for information only. A track has at most 0.25 of its samples near a wall, overall and after a bend. Prints
+// ok or FAIL for each.
 // --gate obstacles gates only pegs, slalom, blocks and bridge: wedges, snake, jar, rods and spiral are printed for
 // information and not gated (they are the references). --gate spread gates the wall shares, --gate all (the default) both.
 // Usage: node tools/race-stats.mjs [--gate obstacles|spread|all] [--seeds N]   (exits 1 if a gated target fails;
