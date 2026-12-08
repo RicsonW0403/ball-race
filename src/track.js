@@ -157,14 +157,15 @@ export class Course {
     group.position.copy(origin); group.quaternion.copy(quat);
     this.addVis(group, this.segments.length);
 
-    const mk = (grp) => {
-      const b = new CANNON.Body({ type: CANNON.Body.STATIC, material: grp === GROUP.BOARD ? this.mats.board : this.mats.obst,
-        collisionFilterGroup: grp, collisionFilterMask: GROUP.MARBLE });
+    // (restitution comes from the bodies' materials, not the shapes', so the side rails have a body of their own)
+    const mk = (grp, material) => {
+      const b = new CANNON.Body({ type: CANNON.Body.STATIC, material, collisionFilterGroup: grp, collisionFilterMask: GROUP.MARBLE });
       b.position.copy(cv(origin)); b.quaternion.copy(toCQuat(quat));
       this.world.addBody(b); this.bodies.push(b);
       return b;
     };
-    const seg = { kind, L, slope, origin, quat, inv: quat.clone().invert(), end, group, band: this.band, board: mk(GROUP.BOARD), obst: mk(GROUP.OBST),
+    const seg = { kind, L, slope, origin, quat, inv: quat.clone().invert(), end, group, band: this.band, board: mk(GROUP.BOARD, this.mats.board), obst: mk(GROUP.OBST, this.mats.obst),
+      rail: mk(GROUP.BOARD, this.mats.rail),
       index: this.segments.length, startDist: this.dist, joinStart: [], joinEnd: [],
       fwd: new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)), right: new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw)) };
     this.segments.push(seg);
@@ -182,8 +183,8 @@ export class Course {
     for (const s of [-1, 1]) {
       if ((kind === 'runin' && s > 0) || kind === 'snake' || kind === 'spiral') continue;
       // The colliders overhang each end by 0.25, so a marble running along a rail never meets a rail's end;
-      // the visible rail is cut to meet its neighbour's (see joinUp).
-      const rail = this.box(seg, s * (TRACK_W / 2 + WALL_T / 2), wallBottom + wallH / 2, -L / 2, WALL_T, wallH, L + 0.5, { mat: this.matRail, body: 'board' });
+      // the visible rail is cut to meet its neighbour's (see joinUp). They're on the rail body (mats.rail).
+      const rail = this.box(seg, s * (TRACK_W / 2 + WALL_T / 2), wallBottom + wallH / 2, -L / 2, WALL_T, wallH, L + 0.5, { mat: this.matRail, body: 'rail' });
       seg.joinStart.push(rail); seg.joinEnd.push(rail);
     }
     // trestle legs down to the floor, like a workbench

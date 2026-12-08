@@ -1,9 +1,13 @@
 // The race-smoothness measures (src/sim/smooth.js) on hand-built samples: stalls, stays, backward moves, and the
-// share of time spent against the walls.
+// share of time spent against the walls; and the same measures on simulated races.
 
 import { describe, expect, it } from 'vitest'
 // @ts-expect-error plain JS module
-import { passes, roughness, wallShare } from '../src/sim/smooth.js'
+import { passes, roughness, sampleRace, wallShare } from '../src/sim/smooth.js'
+// @ts-expect-error plain JS module
+import { drawCourse, RaceSim } from '../src/sim/core.js'
+// @ts-expect-error plain JS module
+import { rng } from '../src/rng.js'
 
 const DT = 1 / 60
 
@@ -84,4 +88,16 @@ describe('wallShare', () => {
     const marble = [at('bend', 0, 0), at('pegs', 1.8, 3), at('plain', 0, 3.5)]
     expect(wallShare([marble], { after: [2, 4] }).all).toBe(1)
   })
+})
+
+describe('the rails', () => {
+  it('bounce marbles back toward the middle: on Short straights and zones they spend at most a quarter of the time near a wall', async () => {
+    const samples = []
+    for (let seed = 1; seed <= 6; seed++) {
+      const sim = new RaceSim({ seed, order: drawCourse(rng(seed), { track: 'short' }), track: 'short' })
+      await sim.run({ sliceMs: Infinity })
+      samples.push(...sampleRace(sim))
+    }
+    expect(wallShare(samples).near).toBeLessThanOrEqual(0.25)
+  }, 60_000)
 })

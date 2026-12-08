@@ -149,8 +149,9 @@ export class RaceSim {
     world.broadphase.useBoundingBoxes = true;   // AABB pre-check: much tighter than bounding spheres for long boards
     world.allowSleep = false;
     world.solver.iterations = 12;
-    // obstacles are lively, but at race pace a kick can't launch a marble over a rail
-    const mats = { board: new CANNON.Material({ friction: 1, restitution: 0.4 }), obst: new CANNON.Material({ friction: 0.5, restitution: 0.65 }) };
+    // obstacles are lively, but at race pace a kick can't launch a marble over a rail; the side rails are frictionless
+    // and springy, so a marble that meets one is bounced back toward the middle instead of rolling along it
+    const mats = { board: new CANNON.Material({ friction: 1, restitution: 0.4 }), obst: new CANNON.Material({ friction: 0.5, restitution: 0.65 }), rail: new CANNON.Material({ friction: 0, restitution: 1.5 }) };
     this.course = new Course(scene, world, mats, this.seed);
     this.course.build(order, levels);
     this.slots = this.course.pileSlots(n);
