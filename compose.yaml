@@ -1,5 +1,5 @@
-# Local production check: `docker compose up --build`, then http://localhost:8787 and /admin.
-# Runs its own Postgres; your .env supplies NEON_AUTH_* (sign-in).
+# Local production check: `docker compose up --build`, then http://localhost:8787. Runs its own Postgres, so it plays
+# in local mode unless your .env also sets PLATFORM_URL and PLATFORM_GAME_KEY (platform mode).
 services:
   game:
     build: .

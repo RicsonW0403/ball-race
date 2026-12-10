@@ -1,34 +1,40 @@
-# Render Blueprint: one web service built from the Dockerfile. It serves the game and the API
-# (the admin dashboard is the separate Medusa admin), and runs the 40 rooms.
+# Render Blueprint: one web service built from the Dockerfile. It serves the game and its API (the hub's admin
+# calls /api/admin/*), and runs the 40 rooms. The game runs inside MINI GAMES (game-hub): see "Running in MINI GAMES"
+# in the README for the order to set these up in.
 # Secrets (sync: false) are entered in the Render dashboard and never stored in git.
 services:
   - type: web
     name: ball-race
     runtime: docker
     # 40 rooms simulate a race every ~75 s each: about one CPU core. Smaller plans can't keep
-    # up unless you switch rooms off in the Medusa admin.
+    # up unless you switch rooms off in the hub's admin.
     plan: standard
-    # close to the database (Neon ap-southeast-1)
+    # close to the database and the platform (Neon ap-southeast-1)
     region: singapore
     # no `branch`: the service deploys the branch the Blueprint is created from
     autoDeploy: true
-    healthCheckPath: /api/status
+    # 200 while the server and database are up (the hub's guide, section 7)
+    healthCheckPath: /api/health
     envVars:
-      # Postgres (Neon). Required: players, rooms, rounds and admin accounts live there.
-      # DATABASE_URL_UNPOOLED (direct) is used when set; the room engine's lock needs a direct connection.
+      # The game's own database (`ballrace` in Neon project game-hub, role ballrace_app; README, "Running in MINI GAMES").
+      # DATABASE_URL is the pooled string (-pooler in the host), DATABASE_URL_UNPOOLED the direct one. The server uses
+      # the direct one when set: the room engine holds a session-level lock that the pooler would break.
       - key: DATABASE_URL
         sync: false
       - key: DATABASE_URL_UNPOOLED
         sync: false
-      # Neon Auth: player accounts (from `neon env pull`). Also add this service's
-      # address as a trusted domain: neon neon-auth domain add https://<service>.onrender.com
-      - key: NEON_AUTH_BASE_URL
+      # The hub's platform (its address, no trailing path) and this game's key: the platform's PLATFORM_GAMES entry for
+      # ball-race carries the same key. Without both (and the database) the page plays locally and players get 503.
+      - key: PLATFORM_URL
         sync: false
-      - key: NEON_AUTH_JWKS_URL
+      - key: PLATFORM_GAME_KEY
         sync: false
-      # Shared secret for the Medusa admin dashboard calling /api/admin/* (set the same value there)
+      # The hub admin's key for this game (its GAMES entry carries the same value). Different from PLATFORM_GAME_KEY.
       - key: ADMIN_SERVICE_KEY
         sync: false
-      # The public address (e.g. https://ball-race.onrender.com)
-      - key: PUBLIC_URL
-        sync: false
+      # Race simulation worker threads (the default is CPU cores - 1, at most 4, and at least 1: 1 on the standard plan)
+      - key: SIM_WORKERS
+        value: "1"
+      # The room engine runs in this process. Exactly one instance should; any extra one sets "off".
+      - key: GAME_ENGINE
+        value: "on"
