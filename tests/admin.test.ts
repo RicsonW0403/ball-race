@@ -546,16 +546,15 @@ describe('rounds and players', () => {
 })
 
 describe('pages', () => {
-  it('/admin and /admin/* serve the game page, like /', async () => {
+  it('/admin, /ball-race and any other page path serve the game page, like /', async () => {
     const dist = await mkdtemp(join(tmpdir(), 'ballrace-dist-'))
     await mkdir(dist, { recursive: true })
-    await writeFile(join(dist, 'ball-race.html'), '<title>GAME</title>')
-    await writeFile(join(dist, 'index.html'), '<title>HUB</title>')
+    await writeFile(join(dist, 'index.html'), '<title>GAME</title>')
     const server = createServer(createApp(async () => false, dist))
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
     try {
-      for (const p of ['/', '/admin', '/admin/team']) {
+      for (const p of ['/', '/admin', '/admin/team', '/ball-race', '/ball-race?launch=x', '/anything']) {
         const r = await fetch(base + p)
         expect([r.status, await r.text()], p).toEqual([200, '<title>GAME</title>'])
       }

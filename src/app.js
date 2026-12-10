@@ -52,9 +52,9 @@ export const jackpotIcon = (cls = '') => `<img class="jp-icon ${cls}" src="${jac
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 // ---------- top bar ----------
-// v: { balance (coins), label }
+// v: { balance (coins; null while the wallet can't tell), label }
 export function renderTop(v) {
-  $('#balance b').textContent = coins(v.balance);
+  $('#balance b').textContent = v.balance == null ? '–' : coins(v.balance);
   $('#room-tag').textContent = v.label;
 }
 

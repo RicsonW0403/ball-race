@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
 import { createApi } from './server/api.ts'
 import { databaseUrl } from './server/db.ts'
+import { hubOriginOf } from './server/app.ts'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 
@@ -23,9 +24,11 @@ function gameApi(env: Record<string, string>): Plugin {
       })
       // A dev-server restart creates a new API; stop this one's rooms and database first.
       server.httpServer?.once('close', () => void api.close())
+      // Platform mode: the games site may frame the page (only its origin; see server/app.ts). Every other path is the
+      // one page, the game (Vite's SPA fallback serves index.html).
+      const hubOrigin = hubOriginOf(databaseUrl(env), env.PLATFORM_URL, env.PLATFORM_GAME_KEY)
       server.middlewares.use((req, res, next) => {
-        // /, /admin and /ball-race (and their sub-paths) are the marble race game; the query (e.g. ?mode=local) is kept.
-        if (req.url && /^(\/|\/(ball-race|admin)(\/[^?]*)?)(\?|$)/.test(req.url)) req.url = '/ball-race.html' + (req.url.match(/\?.*/)?.[0] ?? '')
+        res.setHeader('Content-Security-Policy', `frame-ancestors 'self'${hubOrigin ? ' ' + hubOrigin : ''}`)
         api(req, res).then((handled) => handled || next(), next)
       })
     },
@@ -44,13 +47,14 @@ export default defineConfig(({ mode }) => {
       testTimeout: 30_000,
       hookTimeout: 60_000,
     },
+    server: { port: 5177, strictPort: true },
     build: {
       // three.js alone is ~550 kB minified and is needed on the first frame,
       // so splitting it out wouldn't shrink initial load. Raise the limit to
       // stop the warning while still catching real bloat.
       chunkSizeWarningLimit: 800,
       rolldownOptions: {
-        input: { hub: resolve(root, 'index.html'), game: resolve(root, 'ball-race.html') },
+        input: { game: resolve(root, 'index.html') },
       },
     },
   }

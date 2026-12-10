@@ -116,10 +116,9 @@ export function createApp(api: ApiHandler, dist: string, opts: AppOptions = {}) 
         res.end('Bad request')
         return
       }
-      // Pages: the marble race game at /, /ball-race and /admin; the old hub page answers everywhere else (until it is removed).
-      const isGame = path === '/' || path === '/ball-race' || path.startsWith('/ball-race/') || path === '/admin' || path.startsWith('/admin/')
-      const page = isGame ? 'ball-race.html' : 'index.html'
-      const file = join(dist, isGame ? page : path)
+      // The one page, the game, answers every path that isn't a file (/, /ball-race, /admin ...).
+      const page = 'index.html'
+      const file = join(dist, path === '/' ? page : path)
       let body: Buffer
       let type: string
       try {

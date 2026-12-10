@@ -8,7 +8,7 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
 const page = await browser.newPage({ viewport: { width: 240, height: 420 } });
 const errs = [];
 page.on('pageerror', e => errs.push(e.message));
-await page.goto(`http://localhost:5199/ball-race?mode=local&ts=40&bettime=999${course ? '&course=' + course : ''}`);
+await page.goto(`http://localhost:5199/?mode=local&ts=40&bettime=999${course ? '&course=' + course : ''}`);
 await page.waitForTimeout(1000);
 let bad = 0;
 for (let k = 0; k < N; k++) {

@@ -17,9 +17,9 @@ let fails = 0;
 const check = (name, ok, got) => { console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${ok ? '' : ' — got ' + JSON.stringify(got)}`); if (!ok) fails++; };
 const near = (a, b) => Math.abs(a - b) < 1e-6;
 
-await page.goto('http://localhost:5199/ball-race?mode=local&ts=40&bettime=999');
+await page.goto('http://localhost:5199/?mode=local&ts=40&bettime=999');
 await page.evaluate(() => { localStorage.clear(); });
-await page.goto(`http://localhost:5199/ball-race?mode=local&ts=40&bettime=999&result=${order}`);
+await page.goto(`http://localhost:5199/?mode=local&ts=40&bettime=999&result=${order}`);
 await page.waitForTimeout(800);
 
 // round 1: bets on 1st, 2nd, 3rd and 4th; seed a slow record so this race's winning time beats it
@@ -130,7 +130,7 @@ same('Single still adds to the slip with one tap', (await state()).slip, { moss:
 check('the tile shows the confirmed stake and the new one apart', await page.$eval('#balls [data-id="moss"] .stake', e => e.textContent.trim() === '10' && e.querySelector('.new') !== null), null);
 
 // Confirm pulses in the last 5 s, when there is a slip
-await page.goto('http://localhost:5199/ball-race?mode=local&ts=40&bettime=4');
+await page.goto('http://localhost:5199/?mode=local&ts=40&bettime=4');
 await page.waitForFunction(() => window.__game && __game.phase === 'betting'); await page.waitForTimeout(500);
 check('no pulse with an empty slip', await page.$eval('#bet-actions .confirm', e => !e.classList.contains('pulse')), null);
 await page.evaluate(() => __game.placeBet('moss', 10)); await page.waitForTimeout(300);
@@ -151,7 +151,7 @@ await page.setViewportSize({ width: 390, height: 800 });
 
 // the race screen. The race clock is stopped at the moments checked (goAt = null, then time is set) and the race
 // never ends (duration), so that nothing here depends on how fast the page runs.
-await page.goto(`http://localhost:5199/ball-race?mode=local&ts=1&bettime=999&result=${order}`);
+await page.goto(`http://localhost:5199/?mode=local&ts=1&bettime=999&result=${order}`);
 await page.waitForFunction(() => window.__game);
 const frames = n => page.evaluate(n => new Promise(done => { const f = () => (n-- ? requestAnimationFrame(f) : done()); f(); }), n);
 // (fresh = false: bet in the round open now, the one ?result= fixed after the page loaded)
@@ -278,7 +278,7 @@ check('median place', JSON.stringify(med) === JSON.stringify([2, 2, 1]), med);
 // from: body bi, slot bi). From bets closing to GO no marble moves more than 0.6 between frames (per 20th of a second:
 // no hop, no jump), and when the countdown starts (the roll slot over) every marble is in its slot.
 await page.setViewportSize({ width: 390, height: 844 });
-await page.goto('http://localhost:5199/ball-race?mode=local&bettime=15');
+await page.goto('http://localhost:5199/?mode=local&bettime=15');
 await page.waitForFunction(() => window.__game?.race?.preview?.length);
 const waiting = () => page.evaluate(async () => {
   const { waitSpot } = await import('/src/scenes/pour.js');
@@ -370,7 +370,7 @@ check('off the gate the ramp is put away', await page.evaluate(() => !__game.rac
 // The same in landscape and on a desktop: from bets closing to the countdown nothing of the race HUD is over a marble.
 for (const [width, height] of [[844, 390], [1280, 800]]) {
   await page.setViewportSize({ width, height });
-  await page.goto('http://localhost:5199/ball-race?mode=local&bettime=6');
+  await page.goto('http://localhost:5199/?mode=local&bettime=6');
   await page.waitForFunction(() => window.__game?.race?.preview?.length);
   const seen = await page.evaluate(hudOver => new Promise(done => {
     const r = __game.race, out = [];
