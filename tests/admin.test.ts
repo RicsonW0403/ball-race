@@ -1,9 +1,8 @@
-// The admin API over real HTTP: the service key is the only way in. Roles on every route, the last
-// owner, rules versions, and results kept secret while a round takes bets.
+// The admin API over real HTTP: the hub's role headers are the only way in. Roles on every route,
+// rules versions, and results kept secret while a round takes bets.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createAdminApi } from '../server/admin-api.ts'
-import { createAdmins, serviceKeyWarning } from '../server/admins.ts'
 import { courseError, courseEstimate, DEFAULT_COURSES, defaultCourse, PIECES } from '../server/courses.ts'
 import { connect, migrate, type Sql } from '../server/db.ts'
 import { resultHash } from '../server/engine.ts'
@@ -13,16 +12,17 @@ import { client, freshDatabase, startServer } from './helpers.ts'
 
 const OWNER = { email: 'Owner@Example.com' }
 const KEY = 'k'.repeat(40)
+const RANK: Record<string, number> = { viewer: 0, admin: 1, owner: 2 }
 let url: string
 let srv: Awaited<ReturnType<typeof startServer>>
 let sql: Sql
 let store: Store
 let owner: Svc
 
-/** A client acting as a team member through the service key (what the Medusa admin does). */
-function svcAt(base: string, email: string, key = KEY) {
+/** A client acting as a hub admin: the service key, the admin's email and role (what the hub sends). */
+function svcAt(base: string, email: string, key = KEY, role = 'owner') {
   const c = client(base)
-  const headers = { 'x-admin-key': key, 'x-admin-email': email }
+  const headers = { 'x-admin-key': key, 'x-admin-email': email, 'x-admin-role': role }
   return {
     get: (path: string) => c.call('GET', path, undefined, headers),
     post: (path: string, body: unknown = {}) => c.call('POST', path, body, headers),
@@ -34,7 +34,7 @@ type Svc = ReturnType<typeof svcAt>
 
 beforeAll(async () => {
   url = await freshDatabase()
-  srv = await startServer({ databaseUrl: url, adminEmail: OWNER.email, adminServiceKey: KEY, adminPortalUrl: 'https://medusa.example.com/admin' })
+  srv = await startServer({ databaseUrl: url, adminServiceKey: KEY })
   sql = connect(url, { max: 2 })
   store = createStore(sql)
   owner = svcAt(srv.base, OWNER.email)
@@ -44,114 +44,98 @@ afterAll(async () => {
   await sql.end()
 })
 
-/** Add a team member through the API; they act through the service key under their email. */
+/** A client with the given role, acting under its email. */
 async function addAdmin(email: string, role: string) {
-  const r = await owner.post('/api/admin/team', { email, name: email.split('@')[0], role })
-  expect(r.status).toBe(200)
-  expect(r.json.admin).toMatchObject({ email, role, active: false })
-  return { c: svcAt(srv.base, email), id: r.json.admin.id as number }
+  return { c: svcAt(srv.base, email, KEY, role) }
 }
 
-describe('the old portal and sign-in are gone', () => {
-  it('/admin redirects to ADMIN_PORTAL_URL, or says the portal moved', async () => {
-    const r = await fetch(srv.base + '/admin', { redirect: 'manual' })
-    expect(r.status).toBe(302)
-    expect(r.headers.get('location')).toBe('https://medusa.example.com/admin')
-    expect((await fetch(srv.base + '/admin/team', { redirect: 'manual' })).status).toBe(302)
-    const bare = await startServer({})
-    const moved = await fetch(bare.base + '/admin')
-    expect(moved.status).toBe(404)
-    expect(await moved.text()).toContain('moved to the Medusa admin')
-    await bare.close()
+const H = (role: string, key = KEY) => ({ 'x-admin-key': key, 'x-admin-email': 'ops@example.com', 'x-admin-role': role })
+const codeOf = async (p: Promise<{ status: number; json: { code?: string } }>) => {
+  const r = await p
+  return [r.status, r.json.code]
+}
+
+describe('hub role headers', () => {
+  const anon = () => client(srv.base)
+  const get = (path: string, h: Record<string, string> = {}) => anon().call('GET', path, undefined, h)
+  const put = (path: string, body: unknown, h: Record<string, string> = {}) => anon().call('PUT', path, body, h)
+  const call = (method: string, path: string, body: unknown, h: Record<string, string>) => anon().call(method, path, method === 'GET' ? undefined : body, h)
+
+  it('me answers { email, role }', async () => expect((await get('/api/admin/me', H('viewer'))).json).toEqual({ email: 'ops@example.com', role: 'viewer' }))
+
+  it('errors: bad_admin_key, bad_admin, forbidden', async () => {
+    const body = { rules: DEFAULT_RULES, version: 0 }
+    expect(await codeOf(get('/api/admin/me', H('viewer', 'wrong')))).toEqual([401, 'bad_admin_key'])
+    expect(await codeOf(get('/api/admin/me'))).toEqual([401, 'bad_admin_key'])
+    expect(await codeOf(get('/api/admin/me', { 'x-admin-key': KEY, 'x-admin-role': 'viewer' }))).toEqual([401, 'bad_admin'])
+    expect(await codeOf(get('/api/admin/me', H('root')))).toEqual([401, 'bad_admin'])
+    expect(await codeOf(put('/api/admin/rules', body, H('viewer')))).toEqual([403, 'forbidden'])
   })
 
-  it('there is no login, session or sign-out route, and a cookie alone is 401', async () => {
-    expect((await owner.post('/api/admin/login')).status).toBe(404)
-    expect((await owner.get('/api/admin/session')).status).toBe(404)
-    expect((await owner.post('/api/admin/logout')).status).toBe(404)
-    expect((await owner.post('/api/admin/team/1/sign-out')).status).toBe(404)
-    const r = await client(srv.base).call('GET', '/api/admin/overview', undefined, { cookie: 'br_admin=abc' })
-    expect(r.status).toBe(401)
+  it('a cookie alone is 401, and there is no login, session or sign-out route', async () => {
+    expect((await anon().call('GET', '/api/admin/overview', undefined, { cookie: 'br_admin=abc' })).status).toBe(401)
+    for (const p of ['/api/admin/login', '/api/admin/session', '/api/admin/logout']) expect((await call('POST', p, {}, H('owner'))).status).toBe(404)
   })
 
-  it('without a key every admin route is 401 or 404 for unknown paths', async () => {
-    const anon = client(srv.base)
-    expect((await anon.get('/api/admin/overview')).status).toBe(401)
-    expect((await anon.get('/api/admin/nope')).status).toBe(404)
-    expect((await owner.get('/api/admin/nope')).status).toBe(404)
+  it('every route answers by its minimum role', async () => {
+    const [room] = await store.addRooms(1, { jackpot: 20_000 })
+    const rules = (await owner.get('/api/admin/rules')).json
+    const ROUTE_CASES: { method: string; path: string; body?: unknown; min: string }[] = [
+      { method: 'GET', path: '/api/admin/me', min: 'viewer' },
+      { method: 'GET', path: '/api/admin/overview', min: 'viewer' },
+      { method: 'GET', path: `/api/admin/rooms/${room.id}`, min: 'viewer' },
+      { method: 'GET', path: `/api/admin/rooms/${room.id}/rounds`, min: 'viewer' },
+      { method: 'POST', path: '/api/admin/rooms', body: { count: 1 }, min: 'admin' },
+      { method: 'POST', path: `/api/admin/rooms/${room.id}`, body: { name: 'Same' }, min: 'admin' },
+      { method: 'POST', path: `/api/admin/rooms/${room.id}/reset`, body: {}, min: 'admin' },
+      { method: 'GET', path: '/api/admin/courses', min: 'viewer' },
+      { method: 'GET', path: '/api/admin/courses/check?track=long&course=', min: 'viewer' },
+      { method: 'GET', path: '/api/admin/rules', min: 'viewer' },
+      { method: 'PUT', path: '/api/admin/rules', body: { rules: rules.rules, version: rules.version }, min: 'admin' },
+      { method: 'GET', path: '/api/admin/rules/history', min: 'viewer' },
+      { method: 'POST', path: '/api/admin/rules/history/1/restore', body: { version: 0 }, min: 'admin' },
+      { method: 'GET', path: '/api/admin/activity', min: 'viewer' },
+    ]
+    // the table covers every route the API lists
+    const listed = createAdminApi({ store, engine: () => null, engineEnabled: false, ipOf: () => '', serviceKey: KEY }).routes
+    expect(listed.length).toBe(ROUTE_CASES.length)
+    for (const r of listed) {
+      const pattern = r.pattern.replace('/rooms/:id', `/rooms/${room.id}`).replace('/history/:id', '/history/1')
+      expect(ROUTE_CASES.find((c) => c.method === r.method && c.path.split('?')[0] === pattern)?.min, `${r.method} ${r.pattern}`).toBe(r.role)
+    }
+    for (const { method, path, body, min } of ROUTE_CASES) for (const role of ['viewer', 'admin', 'owner']) {
+      const allowed = RANK[role] >= RANK[min]
+      const status = (await call(method, path, body, H(role))).status
+      if (allowed) expect(status, `${role} ${method} ${path}`).not.toBe(403)
+      else expect(status, `${role} ${method} ${path}`).toBe(403)
+    }
   })
 
-  it('the first owner comes from ADMIN_EMAIL and is active once seen', async () => {
-    await owner.get('/api/admin/me') // the first request marks them seen
-    expect((await owner.get('/api/admin/me')).json.admin).toMatchObject({ email: OWNER.email, role: 'owner' })
-    expect((await owner.get('/api/admin/team')).json.admins[0]).toMatchObject({ email: OWNER.email, active: true })
+  it('unknown admin paths are 404 with or without a key; team and players routes are gone', async () => {
+    expect((await get('/api/admin/nope')).status).toBe(404)
+    expect((await get('/api/admin/nope', H('owner'))).status).toBe(404)
+    for (const p of ['/api/admin/team', '/api/admin/players', '/api/admin/players/x/adjust']) {
+      expect((await get(p, H('owner'))).status).toBe(404)
+      expect((await get(p)).status).toBe(404)
+    }
   })
 
-  it('matches the email without regard to case', async () => {
-    await owner.post('/api/admin/team', { email: 'Mixed.Case@Example.com', role: 'viewer' })
-    expect((await svcAt(srv.base, 'mixed.case@example.com').get('/api/admin/me')).status).toBe(200)
+  it('overview totals have no players or balances', async () => {
+    const { totals } = (await get('/api/admin/overview', H('viewer'))).json
+    expect(totals).not.toHaveProperty('players'); expect(totals).not.toHaveProperty('balances')
+    expect(Object.keys(totals).sort()).toEqual(['enabled', 'house_net', 'jackpot_paid', 'jackpots_open', 'online', 'returned', 'rooms', 'rounds', 'staked'])
   })
 
-  it('a newly added admin shows as not seen yet, and a duplicate email is 409', async () => {
-    await owner.post('/api/admin/team', { email: 'later@example.com', role: 'viewer' })
-    const team = (await owner.get('/api/admin/team')).json.admins as { email: string; active: boolean }[]
-    expect(team.find((a) => a.email === 'later@example.com')?.active).toBe(false)
-    expect((await owner.post('/api/admin/team', { email: 'LATER@example.com', role: 'viewer' })).status).toBe(409)
+  it('a rules save records the admin email in history and activity', async () => {
+    const { rules, version } = (await get('/api/admin/rules', H('admin'))).json
+    expect((await put('/api/admin/rules', { rules, version, note: 'same' }, H('admin'))).status).toBe(200)
+    expect((await get('/api/admin/rules/history', H('viewer'))).json.history[0]).toMatchObject({ admin_email: 'ops@example.com', note: 'same' })
+    expect((await get('/api/admin/activity', H('viewer'))).json.activity[0]).toMatchObject({ admin_email: 'ops@example.com', admin_id: null })
   })
 
   it('takes writes as JSON only', async () => {
     const r = await owner.call('POST', '/api/admin/rooms', undefined, { 'content-type': 'application/x-www-form-urlencoded' })
     expect(r.status).toBe(415)
-  })
-})
-
-describe('roles', () => {
-  const sample = (pattern: string, roomId: string, playerId: string, adminId: number) =>
-    pattern.replace('/rooms/:id', `/rooms/${roomId}`).replace('/players/:id', `/players/${playerId}`).replace('/team/:id', `/team/${adminId}`).replace('/history/:id', '/history/1')
-
-  it('a viewer can read but every write is 403; admins can write but not manage the team', async () => {
-    const viewer = (await addAdmin('viewer@example.com', 'viewer')).c
-    const admin = (await addAdmin('admin@example.com', 'admin')).c
-    const [room] = await store.addRooms(1, { jackpot: 20_000 })
-    const { player } = await store.createGuest('Pat', 100_000)
-    const target = (await addAdmin('target@example.com', 'viewer')).id
-    // the full route list, straight from the admin API
-    const routes = createAdminApi({ store, admins: createAdmins(sql), engine: () => null, engineEnabled: false, ipOf: () => '' }).routes
-    expect(routes.length).toBeGreaterThan(15)
-    for (const r of routes) {
-      const path = sample(r.pattern, String(room.id), player.id, target)
-      const asViewer = await viewer.call(r.method, path, r.method === 'GET' ? undefined : {})
-      if (r.role === 'viewer') expect(asViewer.status, `${r.method} ${r.pattern}`).not.toBe(403)
-      else expect(asViewer.status, `${r.method} ${r.pattern}`).toBe(403)
-      const asAdmin = await admin.call(r.method, path, r.method === 'GET' ? undefined : {})
-      if (r.role === 'owner') expect(asAdmin.status, `${r.method} ${r.pattern}`).toBe(403)
-      else expect(asAdmin.status, `${r.method} ${r.pattern}`).not.toBe(403)
-    }
-  })
-
-  it('a role change applies to the next request', async () => {
-    const { c, id } = await addAdmin('promoted@example.com', 'viewer')
-    expect((await c.post('/api/admin/rooms', { count: 1 })).status).toBe(403)
-    await owner.post(`/api/admin/team/${id}`, { role: 'admin' })
-    expect((await c.post('/api/admin/rooms', { count: 1 })).status).toBe(200)
-  })
-
-  it('disabling an admin stops them at once', async () => {
-    const { c, id } = await addAdmin('gone@example.com', 'admin')
-    expect((await c.get('/api/admin/overview')).status).toBe(200)
-    await owner.post(`/api/admin/team/${id}`, { disabled: true })
-    expect(await c.get('/api/admin/overview')).toMatchObject({ status: 403, json: { code: 'disabled' } })
-  })
-
-  it('the last owner can neither be demoted nor disabled, even by themselves', async () => {
-    const me = (await owner.get('/api/admin/me')).json.admin.id
-    expect((await owner.post(`/api/admin/team/${me}`, { role: 'admin' })).status).toBe(400)
-    expect((await owner.post(`/api/admin/team/${me}`, { disabled: true })).status).toBe(400)
-    // with a second owner it's allowed
-    const { c: second, id: secondId } = await addAdmin('second-owner@example.com', 'owner')
-    expect((await second.post(`/api/admin/team/${me}`, { role: 'admin' })).status).toBe(200)
-    expect((await second.post(`/api/admin/team/${secondId}`, { role: 'admin' })).status).toBe(400)
-    expect((await second.post(`/api/admin/team/${me}`, { role: 'owner' })).status).toBe(200)
   })
 })
 
@@ -553,17 +537,6 @@ describe('rounds and players', () => {
     await store.markPhase(id, ['betting'], 'closed')
     expect((await owner.get(`/api/admin/rooms/${room.id}/rounds`)).json.rounds[0].result).toEqual(order)
   })
-
-  it('credits and debits are recorded with the admin, and can not go below zero', async () => {
-    const { player } = await store.createGuest('Quinn', 100_000)
-    const credit = await owner.post(`/api/admin/players/${player.id}/adjust`, { amount: 250, note: 'support' })
-    expect(credit.json.balance).toBe(125_000)
-    expect((await owner.post(`/api/admin/players/${player.id}/adjust`, { amount: -5000 })).status).toBe(400)
-    const detail = await owner.get(`/api/admin/players/${player.id}`)
-    expect(detail.json.ledger[0]).toMatchObject({ amount: 25_000, reason: 'admin', admin_email: OWNER.email, note: 'support' })
-    const activity = (await owner.get('/api/admin/activity')).json.activity
-    expect(activity.find((a: { action: string }) => a.action === 'player.credit')).toMatchObject({ admin_email: OWNER.email, target: 'Quinn' })
-  })
 })
 
 describe('without a database', () => {
@@ -577,87 +550,16 @@ describe('without a database', () => {
   })
 })
 
-describe('service key', () => {
-  const OWNER_EMAIL = OWNER.email
-  let dbUrl: string
-  let keyed: Awaited<ReturnType<typeof startServer>>
-  let plain: Awaited<ReturnType<typeof startServer>>
-  let limited: Awaited<ReturnType<typeof startServer>>
-
-  const svcX = (s: { base: string }, email: string, key = KEY) => svcAt(s.base, email, key)
-  const svc = (email: string, key = KEY) => svcX(keyed, email, key)
-
-  beforeAll(async () => {
-    dbUrl = await freshDatabase()
-    keyed = await startServer({ databaseUrl: dbUrl, adminEmail: OWNER_EMAIL, adminServiceKey: KEY })
-    plain = await startServer({ databaseUrl: dbUrl })
-    limited = await startServer({ databaseUrl: dbUrl, adminServiceKey: KEY, rateLimitPerMinute: 5 })
-  })
-  afterAll(async () => {
-    await Promise.all([keyed.close(), plain.close(), limited.close()])
-  })
-
-  it('acts as the team member named by the email, with their role', async () => {
-    expect((await svc(OWNER_EMAIL).get('/api/admin/me')).json.admin).toMatchObject({ email: OWNER_EMAIL, role: 'owner' })
-    expect((await svc(OWNER_EMAIL).post('/api/admin/team', { email: 'v@example.com', role: 'viewer' })).status).toBe(200)
-    expect((await svc('V@Example.com').get('/api/admin/overview')).status).toBe(200)
-    expect((await svc('v@example.com').post('/api/admin/rooms', { count: 1 })).status).toBe(403)
-  })
-
-  it('refuses a wrong key, a missing email, an email not on the team and a disabled admin', async () => {
-    expect(await svc(OWNER_EMAIL, 'x'.repeat(40)).get('/api/admin/me')).toMatchObject({ status: 401, json: { code: 'bad_key' } })
-    expect(await svc(OWNER_EMAIL, 'short').get('/api/admin/me')).toMatchObject({ status: 401, json: { code: 'bad_key' } })
-    expect((await svc('', KEY).get('/api/admin/me')).status).toBe(400)
-    expect(await svc('stranger@example.com').get('/api/admin/me')).toMatchObject({ status: 403, json: { code: 'not_admin' } })
-    const team = (await svc(OWNER_EMAIL).get('/api/admin/team')).json
-    const v = (team.admins as { id: number; email: string }[]).find((a) => a.email === 'v@example.com')!
-    expect((await svc(OWNER_EMAIL).post(`/api/admin/team/${v.id}`, { disabled: true })).status).toBe(200)
-    expect(await svc('v@example.com').get('/api/admin/me')).toMatchObject({ status: 403, json: { code: 'disabled' } })
-  })
-
-  it('an email without the key is 401 and never acts as that email', async () => {
-    const r = await client(keyed.base).call('GET', '/api/admin/me', undefined, { 'x-admin-email': OWNER_EMAIL })
-    expect(r.status).toBe(401)
-    expect(r.json.admin).toBeUndefined()
-  })
-
-  it('an absent x-admin-email with the right key is 400', async () => {
-    const r = await client(keyed.base).call('GET', '/api/admin/me', undefined, { 'x-admin-key': KEY })
-    expect(r.status).toBe(400)
-  })
-
-  it('a wrong key is still rate limited', async () => {
-    const c = client(limited.base)
-    const codes = []
-    for (let i = 0; i < 9; i++) codes.push((await c.call('GET', '/api/admin/me', undefined, { 'x-admin-key': 'x'.repeat(40), 'x-admin-email': OWNER_EMAIL })).status)
-    expect(codes).toContain(429)
-  })
-
-  it('a server without ADMIN_SERVICE_KEY refuses every key', async () => {
-    expect(await svcX(plain, OWNER_EMAIL).get('/api/admin/me')).toMatchObject({ status: 401, json: { code: 'bad_key' } })
-  })
-
-  it('records changes in the activity log under the email', async () => {
-    await svc(OWNER_EMAIL).post('/api/admin/rooms', { count: 1 })
-    expect((await svc(OWNER_EMAIL).get('/api/admin/activity')).json.activity[0]).toMatchObject({ admin_email: OWNER_EMAIL, action: 'room.add' })
-  })
-
-  it('is not rate limited per IP', async () => {
-    for (let i = 0; i < 12; i++) expect((await svcX(limited, OWNER_EMAIL).get('/api/admin/me')).status).toBe(200)
-    // without the key the same server does limit
-    const anon = client(limited.base)
-    const codes = []
-    for (let i = 0; i < 8; i++) codes.push((await anon.get('/api/admin/overview')).status)
-    expect(codes).toContain(429)
-  })
-})
-
-describe('serviceKeyWarning', () => {
-  it('warns about a short key and stays quiet for a long or missing one', () => {
-    expect(serviceKeyWarning('short-key')).toMatch(/only 9 characters; use at least 32/)
-    expect(serviceKeyWarning('x'.repeat(31))).not.toBeNull()
-    expect(serviceKeyWarning('x'.repeat(32))).toBeNull()
-    expect(serviceKeyWarning(undefined)).toBeNull()
-    expect(serviceKeyWarning('')).toBeNull()
+describe('rate limit', () => {
+  it('a valid admin key is never rate limited', async () => {
+    const limited = await startServer({ databaseUrl: url, adminServiceKey: KEY, rateLimitPerMinute: 2 })
+    try {
+      const get = (h: Record<string, string>) => client(limited.base).call('GET', '/api/admin/me', undefined, h)
+      for (let i = 0; i < 5; i++) expect((await get(H('viewer'))).status).toBe(200)
+      expect((await get(H('viewer', 'wrong'))).status).toBe(401) // a wrong key still counts as a normal caller
+      expect([(await get(H('viewer', 'wrong'))).status, (await get(H('viewer', 'wrong'))).status]).toContain(429)
+    } finally {
+      await limited.close()
+    }
   })
 })

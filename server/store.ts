@@ -104,7 +104,6 @@ export interface StoredRules {
 }
 
 export interface Actor {
-  id: number
   email: string
 }
 
@@ -627,7 +626,7 @@ export function createStore(sql: Sql) {
         if ((latest?.id ?? 0) !== baseVersion) throw new HttpError(409, 'The rules were changed by someone else. Reload and try again.')
         const [row] = await tx<{ id: number; created_at: Date }[]>`
           insert into race_config_revisions (rules, note, admin_id, admin_email)
-          values (${tx.json(rules as never)}, ${note.slice(0, 200)}, ${by.id}, ${by.email}) returning id, created_at`
+          values (${tx.json(rules as never)}, ${note.slice(0, 200)}, null, ${by.email}) returning id, created_at`
         return { rules, version: row.id, updatedAt: row.created_at.getTime() }
       })
     },
@@ -649,7 +648,7 @@ export function createStore(sql: Sql) {
     async log(by: Actor | null, action: string, target: string | null, detail: unknown = null) {
       await sql`
         insert into race_admin_log (admin_id, admin_email, action, target, detail)
-        values (${by?.id ?? null}, ${by?.email ?? null}, ${action}, ${target}, ${detail === null ? null : sql.json(detail as never)})`
+        values (null, ${by?.email ?? null}, ${action}, ${target}, ${detail === null ? null : sql.json(detail as never)})`
     },
 
     async activity(before: number | null, limit: number) {

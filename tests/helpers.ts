@@ -57,13 +57,12 @@ export function fakeAuth() {
 }
 
 /** The real app (API + static files) on a random local port, with the room engine off unless asked for. */
-export async function startServer(opts: { databaseUrl?: string; engine?: boolean; adminEmail?: string; auth?: ReturnType<typeof fakeAuth>; adminServiceKey?: string; adminPortalUrl?: string; rateLimitPerMinute?: number; platform?: FakePlatform } = {}) {
+export async function startServer(opts: { databaseUrl?: string; engine?: boolean; auth?: ReturnType<typeof fakeAuth>; adminServiceKey?: string; rateLimitPerMinute?: number; platform?: FakePlatform } = {}) {
   const api = createApi({
     databaseUrl: opts.databaseUrl,
     engine: opts.engine ?? false,
     simWorkers: 1,
     simDir: join(root, 'server', 'sim'),
-    adminEmail: opts.adminEmail,
     adminServiceKey: opts.adminServiceKey,
     platformUrl: opts.platform?.url,
     platformKey: opts.platform?.key,
@@ -74,7 +73,7 @@ export async function startServer(opts: { databaseUrl?: string; engine?: boolean
     log: () => {},
   })
   await api.ready
-  const server: Server = createServer(createApp(api, join(root, 'dist'), { rateLimitPerMinute: opts.rateLimitPerMinute ?? 0, adminServiceKey: opts.adminServiceKey, adminPortalUrl: opts.adminPortalUrl, hubOrigin: hubOriginOf(opts.databaseUrl, opts.platform?.url, opts.platform?.key) }))
+  const server: Server = createServer(createApp(api, join(root, 'dist'), { rateLimitPerMinute: opts.rateLimitPerMinute ?? 0, adminServiceKey: opts.adminServiceKey, hubOrigin: hubOriginOf(opts.databaseUrl, opts.platform?.url, opts.platform?.key) }))
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   return {

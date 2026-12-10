@@ -1,7 +1,6 @@
 import { defineConfig, loadEnv, type Plugin } from 'vite'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
-import { serviceKeyWarning } from './server/admins.ts'
 import { createApi } from './server/api.ts'
 import { databaseUrl } from './server/db.ts'
 
@@ -12,13 +11,12 @@ function gameApi(env: Record<string, string>): Plugin {
   return {
     name: 'game-api',
     configureServer(server) {
-      const keyWarning = serviceKeyWarning(env.ADMIN_SERVICE_KEY)
-      if (keyWarning) console.warn(`[admin] ${keyWarning}`)
+      const adminKey = env.ADMIN_SERVICE_KEY
+      if (adminKey && adminKey.length < 32) console.warn(`[admin] ADMIN_SERVICE_KEY is only ${adminKey.length} characters; use at least 32 random ones (e.g. openssl rand -hex 32)`)
       const api = createApi({
         databaseUrl: databaseUrl(env),
         engine: env.GAME_ENGINE !== 'off',
         simDir: resolve(root, 'server/sim'),
-        adminEmail: env.ADMIN_EMAIL || undefined,
         adminServiceKey: env.ADMIN_SERVICE_KEY || undefined,
         platformUrl: env.PLATFORM_URL || undefined,
         platformKey: env.PLATFORM_GAME_KEY || undefined,
@@ -27,19 +25,6 @@ function gameApi(env: Record<string, string>): Plugin {
       // A dev-server restart creates a new API; stop this one's rooms and database first.
       server.httpServer?.once('close', () => void api.close())
       server.middlewares.use((req, res, next) => {
-        // /admin and /admin/... moved to the Medusa admin, like the production server.
-        if (req.url && /^\/admin(\/|\?|#|$)/.test(req.url)) {
-          if (env.ADMIN_PORTAL_URL) {
-            res.statusCode = 302
-            res.setHeader('Location', env.ADMIN_PORTAL_URL)
-            res.end()
-          } else {
-            res.statusCode = 404
-            res.setHeader('Content-Type', 'text/plain; charset=utf-8')
-            res.end('The admin portal has moved to the Medusa admin.')
-          }
-          return
-        }
         // / and /ball-race (and /ball-race/...) are the marble race game; the query (e.g. ?mode=local) is kept.
         if (req.url && /^(\/|\/ball-race(\/[^?]*)?)(\?|$)/.test(req.url)) req.url = '/ball-race.html' + (req.url.match(/\?.*/)?.[0] ?? '')
         api(req, res).then((handled) => handled || next(), next)

@@ -26,8 +26,8 @@ beforeAll(async () => {
   room = String((await store.addRooms(1, { jackpot: 20_000 }))[0].id)
   // one long betting window, so every test runs in the same open round
   const { rules, version } = await store.rules()
-  await store.saveRules({ ...rules, bet_seconds: 120 }, version, 'test', { id: 0, email: 'test' } as never)
-  srv = await startServer({ databaseUrl: url, engine: true, adminEmail: 'owner@example.com', adminServiceKey: KEY })
+  await store.saveRules({ ...rules, bet_seconds: 120 }, version, 'test', { email: 'test' })
+  srv = await startServer({ databaseUrl: url, engine: true, adminServiceKey: KEY })
   for (let i = 0; ; i++) {
     const r = (await client(srv.base).get(`/api/game/rooms/${room}`)).json.room?.round
     if (r?.phase === 'betting') { round = r.id; break }
@@ -98,10 +98,4 @@ it('repeats the last settled bets, only while there are none', async () => {
 
 it('needs a player', async () => {
   for (const path of ['/bets', '/bets/double', '/bets/repeat']) expect((await call('POST', path, { round_id: round }, {})).status).toBe(401)
-})
-
-it("the admin's player page gets the picks", async () => {
-  await bet({ picks: ['moss', 'sol'] })
-  const r = await client(srv.base).call('GET', `/api/admin/players/${playerId}`, undefined, { 'x-admin-key': KEY, 'x-admin-email': 'owner@example.com' })
-  expect(r.json.bets[0]).toMatchObject({ ball: 'moss-sol', picks: ['moss', 'sol'] })
 })

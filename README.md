@@ -131,8 +131,6 @@ The game server has no admin pages. The team runs it from the **Medusa admin** d
 | **Viewer** | See everything, change nothing |
 
 - **`ADMIN_SERVICE_KEY`:** the shared secret the Medusa admin sends as `x-admin-key` (set the same long random value there, e.g. `openssl rand -hex 32`), with `x-admin-email` naming the team member it acts for. Unset, every admin request is refused (401 `bad_key`). Requests with the key skip the per-IP rate limit.
-- **`ADMIN_PORTAL_URL`:** where `/admin` redirects to (the Medusa admin's address). Unset, `/admin` is a 404 saying the portal has moved.
-- **First owner:** on a start with no admin accounts, the server makes `ADMIN_EMAIL` the owner.
 - **Adding a team member:** an owner adds them in the Medusa admin, or run `npm run admin -- add you@example.com [owner|admin|viewer] [name]`. They sign in at the Medusa admin with a Medusa account using that email. `npm run admin -- list` shows the team and `-- enable you@example.com` turns a disabled account back on.
 - **Protection:** the server checks the key (constant-time), then reads the team member by email on every request, so a role change or a disabled account takes effect at once. The last owner can't be demoted or disabled. Writes are JSON only. Players still sign in with Neon Auth; that is separate.
 

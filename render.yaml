@@ -26,14 +26,8 @@ services:
         sync: false
       - key: NEON_AUTH_JWKS_URL
         sync: false
-      # First start only: this email becomes the owner when there are no admins yet.
-      - key: ADMIN_EMAIL
-        sync: false
       # Shared secret for the Medusa admin dashboard calling /api/admin/* (set the same value there)
       - key: ADMIN_SERVICE_KEY
-        sync: false
-      # Where /admin redirects to: the Medusa admin dashboard's address
-      - key: ADMIN_PORTAL_URL
         sync: false
       # The public address (e.g. https://ball-race.onrender.com)
       - key: PUBLIC_URL

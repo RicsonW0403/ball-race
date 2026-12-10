@@ -5,7 +5,7 @@
 import type { IncomingMessage, ServerResponse, Server } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { extname, join, normalize, sep } from 'node:path'
-import { hasServiceKey } from './admins.ts'
+import { hasServiceKey } from './admin-auth.ts'
 import { clientIp, send } from './http.ts'
 import { createRateLimiter, type RateLimiter } from './ratelimit.ts'
 
@@ -24,8 +24,6 @@ export interface AppOptions {
   authUrl?: string
   /** ADMIN_SERVICE_KEY: a request carrying it (the Medusa admin, one shared address) isn't rate limited. */
   adminServiceKey?: string
-  /** ADMIN_PORTAL_URL: where /admin redirects to (the Medusa admin). Unset: a 404 saying it moved. */
-  adminPortalUrl?: string
   /** Platform mode: the games site's origin, allowed to frame the pages (see hubOriginOf). */
   hubOrigin?: string
 }
@@ -118,19 +116,6 @@ export function createApp(api: ApiHandler, dist: string, opts: AppOptions = {}) 
       if (path === null) {
         res.statusCode = 400
         res.end('Bad request')
-        return
-      }
-      // The admin portal moved to the Medusa admin.
-      if (path === '/admin' || path.startsWith('/admin/')) {
-        if (opts.adminPortalUrl) {
-          res.statusCode = 302
-          res.setHeader('Location', opts.adminPortalUrl)
-          res.end()
-        } else {
-          res.statusCode = 404
-          res.setHeader('Content-Type', 'text/plain; charset=utf-8')
-          res.end('The admin portal has moved to the Medusa admin.')
-        }
         return
       }
       // Pages: the marble race game at / and /ball-race; the old hub page answers everywhere else (until it is removed).

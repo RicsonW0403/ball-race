@@ -11,8 +11,7 @@
     "preview": "npm run build && npm start",
     "test": "npm run build:sim && vitest run",
     "typecheck": "tsc --noEmit",
-    "db": "node scripts/dev-db.ts",
-    "admin": "node scripts/admin.ts"
+    "db": "node scripts/dev-db.ts"
   },
   "dependencies": {
     "@neon/auth": "^0.8.2",

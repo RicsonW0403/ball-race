@@ -1,5 +1,5 @@
 # Local production check: `docker compose up --build`, then http://localhost:8787 and /admin.
-# Runs its own Postgres; your .env supplies ADMIN_EMAIL (the first owner) and NEON_AUTH_* (sign-in).
+# Runs its own Postgres; your .env supplies NEON_AUTH_* (sign-in).
 services:
   game:
     build: .
