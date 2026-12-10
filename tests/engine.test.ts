@@ -57,7 +57,7 @@ it('one engine per database; stopping voids and refunds the open round, then the
   await a.stop()
   expect((await store.round(open.round.id))!.phase).toBe('void')
   expect((await store.betsOf(open.round.id, player))[0]).toMatchObject({ status: 'refunded', amount: 5_000 })
-  // Task 5: the void leaves a race_payouts row for the 5_000
+  // (the bet was seeded without a slip, so the void owes no payout row; tests/payouts.test.ts voids real slips)
 
   await until(() => b.running)
   await bStarted

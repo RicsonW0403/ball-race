@@ -342,14 +342,26 @@ export function createStore(sql: Sql) {
           where id = ${input.roundId} and phase = 'racing' returning id`
         if (!claimed.length) return null
         const payouts = { payouts_pct: input.payoutsPct, exact_payouts_pct: input.exactPayoutsPct }
-        const bets = await tx<Bet[]>`select ${betCols} from race_bets where round_id = ${input.roundId} and status = 'open' order by id for update`
+        const bets = await tx<(Bet & { ref: string })[]>`select ${betCols}, ref from race_bets where round_id = ${input.roundId} and status = 'open' order by id for update`
         let returned = 0
-        const { paid: jackpotPaid } = jackpotSplit(input.jackpotPool, bets, input.jackpotWinner)
-        // Task 5: a race_payouts row (kind 'jackpot') for each of `shares`
+        const { paid: jackpotPaid, shares } = jackpotSplit(input.jackpotPool, bets, input.jackpotWinner)
+        // Owed money is rows here, in this transaction; the wallet worker credits them afterwards, each tx_id once.
+        const [{ ref: roundRef }] = await tx<{ ref: string }[]>`select ref from race_rounds where id = ${input.roundId}`
+        for (const [player, amount] of shares) {
+          if (amount > 0) {
+            await tx`
+              insert into race_payouts (tx_id, player_id, round_id, kind, amount, ref)
+              values (${`jackpot:${roundRef}:${player}`}, ${player}, ${input.roundId}, 'jackpot', ${amount}, ${`jackpot round ${input.roundId}`})`
+          }
+        }
         for (const b of bets) {
           const payout = Math.floor((b.amount * payoutPct(b.ball, input.order, payouts)) / 100)
           await tx`update race_bets set place = ${placeOf(b.ball, input.order)}, payout = ${payout}, status = ${payout > 0 ? 'won' : 'lost'} where id = ${b.id}`
-          // Task 5: a race_payouts row (kind 'win') when payout > 0
+          if (payout > 0) {
+            await tx`
+              insert into race_payouts (tx_id, player_id, round_id, kind, amount, ref)
+              values (${`win:${b.ref}`}, ${b.player_id}, ${input.roundId}, 'win', ${payout}, ${`win ${b.id}`})`
+          }
           returned += payout
         }
         await tx`
@@ -376,7 +388,13 @@ export function createStore(sql: Sql) {
         if (!claimed.length) return 0
         const bets = await tx<Bet[]>`
           update race_bets set status = 'refunded' where round_id = ${roundId} and status = 'open' returning ${betCols}`
-        // Task 5: a race_payouts row (kind 'void') for each of `bets`
+        // Each confirmed slip is owed its total back. A `debiting` slip is left alone: finishSlip makes it `late` (a
+        // refund) when its debit lands, because the round is no longer betting.
+        await tx`
+          insert into race_payouts (tx_id, player_id, round_id, kind, amount, ref)
+          select 'void:' || ref, player_id, round_id, 'void', total, ${`void round ${roundId}`}
+          from race_stakes where round_id = ${roundId} and status = 'confirmed' order by id
+          on conflict (tx_id) do nothing`
         return bets.length
       })
     },

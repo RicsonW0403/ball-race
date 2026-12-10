@@ -10,7 +10,8 @@
 //   GET    /api/game/rooms/:id/events        server-sent events: the room on every phase change
 //   GET    /api/game/rooms/:id/history       per-marble stats and recent rounds
 //   GET    /api/game/rounds/:id/recording    the race recording (gzipped binary)
-//   GET    /api/game/rounds/:id/mine         your bets in a round
+//   GET    /api/game/rounds/:id/mine         { player, balance, bets: { ball, picks, amount, status, payout, place }[] }; like /me it first
+//                                            credits what the player is owed (wallet.sweep, at most 3 s)
 //   POST   /api/game/rooms/:id/slips         { key, round_id, bets: { picks, amount (coins) }[] }  Confirm bet: one debit
 //                                            for the slip's total (wallet.ts). 200 { slip, balance, bets } confirmed;
 //                                            202 { slip } while the wallet is uncertain (poll GET /api/game/slips/:id);
@@ -34,6 +35,8 @@ const SLIP_KEY = /^[A-Za-z0-9_-]{8,64}$/
 const MAX_LINES = 64
 /** How long GET /api/game/slips/:id waits on a retry of a slip's debit before answering with its status as it is. */
 const SLIP_RETRY_WAIT_MS = 3_000
+
+const SWEEP_WAIT_MS = 3000
 
 export interface GameApiOptions {
   store: Store
@@ -104,6 +107,10 @@ export function createGameApi(opts: GameApiOptions) {
   /** The player's balance from the platform, or null when it can't be read. */
   const balanceOf = (playerId: string) => opts.platform.player(playerId).then((r) => r.balance, () => null)
 
+  /** Credit what the player is owed (and finish their slips) before their balance is read, but wait at most 3 s. */
+  const sweepFor = (playerId: string) =>
+    Promise.race([opts.wallet.sweep(playerId).catch(() => {}), new Promise<void>((r) => setTimeout(r, SWEEP_WAIT_MS).unref?.())])
+
   /** A slip's reply by its status: 200 confirmed, 202 still debiting, else the 400 that says why. */
   async function slipReply(res: ServerResponse, slip: Slip, playerId: string) {
     if (slip.status === 'debiting') return send(res, 202, { slip: { id: slip.id, status: slip.status } })
@@ -119,6 +126,7 @@ export function createGameApi(opts: GameApiOptions) {
 
     if (method === 'GET' && path === '/api/game/me') {
       const player = await currentPlayer(req, true)
+      await sweepFor(player.id)
       const balance = await opts.platform.player(player.id).then((r) => r.balance, () => null)
       return send(res, 200, { player: { id: player.id, name: player.name }, balance }), true
     }
@@ -251,9 +259,11 @@ export function createGameApi(opts: GameApiOptions) {
     }
     if (method === 'GET' && (p = match('/api/game/rounds/:id/mine', path))) {
       const player = await currentPlayer(req, true)
-      const bets = await store.betsOf(numId(p.id), player.id)
+      await sweepFor(player.id)
+      const [balance, bets] = await Promise.all([balanceOf(player.id), store.betsOf(numId(p.id), player.id)])
       return send(res, 200, {
         player: { id: player.id, name: player.name },
+        balance,
         bets: bets.map((b) => ({ ...publicBet(b), status: b.status, payout: b.payout, place: b.place })),
       }), true
     }

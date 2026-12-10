@@ -1,5 +1,6 @@
 // Bets and settlement against a real Postgres: the cases where a mistake would create or lose coins.
-// Task 5 turns the balance checks into race_payouts rows (the wallet is the platform's).
+// The wallet is the platform's: what a settlement owes a player is their race_payouts rows (the credits are tested in payouts.test.ts).
+// Bets here are seeded rows without slips, so a void owes nothing (payouts.test.ts voids real slips).
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { DEFAULT_COURSES } from '../server/courses.ts'
@@ -46,9 +47,8 @@ async function settle(round: number, number: number, extra: object = {}) {
   })
 }
 
-// Task 5: balances are the platform's now; these checks become race_payouts rows. Until then they are red.
-const START = 100_000
-const balance = async (_id: string): Promise<number> => NaN
+/** What the player is owed from settlement (their race_payouts rows): the wallet worker credits it (payouts.test.ts). */
+const owed = async (id: string): Promise<number> => Number((await sql`select coalesce(sum(amount), 0) as n from race_payouts where player_id = ${id}`)[0].n)
 
 describe('settlement', () => {
   it('pays by place and the jackpot once per backer, and only once', async () => {
@@ -67,10 +67,10 @@ describe('settlement', () => {
     }
     const totals = await store.settleRound(input)
     expect(totals).toMatchObject({ returned: 3000 + 1500 + 1100 + 3000, jackpotPaid: 1000, bets: 9 })
-    expect(await balance(a.id)).toBe(START - 7000 + 5600 + 500)
-    expect(await balance(b.id)).toBe(START - 2000 + 3000 + 500)
+    expect(await owed(a.id)).toBe(5600 + 500)
+    expect(await owed(b.id)).toBe(3000 + 500)
     expect(await store.settleRound(input)).toBeNull()
-    expect(await balance(a.id)).toBe(START - 7000 + 5600 + 500)
+    expect(await owed(a.id)).toBe(5600 + 500)
     const room = await store.room(roomId)
     expect(room).toMatchObject({ jackpot: 20_000, best_time_ms: 40_000, best_ball: 'ember', rounds_played: 6 })
   })
@@ -86,8 +86,8 @@ describe('settlement', () => {
     expect(await settle(one, 9, { jackpotPool: 1000, jackpotWinner: 'ember' })).toMatchObject({ jackpotPaid: 1000 })
     expect(await jackpots(one)).toEqual({ [a]: 100, [b]: 900 })
     expect((await store.round(one))!.jackpot_paid).toBe(1000)
-    expect(await balance(a)).toBe(START - 1000 + 3000 + 100)
-    expect(await balance(b)).toBe(START - 14_000 + 27_000 + 5500 + 900)
+    expect(await owed(a)).toBe(3000 + 100)
+    expect(await owed(b)).toBe(27_000 + 5500 + 900)
     const two = await newRound(10)
     for (const id of [a, b, c]) await bet(id, two, 'ember', 1000)
     expect(await settle(two, 10, { jackpotPool: 100, jackpotWinner: 'ember' })).toMatchObject({ jackpotPaid: 99 })
@@ -153,7 +153,7 @@ describe('settlement', () => {
     await bet(player.id, round, 'moss', 5000)
     expect(await store.voidRound(round)).toBe(1)
     expect(await store.voidRound(round)).toBe(0)
-    expect(await balance(player.id)).toBe(START)
+    expect(await owed(player.id)).toBe(0)
     expect(await store.markPhase(round, ['betting'], 'closed')).toBe(false)
   })
 
@@ -183,8 +183,8 @@ describe('correct result bets', () => {
     await bet(b.id, round, 'ember-riptide', 1000)
     const totals = await settle(round, 21, { jackpotPool: 500, jackpotWinner: 'ember' })
     expect(totals).toMatchObject({ returned: 3000 + 20_000 + 0 + 4_000_000 + 20_000, jackpotPaid: 500, bets: 5 })
-    expect(await balance(a.id)).toBe(START - 4000 + 3000 + 20_000 + 4_000_000 + 500)
-    expect(await balance(b.id)).toBe(START - 1000 + 20_000)
+    expect(await owed(a.id)).toBe(3000 + 20_000 + 4_000_000 + 500)
+    expect(await owed(b.id)).toBe(20_000)
     const rows = Object.fromEntries((await store.betsOf(round, a.id)).map((r) => [r.ball, r]))
     expect(rows['ember']).toMatchObject({ place: 1, status: 'won', payout: 3000 })
     expect(rows['ember-riptide']).toMatchObject({ place: null, status: 'won', payout: 20_000 })
@@ -196,7 +196,7 @@ describe('correct result bets', () => {
     const two = await newRound(23)
     await bet(player.id, two, 'moss-sol-jam', 5000)
     expect(await store.voidRound(two)).toBe(1)
-    expect(await balance(player.id)).toBe(START)
+    expect(await owed(player.id)).toBe(0)
   })
 })
 

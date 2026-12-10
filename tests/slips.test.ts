@@ -83,7 +83,7 @@ it('confirm makes one debit slip:<ref> and merges into confirmed bets', async ()
   const body = await r.json()
   expect(body.slip.status).toBe('confirmed'); expect(body.balance).toBe(10_000 - 1_700)
   expect(body.bets).toEqual(expect.arrayContaining([{ ball: 'moss', picks: ['moss'], amount: 1500 }]))
-  expect(fake.moves).toEqual([expect.objectContaining({ kind: 'debit', amount: 1700, tx_id: expect.stringMatching(/^slip:[0-9a-f]{32}$/), ref: `bet ${body.slip.id}` })])
+  expect(fake.moves.filter((m) => m.player_id === ann.id)).toEqual([expect.objectContaining({ kind: 'debit', amount: 1700, tx_id: expect.stringMatching(/^slip:[0-9a-f]{32}$/), ref: `bet ${body.slip.id}` })])
 }, 120_000)
 it('same key confirms once', async () => {
   await bettingWindow()
@@ -125,7 +125,7 @@ it('a bad slip is 400 bad_slip with no debit', async () => {
   // a short key is refused before the lines are read
   const short = await confirm(ann, { key: 'short', bets: [{ picks: ['moss'], amount: 1 }] })
   expect(await short.json()).toEqual({ code: 'bad_slip', error: 'key must be 8 to 64 letters, digits, "_" or "-"' })
-  expect(fake.moves).toEqual([])
+  expect(fake.moves.filter((m) => m.player_id === ann.id)).toEqual([])
 }, 120_000)
 it('lost debit reply is retried once', async () => {
   await bettingWindow()
@@ -152,7 +152,7 @@ it('late debit is refunded, never raced', async () => {
   await waitForPhase(room, 'racing')             // betting closes meanwhile
   await api.wallet!.sweep()                      // the debit now succeeds after close → late + refund
   await api.wallet!.sweep()                      // the refund credit is paid
-  const credits = fake.moves.filter((m) => m.kind === 'credit')
+  const credits = fake.moves.filter((m) => m.kind === 'credit' && m.player_id === ann.id)
   expect(credits).toEqual([expect.objectContaining({ tx_id: expect.stringMatching(/^refund:/), amount: 1000, ref: `refund ${id}` })])
   expect((await (await get(base, `/api/game/slips/${id}`, ann.headers)).json()).slip).toEqual({ id, status: 'late', total: 1000 })
   expect(await dbStore.betsOf(roundId, ann.id)).toEqual([]) // nothing raced for ann in the slip's round
@@ -168,7 +168,7 @@ it("a Confirm whose own debit lands after betting closed answers 400 betting_clo
   expect(slip.status).toBe('late')
   expect(await dbStore.betsOf(slip.round_id, ann.id)).toEqual([])
   await api.wallet!.idle()                       // the refund is paid straight away
-  expect(fake.moves).toEqual([
+  expect(fake.moves.filter((m) => m.player_id === ann.id)).toEqual([
     expect.objectContaining({ kind: 'debit', amount: 1000, ref: `bet ${slip.id}` }),
     expect.objectContaining({ kind: 'credit', amount: 1000, tx_id: expect.stringMatching(/^refund:[0-9a-f]{32}$/), ref: `refund ${slip.id}` }),
   ])

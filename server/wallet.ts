@@ -6,7 +6,8 @@
 //                anything else (no reply, a lost reply, a 5xx, any other refusal) → stays `debiting`, logged, retried
 //                by the sweep on the same tx id: the platform is idempotent on tx_id, so a retry never charges twice.
 //              after the debit: store.finishSlip → `confirmed` (still betting) or `late` (a `refund:<ref>` payout).
-// A payout (race_payouts): `pending` → credit its tx_id, amount and ref → `paid`. Any failure leaves it `pending`.
+// A payout (race_payouts): `pending` → credit its tx_id, amount and ref → `paid`. Any failure leaves it `pending`, bumps
+// `attempts` and sets `last_error`; a refusal that means a wrong id or key (tx_conflict, no_player, ...) is logged `[wallet] LOUD`.
 //
 // One wallet call is in flight per row in this process (the `inflight` maps), and every status change is conditional
 // on the status it leaves, so two servers (a deploy overlap) can't move a row twice either.
@@ -21,6 +22,8 @@ import type { SlipStatus, Store } from './store.ts'
 export const SWEEP_MS = 10_000
 /** Rows a full sweep moves at once. */
 const BATCH = 10
+/** Refusals that point at a wrong id or key rather than a passing fault. */
+const LOUD_CODES = new Set(['tx_conflict', 'no_player', 'bad_request', 'bad_game_key'])
 
 export interface Wallet {
   /** Debit a slip (if it is still `debiting`) and finish it; resolves to its status afterwards. */
@@ -59,7 +62,9 @@ export function createWallet(o: { sql: Sql; store: Store; platform: Platform; lo
         if (await store.rejectSlip(id)) return 'rejected'
         return (await store.slip(id))!.status // another server moved it meanwhile
       }
-      log(`[wallet] debit for slip ${id} (player ${s.player_id}) failed, will retry:`, why(err))
+      // a refusal that retrying can't fix needs a person to look: say so loudly (it is still retried, in case it was a fault on the platform's side)
+      const loud = err instanceof PlatformError && LOUD_CODES.has(err.code)
+      log(`[wallet]${loud ? ' LOUD' : ''} debit for slip ${id} (player ${s.player_id}) failed, will retry:`, why(err))
       return 'debiting'
     }
     const status = await store.finishSlip(id)
@@ -89,15 +94,16 @@ export function createWallet(o: { sql: Sql; store: Store; platform: Platform; lo
     const [p] = await sql<{ id: number; tx_id: string; player_id: string | null; amount: number; ref: string; status: string }[]>`
       select id, tx_id, player_id, amount, ref, status from race_payouts where id = ${id}`
     if (!p || p.status !== 'pending') return
-    if (!p.player_id) {
-      log(`[wallet] payout ${id} (${p.tx_id}) has no player; left pending`)
-      return
+    const failed = async (error: string, loud: boolean, msg: string) => {
+      await sql`update race_payouts set attempts = attempts + 1, last_error = ${error.slice(0, 500)} where id = ${id} and status = 'pending'`
+      log(`[wallet]${loud ? ' LOUD' : ''} ${msg}`)
     }
+    if (!p.player_id) return failed('no player', true, `payout ${id} (${p.tx_id}) has no player; left pending`)
     try {
       await platform.credit({ playerId: p.player_id, txId: p.tx_id, amount: p.amount, ref: p.ref })
     } catch (err) {
-      log(`[wallet] credit ${p.tx_id} (payout ${id}, player ${p.player_id}) failed, will retry:`, why(err))
-      return
+      const loud = err instanceof PlatformError && LOUD_CODES.has(err.code)
+      return failed(String(why(err)), loud, `credit ${p.tx_id} (payout ${id}, player ${p.player_id}) failed, will retry: ${why(err)}`)
     }
     await sql`update race_payouts set status = 'paid', paid_at = now() where id = ${id} and status = 'pending'`
   }
