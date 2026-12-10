@@ -2,7 +2,7 @@
 // (remote.js loads three.js and the DOM, so launchFrom lives in src/launch.js and remote.js re-exports it.)
 import { describe, expect, it } from 'vitest'
 // @ts-expect-error plain JS module
-import { launchFrom, SESSION_KEY } from '../src/launch.js'
+import { dropToken, launchFrom, modeOf, SESSION_KEY, storedToken, storeToken } from '../src/launch.js'
 // @ts-expect-error plain JS module
 import { closeToHub, inHub, notifyBalance } from '../src/hub-bridge.js'
 
@@ -30,5 +30,29 @@ describe('client mode', () => {
     const framed = { parent: { postMessage: (m: unknown, o: string) => sent.push([m, o]) } } as any
     notifyBalance(null as any, framed); closeToHub('not a url', framed)
     expect(sent).toEqual([])
+  })
+
+  it('modeOf: the game in platform mode, unavailable when the platform has no game, local only without the platform', () => {
+    expect(modeOf({ platform: true, game: true }, '')).toBe('remote')
+    expect(modeOf({ platform: true, game: false }, '?launch=abc')).toBe('unavailable')
+    expect(modeOf({ platform: false, game: false }, '')).toBe('local')
+    expect(modeOf(null, '')).toBe('local')   // no server (a static preview)
+    expect(modeOf({ platform: true, game: true }, '?mode=local')).toBe('local')
+  })
+
+  it('the session token is kept even when storage is blocked', () => {
+    const store = new Map<string, string>()
+    const ok = { localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) } }
+    expect(storeToken('t1', ok)).toBe(true)
+    expect(storedToken(ok)).toBe('t1')
+    dropToken('other', ok); expect(storedToken(ok)).toBe('t1')   // a newer session (another tab) stays
+    dropToken('t1', ok); expect(storedToken(ok)).toBe(null)
+    const throwing = { localStorage: { getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') }, removeItem() { throw new Error('blocked') } } }
+    const denied = { get localStorage(): never { throw new Error('SecurityError') } }
+    for (const w of [throwing, denied]) {
+      expect(storeToken('t2', w)).toBe(false)
+      expect(storedToken(w)).toBe(null)
+      expect(() => dropToken('t2', w)).not.toThrow()
+    }
   })
 })

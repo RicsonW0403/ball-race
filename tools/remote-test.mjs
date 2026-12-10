@@ -2,14 +2,17 @@
 // a throwaway Postgres, with its wallet on the fake platform (tests/fake-platform.ts), driven by headless Chromium.
 //   - the page opens from ?launch=, greets the player, and the token is gone from the address;
 //   - two taps leave nothing debited; Confirm bet makes one debit and the balance updates; a Confirm whose reply is
-//     lost is sent again under its key and debited once;
+//     lost is sent again under its key and debited once, and one with no answer at all is settled under its key
+//     before a changed slip goes under a new one;
+//   - a joiner mid-race (whose bets request never answers) is at the same race time; a reload mid-race shows the bets;
 //   - the race plays back in step with the server's clock; the unconfirmed slip is dropped when betting closes;
 //   - the results balance matches the fake's;
 //   - no session shows the open-from-hub screen: a reload without ?launch= keeps the session, but a used launch in a
 //     fresh browser, a dead stored session, or a session replaced by a launch elsewhere shows #open-from-hub;
 //   - framed in a page on the hub's origin: a Confirm the wallet answers late shows "Confirming…", then posts
 //     hub:balance; home posts hub:close; the frame never navigates; framed without a session, the open-from-hub
-//     button posts hub:close too.
+//     button posts hub:close too;
+//   - platform mode with the rooms not running: "unavailable" (never demo coins), the launch unused and gone.
 // Usage: npm run build && node tools/remote-test.mjs [shotsPrefix]   (serves on port 5199; Chromium from CHROME_PATH)
 import { chromium } from 'playwright';
 import EmbeddedPostgres from 'embedded-postgres';
@@ -45,11 +48,15 @@ const admin = postgres(`postgres://test:test@localhost:${pgPort}/postgres`, { on
 await admin.unsafe('create database race');
 await admin.end();
 const databaseUrl = `postgres://test:test@localhost:${pgPort}/race`;
-// a 30 s betting window, so a slow headless page has time to tap and confirm (saved before the rooms start)
+// a 40 s betting window, so a slow headless page has time for the checks in one round, and one room on the Long track,
+// so a second headless page can load before its race is over (both saved before the rooms start)
 {
   const sql = connect(databaseUrl);
   await migrate(sql);
-  await createStore(sql).saveRules({ ...DEFAULT_RULES, bet_seconds: 30 }, 0, 'remote-test', { email: 'remote-test@example.com' });
+  const store = createStore(sql);
+  await store.saveRules({ ...DEFAULT_RULES, bet_seconds: 40 }, 0, 'remote-test', { email: 'remote-test@example.com' });
+  const [room] = await store.addRooms(1, { jackpot: DEFAULT_RULES.jackpot_base });
+  await store.updateRoom(room.id, { track: 'long' });
   await sql.end();
 }
 const fake = await startFakePlatform();
@@ -105,7 +112,7 @@ try {
   if (shots) await a.screenshot({ path: `${shots}_lobby.png` });
 
   // ---------- taps, Confirm ----------
-  const roomId = await bettingRoom(20);
+  const roomId = await bettingRoom(30);
   await a.click(`.room-card[data-id="${roomId}"]`);
   await a.waitForSelector('#bet-panel.on', { timeout: 20000 });
   await until(a, () => __game.round && __game.view.round.phase === 'betting', 10000);
@@ -132,18 +139,64 @@ try {
   check('a Confirm whose reply is lost is sent again with its key and debited once', resent.posts === 2 && JSON.stringify(resent.debits) === '[8000,1000]'
     && resent.fake === 91_000 && resent.shown === 91_000, resent);
 
+  // a Confirm that gets no answer at all (the server got it), then one more chip and Confirm again: the first press is
+  // settled under its own key before a new key is used, so its chips are debited once
+  await a.evaluate(() => { __game.resendForMs = 1500; });
+  let reached = 0, cut = true;
+  await a.route('**/slips', async r => { if (!cut) return r.continue(); if (!reached++) await r.fetch(); return r.abort(); });
+  await a.click('.ball[data-id="riptide"]');
+  await a.click('#bet-actions .confirm');
+  await until(a, () => __game.round.unsure && !__game.round.confirming, 15000);
+  const unknown = { debits: debitsOf(ada).length, slip: await a.evaluate(() => __game.betSlip.bets) };
+  cut = false;
+  await a.click('.ball[data-id="riptide"]');
+  await a.click('#bet-actions .confirm');
+  await until(a, () => !__game.round.unsure && !__game.round.confirming && !__game.betSlip.total(), 15000);
+  await a.unroute('**/slips');
+  await a.evaluate(() => { __game.resendForMs = 30000; });
+  const settled = { unknown, debits: debitsOf(ada).map(m => m.amount), riptide: await a.evaluate(() => __game.round.bets.riptide), fake: fake.balance(ada), shown: await a.evaluate(() => __game.balance) };
+  check('a Confirm with no answer, then a changed slip: the first press is settled under its key, its chips debited once',
+    unknown.debits === 3 && unknown.slip.riptide === 10 && JSON.stringify(settled.debits) === '[8000,1000,1000,1000]' && settled.riptide === 30
+    && settled.fake === 89_000 && settled.shown === 89_000, settled);
+
   // ---------- close: the unconfirmed slip is dropped ----------
   await a.click('.ball[data-id="sol"]');
   check('a tap after Confirm goes on the slip', await a.evaluate(() => __game.betSlip.bets.sol === 10), null);
   await until(a, () => __game.view.round.phase !== 'betting', 40000);
   await sleep(300);
   const closed = { slip: await a.evaluate(() => __game.betSlip.total()), bets: await a.evaluate(() => __game.round.bets), debits: debitsOf(ada).length };
-  check('the slip is discarded at close', closed.slip === 0 && closed.bets.sol === 20 && closed.debits === 2, closed);
+  check('the slip is discarded at close', closed.slip === 0 && closed.bets.sol === 20 && closed.debits === 4, closed);
 
   // ---------- race, results ----------
   await until(a, () => __game.race.state === 'racing' && __game.race.time > 3, 90000);
   const sync = await a.evaluate(() => { const r = __game.view.round; return { t: __game.race.time, expected: (Date.now() + __game.offset - r.race_starts_at) / 1000 }; });
   check('playback in step with the server clock (±0.5 s)', Math.abs(sync.t - sync.expected) < 0.5, sync);
+  if (shots) await a.screenshot({ path: `${shots}_race.png` });
+
+  // a second player joins mid-race, and the request for their bets never answers
+  const cy = fake.addPlayer('Cy', 10_000);
+  const j = await page();
+  let held = 0;
+  await j.route(`**/api/game/rooms/${roomId}`, () => { held++; });
+  await j.goto(`${BASE}/?launch=${fake.launch(cy)}#room=${roomId}`);
+  await until(j, () => window.__game?.race?.state === 'racing' && __game.race.time > 1, 40000).catch(() => {});
+  const joined = { held, state: await j.evaluate(() => window.__game?.race?.state) };
+  check('a bets request that never answers does not keep the race off the screen', joined.held === 1 && joined.state === 'racing', joined);
+  const [ta, tb] = await Promise.all([a.evaluate(() => __game.race.time), j.evaluate(() => __game.race.time)]);
+  check('a joiner mid-race is at the same race time (±0.5 s)', Math.abs(ta - tb) < 0.5, { ta, tb });
+  await j.close();   // (two pages rendering in software are too slow for what is left of the race)
+
+  // reloading mid-race: the race screen waits for the bets (for a moment) when they come after the recording
+  let served;
+  const recordingServed = new Promise(done => { served = done; });
+  await a.route('**/api/game/rounds/*/recording', async r => { const response = await r.fetch(); await r.fulfill({ response }); served(); });
+  await a.route(`**/api/game/rooms/${roomId}`, async r => { await recordingServed; await r.continue(); });
+  await a.reload();
+  await a.waitForSelector('.standings .st', { state: 'attached', timeout: 90000 });
+  const marked = await a.evaluate(() => ({ me: [...document.querySelectorAll('.standings .st.me')].map(e => e.dataset.id).sort(), bets: Object.keys(__game.round.bets).sort() }));
+  check('after a reload mid-race the bets are shown', marked.bets.length === 7 && JSON.stringify(marked.me) === JSON.stringify(marked.bets), marked);
+  await a.unroute(`**/api/game/rooms/${roomId}`);
+  await a.unroute('**/api/game/rounds/*/recording');
   await a.waitForSelector('#results.on .res-panel', { timeout: 120000 });
   if (shots) await a.screenshot({ path: `${shots}_results.png` });
   let res;
@@ -152,7 +205,7 @@ try {
     if (res.shown === res.fake && res.credits) break;
     await sleep(200);
   }
-  check('the results balance matches the fake', res.shown === res.fake && res.credits > 0 && res.fake > 91_000, res);
+  check('the results balance matches the fake', res.shown === res.fake && res.credits > 0 && res.fake > 89_000, res);
 
   // ---------- no session ----------
   await a.reload();
@@ -224,6 +277,37 @@ try {
   check('framed without a session: the open-from-hub button posts hub:close and the frame stays',
     JSON.stringify(none.got) === JSON.stringify([{ type: 'hub:close', origin: BASE }]) && !!none.frame && none.top === hubPage, none);
   if (shots) await n.screenshot({ path: `${shots}_framed_no_session.png` });
+
+  // platform mode with the rooms not running (a second server on the same database, its engine off: game false):
+  // never demo coins inside the hub, but "unavailable", the launch token unused and gone, and framed, hub:close
+  const down = createApi({ databaseUrl, engine: false, simDir: join(root, 'server', 'sim'), platformUrl: fake.url, platformKey: fake.key, log: () => {} });
+  await down.ready;
+  const downServer = createServer(createApp(down, join(root, 'dist'), { rateLimitPerMinute: 0, hubOrigin: hubOriginOf(databaseUrl, fake.url, fake.key) }));
+  await new Promise(r => downServer.listen(0, r));
+  const DOWN = `http://localhost:${downServer.address().port}`;
+  try {
+    const status = await (await fetch(`${DOWN}/api/status`)).json();
+    const dctx = await browser.newContext({ viewport: { width: 420, height: 840 } });
+    const dee = fake.addPlayer('Dee', 10_000), dLaunch = fake.launch(dee);
+    await dctx.route(`${fake.url}/play/**`, r => r.fulfill({ contentType: 'text/html', body: frameHtml(`${DOWN}/?launch=${dLaunch}`) }));
+    const u = await page(dctx);
+    await u.goto(hubPage);
+    let uf;
+    for (let i = 0; i < 100 && !(uf = u.frames().find(x => x.url().startsWith(DOWN))); i++) await sleep(100);
+    await uf.waitForSelector('#open-from-hub:not([hidden])', { timeout: 30000 });
+    const shown = await uf.evaluate(() => ({ text: document.querySelector('#hub-msg').textContent, url: location.href, local: !!window.__game, panel: document.querySelector('#bet-panel').classList.contains('on') }));
+    await uf.click('#to-hub');
+    await sleep(500);
+    const redeemed = await (await fetch(`${BASE}/api/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ launch: dLaunch }) })).status;
+    const unavailable = { status: { platform: status.platform, game: status.game }, shown, got: await messages(u), redeemed };
+    check('platform without the rooms running: "unavailable", not demo coins; the launch is unused and gone; framed, the button posts hub:close',
+      status.platform === true && status.game === false && /unavailable/.test(shown.text) && !shown.url.includes('launch') && !shown.local && !shown.panel
+      && redeemed === 200 && JSON.stringify(unavailable.got) === JSON.stringify([{ type: 'hub:close', origin: DOWN }]) && u.frames().some(x => x.url().startsWith(DOWN)), unavailable);
+  } finally {
+    downServer.closeAllConnections();
+    await new Promise(r => downServer.close(r));
+    await down.close();
+  }
 
   check('no page errors', !errs.length, errs);
 } catch (e) {

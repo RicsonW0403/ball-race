@@ -17,7 +17,7 @@ import { jackpotShare, picksOf, selectionKey } from '../server/bets.ts';
 import { race, picker, betSlip, marblesOf, singlesOf, sequencesOf, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
   renderResults as drawResults, hideResults, setNextIn, flashBalance, wireChrome, jackpotIcon } from './app.js';
 import { closeOnClick, closeToHub, inHub, notifyBalance } from './hub-bridge.js';
-import { launchFrom, SESSION_KEY } from './launch.js';
+import { dropToken, launchFrom, SESSION_KEY, storedToken, storeToken } from './launch.js';
 
 export { launchFrom, SESSION_KEY };
 
@@ -26,7 +26,7 @@ const trackSeconds = id => TRACKS[id] ? `${TRACKS[id].seconds[0]}–${TRACKS[id]
 
 const POLL_MS = 1000;           // a slip waiting on the wallet is asked about every second ...
 const POLL_FOR_MS = 30_000;     // ... for 30 s at most
-const RESEND_FOR_MS = 30_000;   // a Confirm that got no answer is sent again (same key) for 30 s at most
+let resendForMs = 30_000;       // a Confirm that got no answer is sent again (same key) for 30 s at most
 
 let HUB = null;                 // the games site's address (GET /api/status → hub)
 let token = null;               // the game session (x-session-token)
@@ -86,7 +86,7 @@ function noSession() {
   ended = true;
   leaveRoom();
   closeHistory();
-  if (localStorage.getItem(SESSION_KEY) === token) localStorage.removeItem(SESSION_KEY);   // (not a newer tab's session)
+  dropToken(token);   // (not a newer tab's session)
   token = null;
   $('#lobby').classList.remove('on');
   $('#back-btn').hidden = true;
@@ -297,7 +297,7 @@ function confirmed(mine, res, totalCents) {
 // Sends the slip under `key`. A request that gets no answer (or a 5xx) is sent again with the same key, which the
 // server answers with the slip it made the first time, so the slip is never debited twice.
 async function sendSlip(roomId, body) {
-  const end = Date.now() + RESEND_FOR_MS;
+  const end = Date.now() + resendForMs;
   for (let wait = 500; ; wait = Math.min(wait * 2, 4000)) {
     try {
       return await api(`/api/game/rooms/${roomId}/slips`, { method: 'POST', body });
@@ -308,54 +308,97 @@ async function sendSlip(roomId, body) {
   }
 }
 
+// Takes `bets` ({ key: coins }) off the slip, as far as the slip still has them.
+function takeOff(bets) {
+  const left = { ...betSlip.bets };
+  for (const [key, coins] of Object.entries(bets)) {
+    const rest = (left[key] || 0) - coins;
+    if (rest > 0) left[key] = rest; else delete left[key];
+  }
+  betSlip.fill(left);
+}
+
+// Confirm bet. A press whose answer never came (rs.unsure: its key, body and chips) is settled first: sent again
+// under its own key with its own body (the server answers a known key with the slip that key made, whatever the
+// body), and its chips come off the slip if it went through. Only once its outcome is known does the rest of the
+// slip go under a new key, so chips are never debited twice, however the slip was changed in between.
 async function confirmBets() {
   if (!slipOpen() || !betSlip.total()) return false;
-  const mine = rs, r = view.round, roomId = view.id;
-  const lines = betSlip.lines(), drafted = { ...betSlip.bets }, total = betSlip.total();
-  const sig = JSON.stringify(lines);
-  // a key per press; but a press whose outcome was never known sends the same chips under its key again
-  const key = mine.unsure?.sig === sig ? mine.unsure.key : crypto.randomUUID();
-  mine.confirming = { key, total };
+  const mine = rs;
+  mine.confirming = { total: betSlip.total() };
   sfx.chip(); renderBetPanel();
+  try {
+    if (mine.unsure && !(await settleUnsure(mine))) return false;
+    if (rs !== mine || view?.round?.phase !== 'betting') return false;
+    if (!betSlip.total()) return true;   // the earlier press was all there was, and it went through
+    return await sendNew(mine);
+  } finally {
+    if (rs === mine) { mine.confirming = null; renderBetPanel(); }
+  }
+}
+
+// The earlier unanswered press, sent again. True once its outcome is known (and its chips are off the slip if it
+// went through); false while there is still no answer.
+async function settleUnsure(mine) {
+  const u = mine.unsure;
   let res;
   try {
-    res = await sendSlip(roomId, { key, round_id: r.id, bets: lines });
+    res = await sendSlip(u.roomId, u.body);
   } catch (e) {
-    if (rs !== mine) return false;
-    mine.confirming = null;
-    if (e.code === 'no_session') return false;
+    if (e.code === 'network' || e.status >= 500 || e.code === 'no_session') {
+      if (e.code !== 'no_session' && rs === mine) note("Still no answer about your last bet from the game server. Try again", 4000);
+      return false;
+    }
+    mine.unsure = null;   // refused (not enough coins, betting closed ...): those chips were never staked
+    return true;
+  }
+  mine.unsure = null;
+  if (rs === mine) takeOff(u.bets);
+  if (res.slip.status === 'confirmed') confirmed(mine, res, u.total * 100);
+  else { mine.pending.set(String(res.slip.id), u.total * 100); pollSlip(mine, res.slip.id); }
+  return true;
+}
+
+// The slip under a new key: one debit for its total.
+async function sendNew(mine) {
+  const r = view.round, roomId = view.id;
+  const lines = betSlip.lines(), drafted = { ...betSlip.bets }, total = betSlip.total();
+  const key = crypto.randomUUID();
+  const body = { key, round_id: r.id, bets: lines };
+  mine.confirming = { key, total };
+  renderBetPanel();
+  let res;
+  try {
+    res = await sendSlip(roomId, body);
+  } catch (e) {
+    if (rs !== mine || e.code === 'no_session') return false;
     if (e.code === 'network' || e.status >= 500) {
-      mine.unsure = { key, sig };
+      // its outcome is unknown: the next Confirm settles it before anything else is sent
+      mine.unsure = { key, roomId, body, bets: drafted, total };
       note("Couldn't confirm your bet (no answer from the game server). Try again", 4000);
       refreshRoom(mine);   // (it may have gone through: show the bets the server has)
     } else {
       if (e.code === 'insufficient_balance') flashBalance();
       note(e.message, 3500);   // insufficient_balance, over_limit and bad_slip keep the slip; betting_closed drops it
     }
-    renderBetPanel();
     return false;
   }
   if (rs !== mine) {   // left the room meanwhile: the debit still counts
     if (res.slip.status === 'confirmed') confirmed(mine, res, total * 100); else pollSlip(mine, res.slip.id);
     return false;
   }
-  mine.unsure = null;
+  betSlip.clear();
   if (res.slip.status === 'confirmed') {
-    mine.confirming = null;
-    betSlip.clear();
     confirmed(mine, res, total * 100);
     return true;
   }
   // 202: the wallet hasn't answered yet. The slip is now "Confirming…" until it does (asked every second, 30 s at most).
-  betSlip.clear();
   mine.pending.set(String(res.slip.id), total * 100);
   renderBetPanel();
   const status = await pollSlip(mine, res.slip.id);
   if (rs !== mine) return false;
-  mine.confirming = null;
   // refused by the wallet: the chips go back on the slip (while betting is open) to change and try again
   if (status === 'rejected' && view?.round?.phase === 'betting' && !betSlip.total()) betSlip.fill(drafted);
-  renderBetPanel();
   return status === 'confirmed';
 }
 
@@ -502,6 +545,7 @@ export async function startRemote({ hub }) {
   window.__game = {
     mode: 'remote', race, enterRoom, showLobby, placeBet, placeExact, doubleBets, rebet, clearBets, confirmBets, picker, betSlip,
     me: () => api('/api/game/me'), get ended() { return ended; },
+    get resendForMs() { return resendForMs; }, set resendForMs(ms) { resendForMs = ms; },   // (tests: shorter resends)
     get player() { return player; }, get balance() { return balance; }, get view() { return view; }, get round() { return rs; }, get offset() { return offset; },
   };
 
@@ -512,14 +556,15 @@ export async function startRemote({ hub }) {
     history.replaceState(null, '', location.pathname + rest + location.hash);
     try {
       const s = await startSession(launch);
-      localStorage.setItem(SESSION_KEY, s.token);
+      token = s.token;      // kept in memory first: storage may be blocked in the hub's frame
+      storeToken(s.token);
     } catch (e) {
       if (e.code !== 'bad_launch') {
         return showError(e.code === 'unreachable' ? `Can't reach MINI GAMES right now (${e.message}). Try again in a moment.` : e.message);
       }
     }
   }
-  token = localStorage.getItem(SESSION_KEY);
+  token ??= storedToken();
   if (!token) return noSession();
   try {
     const me = await api('/api/game/me');
