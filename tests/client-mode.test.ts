@@ -2,7 +2,7 @@
 // (remote.js loads three.js and the DOM, so launchFrom lives in src/launch.js and remote.js re-exports it.)
 import { describe, expect, it } from 'vitest'
 // @ts-expect-error plain JS module
-import { dropToken, launchFrom, modeOf, SESSION_KEY, storedToken, storeToken } from '../src/launch.js'
+import { dropToken, launchFrom, modeOf, SESSION_KEY, storedToken, storeToken, unavailableLink } from '../src/launch.js'
 // @ts-expect-error plain JS module
 import { closeToHub, inHub, notifyBalance } from '../src/hub-bridge.js'
 
@@ -38,7 +38,16 @@ describe('client mode', () => {
     expect(modeOf({ platform: true, game: false }, { framed: true })).toBe('unavailable')
     expect(modeOf({ platform: true, game: false })).toBe('unavailable')
     expect(modeOf({ platform: false, game: false })).toBe('local')
-    expect(modeOf({ platform: false, game: false }, { framed: true, hasLaunch: true })).toBe('local')
+  })
+
+  it('modeOf: inside the hub (framed or launched) the page is never local: only the running game, else unavailable', () => {
+    for (const where of [{ framed: true }, { hasLaunch: true }, { framed: true, hasLaunch: true }]) {
+      expect(modeOf({ platform: true, game: true }, where)).toBe('remote')
+      expect(modeOf({ platform: false, game: false }, where)).toBe('unavailable')   // a platform deploy whose database is down
+      expect(modeOf({ platform: true, game: false }, where)).toBe('unavailable')
+      expect(modeOf({ ok: false }, where)).toBe('unavailable')
+      expect(modeOf(null, where)).toBe('unavailable')
+    }
   })
 
   it('modeOf: no status (an error, a 429) is local only outside the hub', () => {
@@ -71,5 +80,13 @@ describe('client mode', () => {
       expect(storedToken(w)).toBe(null)
       expect(() => dropToken('t2', w)).not.toThrow()
     }
+  })
+
+  it('unavailable: with the hub known, its button goes to the hub and the launch token goes; without, "Try again" keeps the launch', () => {
+    expect(unavailableLink('https://hub.example.com', 'https://game.example.com/?launch=abc#room=2'))
+      .toEqual({ href: 'https://hub.example.com', text: 'Go to MINI GAMES', toHub: true, stripLaunch: true })
+    // no readable status: nothing is final yet, so the launch token stays in the address and in the retry
+    expect(unavailableLink(null, 'https://game.example.com/?launch=abc&x=1#room=2'))
+      .toEqual({ href: 'https://game.example.com/?launch=abc&x=1#room=2', text: 'Try again', toHub: false, stripLaunch: false })
   })
 })

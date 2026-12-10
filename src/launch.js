@@ -14,18 +14,29 @@ export function launchFrom(search) {
 
 /**
  * The page's mode from GET /api/status (null when it couldn't be read: no server, an error, a 429):
- * - 'remote': platform mode with the rooms running;
- * - 'unavailable': platform mode without the rooms running, or no status while in the hub (framed, or opened with a
- *   ?launch=): never demo coins inside the hub;
- * - 'local': no platform, or no status outside the hub (a static preview). ?mode=local (forceLocal) is honoured only
- *   outside the hub.
+ * - inside the hub (framed, or opened with a ?launch=), never demo coins: 'remote' only with the platform's rooms
+ *   running (platform and game true), else 'unavailable' (a platform deploy whose database is down says platform:
+ *   false; ?mode=local is ignored);
+ * - outside the hub: 'local' with ?mode=local (forceLocal), no status (a static preview) or no platform; 'remote'
+ *   with the rooms running; else 'unavailable'.
  */
 export function modeOf(status, { framed = false, hasLaunch = false, forceLocal = false } = {}) {
-  const inHub = framed || hasLaunch;
-  if (forceLocal && !inHub) return 'local';
-  if (!status) return inHub ? 'unavailable' : 'local';
-  if (status.platform !== true) return 'local';
-  return status.game === true ? 'remote' : 'unavailable';
+  const running = status?.platform === true && status?.game === true;
+  if (framed || hasLaunch) return running ? 'remote' : 'unavailable';
+  if (forceLocal || status?.platform !== true) return 'local';
+  return running ? 'remote' : 'unavailable';
+}
+
+/**
+ * The unavailable screen's one button, from the hub's address (null when the status couldn't be read) and the page's
+ * address as it was opened (`href`). With the hub known the state is final: the button goes back to the hub (closes the
+ * game when framed) and the unused launch token leaves the address. Without, nothing is final: the token stays, and
+ * "Try again" opens the page as it was, launch token and all.
+ */
+export function unavailableLink(hub, href) {
+  return hub
+    ? { href: hub, text: 'Go to MINI GAMES', toHub: true, stripLaunch: true }
+    : { href, text: 'Try again', toHub: false, stripLaunch: false };
 }
 
 // The session token in localStorage, best effort: storage can be blocked (a cross-site frame, privacy settings),

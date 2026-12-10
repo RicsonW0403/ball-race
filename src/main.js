@@ -1,14 +1,14 @@
 // Picks the mode from GET /api/status (modeOf in launch.js):
 // - remote: platform mode with the rooms running. The lobby of shared rooms, played through a game session from the
 //   hub's ?launch= token, with the coins in the MINI GAMES wallet.
-// - unavailable: platform mode, but the rooms aren't running (starting, stopped or failed), or the status can't be
-//   read while in the hub (framed, or opened with ?launch=). Never demo coins inside the hub: the page says to try
-//   again, and its button goes back to the hub (closes the game when framed). The launch token is taken out of the
-//   address unused.
-// - local: no platform; or, outside the hub, no server or ?mode=local. The whole room runs in this browser with demo
+// - unavailable: anything else inside the hub (framed, or opened with ?launch=): the rooms not running, a platform
+//   deploy whose database is down (platform: false), or no readable status. Never demo coins inside the hub. With the
+//   hub's address (a readable status) the button goes back to the hub (closes the game when framed) and the unused
+//   launch token leaves the address; without, the token stays and "Try again" reopens the page as it was.
+// - local: outside the hub, no platform, no server or ?mode=local. The whole room runs in this browser with demo
 //   coins.
 import { closeOnClick, inHub } from './hub-bridge.js';
-import { launchFrom, modeOf } from './launch.js';
+import { launchFrom, modeOf, unavailableLink } from './launch.js';
 
 const where = {
   framed: inHub(),
@@ -31,18 +31,16 @@ async function serverStatus() {
 }
 
 function showUnavailable(hub) {
-  const { launch, rest } = launchFrom(location.search);
-  if (launch !== null) history.replaceState(null, '', location.pathname + rest + location.hash);
+  const button = unavailableLink(hub, location.href);
+  if (button.stripLaunch) {
+    const { launch, rest } = launchFrom(location.search);
+    if (launch !== null) history.replaceState(null, '', location.pathname + rest + location.hash);
+  }
   document.querySelector('#hub-msg').textContent = 'Marble Derby is unavailable right now. Try again in a moment.';
   const link = document.querySelector('#to-hub');
-  if (hub) {
-    link.href = hub;
-    closeOnClick(link, hub);
-  } else {
-    // the hub's address comes with the status: without it, the button tries this page again
-    link.href = location.href;
-    link.textContent = 'Try again';
-  }
+  link.href = button.href;
+  link.textContent = button.text;
+  if (button.toHub) closeOnClick(link, hub);
   document.querySelector('#open-from-hub').hidden = false;
 }
 
