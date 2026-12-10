@@ -4,6 +4,7 @@
 //   addPlayer(name, balance) → player id        launch(playerId) → one-time launch token
 //   balance(id)                                  moves: every applied debit/credit, in order
 //   failNext(n, 'down' | 'lost-reply')          the next n wallet calls: 503 / applied, then the socket is destroyed
+//   holdNext(until)                             the next debit or credit waits for `until` before it is applied
 import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -24,6 +25,7 @@ export interface FakePlatform {
   balance(id: string): number
   moves: FakeMove[]
   failNext(n: number, how: 'down' | 'lost-reply'): void
+  holdNext(until: Promise<unknown>): void
   close(): Promise<void>
 }
 
@@ -35,6 +37,7 @@ export async function startFakePlatform(): Promise<FakePlatform> {
   const moves: FakeMove[] = []
   let failures = 0
   let how: 'down' | 'lost-reply' = 'down'
+  let hold: Promise<unknown> | null = null
 
   const reply = (res: ServerResponse, status: number, body: unknown) => {
     res.statusCode = status
@@ -80,6 +83,11 @@ export async function startFakePlatform(): Promise<FakePlatform> {
     }
     if (req.method === 'POST' && (url.pathname === '/api/wallet/debit' || url.pathname === '/api/wallet/credit')) {
       const kind = url.pathname.endsWith('debit') ? 'debit' : 'credit'
+      if (hold) {
+        const until = hold
+        hold = null
+        await until.catch(() => {})
+      }
       const b = await readJson(req)
       const ok =
         b && typeof b.player_id === 'string' && typeof b.tx_id === 'string' && /^[A-Za-z0-9:_-]{1,100}$/.test(b.tx_id) &&
@@ -122,6 +130,9 @@ export async function startFakePlatform(): Promise<FakePlatform> {
     failNext(n, h) {
       failures = n
       how = h
+    },
+    holdNext(until) {
+      hold = until
     },
     async close() {
       server.closeAllConnections()

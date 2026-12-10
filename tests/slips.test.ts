@@ -2,9 +2,9 @@
 // A real room (engine on, one room) against the fake platform; the wallet sweep only runs when a test calls it.
 
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest'
-import { connect, migrate } from '../server/db.ts'
+import { connect, migrate, type Sql } from '../server/db.ts'
 import { DEFAULT_RULES } from '../server/rules.ts'
-import { createStore } from '../server/store.ts'
+import { createStore, type Store } from '../server/store.ts'
 import { startFakePlatform, type FakePlatform } from './fake-platform.ts'
 import { confirm as confirmIn, freshDatabase, seedPlayer, session, startServer, waitForPhase as waitForPhaseIn } from './helpers.ts'
 
@@ -14,17 +14,21 @@ let base: string
 let api: Awaited<ReturnType<typeof startServer>>['api']
 let room: string
 let ann: Awaited<ReturnType<typeof session>>
+/** The server's database, read directly. */
+let db: Sql
+let dbStore: Store
 
 const get = (b: string, path: string, headers: Record<string, string> = {}) => fetch(b + path, { headers })
 const confirm = (player: typeof ann, slip: { key: string; bets: { picks: string[]; amount: number }[] }) => confirmIn(base, player, room, slip)
 const waitForPhase = (roomId: string, phase: string, timeoutMs?: number) => waitForPhaseIn(base, roomId, phase, timeoutMs)
 
-/** Waits until the room takes bets with at least `ms` left, so a test's confirms land in one betting window. */
-async function bettingWindow(ms = 2500) {
+/** Waits until the room takes bets with `min` to `max` ms left, so a test's confirms land in one betting window. */
+async function bettingWindow(min = 2500, max = Infinity) {
   const end = Date.now() + 90_000
   for (;;) {
     const { room: v } = await (await get(base, `/api/game/rooms/${room}`)).json()
-    if (v.round?.phase === 'betting' && v.round.closes_at - v.server_time >= ms) return
+    const left = v.round ? v.round.closes_at - v.server_time : 0
+    if (v.round?.phase === 'betting' && left >= min && left <= max) return
     if (Date.now() > end) throw new Error('no betting window')
     await new Promise((r) => setTimeout(r, 100))
   }
@@ -42,6 +46,8 @@ beforeAll(async () => {
     0, 'slips test', { email: 'test@example.com' },
   )
   await sql.end()
+  db = connect(databaseUrl)
+  dbStore = createStore(db)
   s = await startServer({ databaseUrl, platform: fake, engine: true, sweepMs: 0 })
   base = s.base
   api = s.api
@@ -61,6 +67,7 @@ beforeAll(async () => {
 }, 90_000)
 afterAll(async () => {
   await s?.close()
+  await db?.end()
   await fake?.close()
 })
 beforeEach(async () => {
@@ -103,18 +110,21 @@ it('insufficient balance: 400 insufficient_balance, slip rejected, no bets', asy
 }, 120_000)
 it('a bad slip is 400 bad_slip with no debit', async () => {
   await bettingWindow()
-  const bad = [
-    [],
-    Array.from({ length: 65 }, () => ({ picks: ['moss'], amount: 1 })),
-    [{ picks: ['nobody'], amount: 1 }],
-    [{ picks: ['moss', 'moss'], amount: 1 }],
-    [{ picks: ['moss'], amount: 1.5 }],
-    [{ picks: ['moss'], amount: 0 }],
+  const bad: [unknown[], string][] = [
+    [[], 'The slip has no bets'],
+    [Array.from({ length: 65 }, () => ({ picks: ['moss'], amount: 1 })), 'A slip holds at most 64 bets'],
+    [[{ picks: ['nobody'], amount: 1 }], 'Unknown marble'],
+    [[{ picks: ['moss', 'moss'], amount: 1 }], 'Unknown marble'],
+    [[{ picks: ['moss'], amount: 1.5 }], 'Each bet is a whole number of coins from 1'],
+    [[{ picks: ['moss'], amount: 0 }], 'Each bet is a whole number of coins from 1'],
   ]
-  for (const [i, bets] of bad.entries()) {
-    const r = await confirm(ann, { key: `bad-${i}`, bets: bets as { picks: string[]; amount: number }[] })
-    expect(r.status).toBe(400); expect((await r.json()).code).toBe('bad_slip')
+  for (const [i, [bets, error]] of bad.entries()) {
+    const r = await confirm(ann, { key: `bad-key-${i}`, bets: bets as { picks: string[]; amount: number }[] })
+    expect(r.status).toBe(400); expect(await r.json()).toEqual({ code: 'bad_slip', error })
   }
+  // a short key is refused before the lines are read
+  const short = await confirm(ann, { key: 'short', bets: [{ picks: ['moss'], amount: 1 }] })
+  expect(await short.json()).toEqual({ code: 'bad_slip', error: 'key must be 8 to 64 letters, digits, "_" or "-"' })
   expect(fake.moves).toEqual([])
 }, 120_000)
 it('lost debit reply is retried once', async () => {
@@ -137,12 +147,31 @@ it('late debit is refunded, never raced', async () => {
   fake.failNext(1, 'down')                       // the debit fails; the slip stays debiting
   const r = await confirm(ann, { key: 'slip-key-k4', bets: [{ picks: ['aurora'], amount: 10 }] })
   expect(r.status).toBe(202)
+  const id = (await r.json()).slip.id
+  const [{ round_id: roundId }] = await db`select round_id from race_stakes where id = ${id}`
   await waitForPhase(room, 'racing')             // betting closes meanwhile
   await api.wallet!.sweep()                      // the debit now succeeds after close → late + refund
   await api.wallet!.sweep()                      // the refund credit is paid
   const credits = fake.moves.filter((m) => m.kind === 'credit')
-  expect(credits).toEqual([expect.objectContaining({ tx_id: expect.stringMatching(/^refund:/), amount: 1000 })])
-  expect((await (await get(base, `/api/game/rooms/${room}`, ann.headers)).json()).bets).toEqual([]) // nothing raced for ann
+  expect(credits).toEqual([expect.objectContaining({ tx_id: expect.stringMatching(/^refund:/), amount: 1000, ref: `refund ${id}` })])
+  expect((await (await get(base, `/api/game/slips/${id}`, ann.headers)).json()).slip).toEqual({ id, status: 'late', total: 1000 })
+  expect(await dbStore.betsOf(roundId, ann.id)).toEqual([]) // nothing raced for ann in the slip's round
+  expect(fake.balance(ann.id)).toBe(10_000)
+}, 120_000)
+it("a Confirm whose own debit lands after betting closed answers 400 betting_closed and is refunded", async () => {
+  await bettingWindow(800, 3000)                 // close enough to the close that the held debit stays inside the 10 s timeout
+  fake.holdNext(waitForPhase(room, 'racing'))    // the debit is applied only once the close is in the database
+  const r = await confirm(ann, { key: 'slip-key-k5', bets: [{ picks: ['jam'], amount: 10 }] })
+  expect(r.status).toBe(400)
+  expect(await r.json()).toEqual({ code: 'betting_closed', error: 'Betting closed before your bet was confirmed. It will be refunded.' })
+  const [slip] = await db`select id, round_id, status from race_stakes where player_id = ${ann.id} and key = 'slip-key-k5'`
+  expect(slip.status).toBe('late')
+  expect(await dbStore.betsOf(slip.round_id, ann.id)).toEqual([])
+  await api.wallet!.idle()                       // the refund is paid straight away
+  expect(fake.moves).toEqual([
+    expect.objectContaining({ kind: 'debit', amount: 1000, ref: `bet ${slip.id}` }),
+    expect.objectContaining({ kind: 'credit', amount: 1000, tx_id: expect.stringMatching(/^refund:[0-9a-f]{32}$/), ref: `refund ${slip.id}` }),
+  ])
   expect(fake.balance(ann.id)).toBe(10_000)
 }, 120_000)
 it('no cancel, double, repeat or bets routes any more', async () => {
