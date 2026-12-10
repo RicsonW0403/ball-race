@@ -55,32 +55,25 @@ export async function migrate(sql: Sql) {
   // Two server instances starting together must not create the same table at the same time.
   await sql.begin(async (tx) => {
     await tx`select pg_advisory_xact_lock(hashtext('race_schema'))`
+    // The old all-in-one database (guests, balances, a ledger) is not migrated: this game runs on a fresh one.
+    const [old] = await tx`select to_regclass('race_ledger') as t`
+    if (old.t) throw new Error('This is the old all-in-one ballrace database (race_ledger exists); plan 3 runs on a fresh database')
+    // Players come from the hub (the platform): their id and name, never a balance.
     await tx`
       create table if not exists race_players (
         id uuid primary key,
-        token_hash text not null unique,
         name text not null,
-        balance bigint not null default 0 check (balance >= 0),
         created_at timestamptz not null default now(),
         last_seen_at timestamptz not null default now()
       )`
-    await tx`create index if not exists race_players_created on race_players (created_at desc)`
-    // A player who signed in with Neon Auth: their wallet follows the account (see auth.ts).
-    await tx`alter table race_players add column if not exists auth_user_id text`
-    await tx`create unique index if not exists race_players_auth on race_players (auth_user_id) where auth_user_id is not null`
     await tx`
-      create table if not exists race_ledger (
-        id bigserial primary key,
+      create table if not exists race_logins (
+        token_hash text primary key,
         player_id uuid not null references race_players(id) on delete cascade,
-        amount bigint not null,
-        balance_after bigint not null,
-        reason text not null,
-        round_id bigint,
-        admin_id integer,
-        note text,
-        created_at timestamptz not null default now()
+        created_at timestamptz not null default now(),
+        expires_at timestamptz not null
       )`
-    await tx`create index if not exists race_ledger_player on race_ledger (player_id, id desc)`
+    await tx`create index if not exists race_logins_player on race_logins (player_id)`
     await tx`
       create table if not exists race_rooms (
         id serial primary key,
@@ -136,7 +129,8 @@ export async function migrate(sql: Sql) {
         total_returned bigint not null default 0,
         jackpot_added bigint not null default 0,
         jackpot_paid bigint not null default 0,
-        settled_at timestamptz
+        settled_at timestamptz,
+        ref text unique not null default replace(gen_random_uuid()::text, '-', '')
       )`
     await tx`create index if not exists race_rounds_room on race_rounds (room_id, number desc)`
     await tx`create index if not exists race_rounds_open on race_rounds (phase) where phase in ('betting', 'closed', 'racing')`
@@ -175,9 +169,44 @@ export async function migrate(sql: Sql) {
         place integer,
         status text not null default 'open',
         created_at timestamptz not null default now(),
+        ref text unique not null default replace(gen_random_uuid()::text, '-', ''),
         unique (round_id, player_id, ball)
       )`
     await tx`create index if not exists race_bets_player on race_bets (player_id, id desc)`
+    // A confirmed bet slip: the debit is `slip:<ref>` on the platform. A player's retried Confirm carries the same key.
+    await tx`
+      create table if not exists race_stakes (
+        id bigserial primary key,
+        ref text unique not null default replace(gen_random_uuid()::text, '-', ''),
+        key text not null,
+        round_id bigint not null references race_rounds(id) on delete cascade,
+        room_id integer not null,
+        player_id uuid not null references race_players(id) on delete cascade,
+        bets jsonb not null,
+        total bigint not null check (total > 0),
+        status text not null default 'debiting',
+        created_at timestamptz not null default now(),
+        confirmed_at timestamptz,
+        unique (player_id, key)
+      )`
+    await tx`create index if not exists race_stakes_round on race_stakes (round_id)`
+    // Money owed to a player (win, jackpot, refund, void), paid to the platform by a sweep under `tx_id`.
+    await tx`
+      create table if not exists race_payouts (
+        id bigserial primary key,
+        tx_id text unique not null,
+        player_id uuid,
+        round_id bigint,
+        kind text not null,
+        amount bigint not null check (amount > 0),
+        ref text not null,
+        status text not null default 'pending',
+        attempts integer not null default 0,
+        last_error text,
+        created_at timestamptz not null default now(),
+        paid_at timestamptz
+      )`
+    await tx`create index if not exists race_payouts_pending on race_payouts (id) where status = 'pending'`
     await tx`
       create table if not exists race_config_revisions (
         id bigserial primary key,
@@ -187,34 +216,6 @@ export async function migrate(sql: Sql) {
         admin_email text,
         created_at timestamptz not null default now()
       )`
-    await tx`
-      create table if not exists race_admins (
-        id serial primary key,
-        email text not null,
-        email_key text not null unique,
-        name text not null default '',
-        role text not null,
-        password_hash text,
-        disabled boolean not null default false,
-        setup_token_hash text,
-        setup_expires_at timestamptz,
-        created_at timestamptz not null default now(),
-        last_seen_at timestamptz
-      )`
-    // Admins sign in with Neon Auth; this is the Neon Auth user who last signed in with the email.
-    // (password_hash and setup_* are from the app's own password sign-in, which Neon Auth replaced.)
-    await tx`alter table race_admins add column if not exists auth_user_id text`
-    await tx`
-      create table if not exists race_admin_sessions (
-        token_hash text primary key,
-        admin_id integer not null references race_admins(id) on delete cascade,
-        created_at timestamptz not null default now(),
-        last_seen_at timestamptz not null default now(),
-        expires_at timestamptz not null,
-        ip text,
-        user_agent text
-      )`
-    await tx`create index if not exists race_admin_sessions_admin on race_admin_sessions (admin_id)`
     await tx`
       create table if not exists race_admin_log (
         id bigserial primary key,

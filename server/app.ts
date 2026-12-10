@@ -20,8 +20,6 @@ export interface AppOptions {
   rateLimitPerMinute?: number
   /** Client address for rate limits (default: clientIp). */
   ipOf?: (req: IncomingMessage) => string
-  /** Neon Auth's URL (NEON_AUTH_BASE_URL): the pages may call it to sign in. */
-  authUrl?: string
   /** ADMIN_SERVICE_KEY: a request carrying it (the Medusa admin, one shared address) isn't rate limited. */
   adminServiceKey?: string
   /** Platform mode: the games site's origin, allowed to frame the pages (see hubOriginOf). */
@@ -55,15 +53,15 @@ const TYPES: Record<string, string> = {
   '.woff2': 'font/woff2',
 }
 
-/** Pages only run our own scripts and only talk to our own API (and Neon Auth, to sign in). */
-const csp = (authOrigin?: string) =>
+/** Pages only run our own scripts and only talk to our own API. */
+const csp = () =>
   [
     "default-src 'self'",
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com",
     "img-src 'self' data: blob:",
-    `connect-src 'self'${authOrigin ? ` ${authOrigin}` : ''}`,
+    "connect-src 'self'",
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",
@@ -91,7 +89,7 @@ export function createApp(api: ApiHandler, dist: string, opts: AppOptions = {}) 
   const limit = opts.rateLimitPerMinute ?? DEFAULT_RATE_LIMIT
   const limiter: RateLimiter = createRateLimiter({ limit: Number.isFinite(limit) ? limit : DEFAULT_RATE_LIMIT, windowMs: 60_000 })
   const ipOf = opts.ipOf ?? ((req: IncomingMessage) => clientIp(req))
-  const CSP = `${csp(opts.authUrl ? new URL(opts.authUrl).origin : undefined)}; frame-ancestors 'self'${opts.hubOrigin ? ' ' + opts.hubOrigin : ''}`
+  const CSP = `${csp()}; frame-ancestors 'self'${opts.hubOrigin ? ' ' + opts.hubOrigin : ''}`
 
   return async function app(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {

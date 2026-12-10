@@ -20,7 +20,6 @@ function gameApi(env: Record<string, string>): Plugin {
         adminServiceKey: env.ADMIN_SERVICE_KEY || undefined,
         platformUrl: env.PLATFORM_URL || undefined,
         platformKey: env.PLATFORM_GAME_KEY || undefined,
-        neonAuth: env.NEON_AUTH_BASE_URL ? { baseUrl: env.NEON_AUTH_BASE_URL, jwksUrl: env.NEON_AUTH_JWKS_URL } : undefined,
       })
       // A dev-server restart creates a new API; stop this one's rooms and database first.
       server.httpServer?.once('close', () => void api.close())

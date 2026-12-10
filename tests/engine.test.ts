@@ -9,7 +9,7 @@ import { connect, migrate, type Sql } from '../server/db.ts'
 import { RoomEngine, startEngine } from '../server/engine.ts'
 import { ROLL_SECONDS } from '../server/roll.ts'
 import { createStore, type Room, type Store } from '../server/store.ts'
-import { freshDatabase, root } from './helpers.ts'
+import { freshDatabase, root, seedBet, seedPlayer } from './helpers.ts'
 
 let sql: Sql
 let store: Store
@@ -46,9 +46,8 @@ it('one engine per database; stopping voids and refunds the open round, then the
   const times = open.round.timesByPlace!
   expect(times.every((t) => t !== null && t >= 15_000 && t <= 30_000)).toBe(true)
   expect(open.round.durationMs).toBeLessThanOrEqual(30_000)
-  const { player } = await store.createGuest('Rae', 100_000)
-  await store.placeBet({ playerId: player.id, roundId: open.round.id, roomId: room.id, ball: 'moss', amount: 5_000, maxPerRound: 500_000 })
-  expect((await store.player(player.id))!.balance).toBe(95_000)
+  const player = await seedPlayer(sql, 'Rae')
+  await seedBet(sql, { roundId: open.round.id, roomId: room.id, playerId: player, ball: 'moss', amount: 5_000 })
 
   // a second server on the same database waits instead of running the same rooms
   const b = new RoomEngine({ store, simDir, initialRooms: 1, workers: 1, log: () => {} })
@@ -57,7 +56,8 @@ it('one engine per database; stopping voids and refunds the open round, then the
 
   await a.stop()
   expect((await store.round(open.round.id))!.phase).toBe('void')
-  expect((await store.player(player.id))!.balance).toBe(100_000)
+  expect((await store.betsOf(open.round.id, player))[0]).toMatchObject({ status: 'refunded', amount: 5_000 })
+  // Task 5: the void leaves a race_payouts row for the 5_000
 
   await until(() => b.running)
   await bStarted
