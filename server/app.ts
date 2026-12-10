@@ -26,6 +26,18 @@ export interface AppOptions {
   adminServiceKey?: string
   /** ADMIN_PORTAL_URL: where /admin redirects to (the Medusa admin). Unset: a 404 saying it moved. */
   adminPortalUrl?: string
+  /** Platform mode: the games site's origin, allowed to frame the pages (see hubOriginOf). */
+  hubOrigin?: string
+}
+
+/** The origin allowed to frame the pages: PLATFORM_URL's, but only in platform mode (a database, the URL and the game key). */
+export function hubOriginOf(databaseUrl?: string, platformUrl?: string, platformKey?: string): string | undefined {
+  if (!databaseUrl || !platformUrl || !platformKey) return undefined
+  try {
+    return new URL(platformUrl).origin
+  } catch {
+    return undefined
+  }
 }
 
 export type ApiHandler = (req: IncomingMessage, res: ServerResponse) => Promise<boolean>
@@ -81,7 +93,7 @@ export function createApp(api: ApiHandler, dist: string, opts: AppOptions = {}) 
   const limit = opts.rateLimitPerMinute ?? DEFAULT_RATE_LIMIT
   const limiter: RateLimiter = createRateLimiter({ limit: Number.isFinite(limit) ? limit : DEFAULT_RATE_LIMIT, windowMs: 60_000 })
   const ipOf = opts.ipOf ?? ((req: IncomingMessage) => clientIp(req))
-  const CSP = csp(opts.authUrl ? new URL(opts.authUrl).origin : undefined)
+  const CSP = `${csp(opts.authUrl ? new URL(opts.authUrl).origin : undefined)}; frame-ancestors 'self'${opts.hubOrigin ? ' ' + opts.hubOrigin : ''}`
 
   return async function app(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
@@ -121,10 +133,10 @@ export function createApp(api: ApiHandler, dist: string, opts: AppOptions = {}) 
         }
         return
       }
-      // Pages: the marble race game, and the games hub (everything else falls back to it).
-      const isGame = path === '/ball-race' || path.startsWith('/ball-race/')
+      // Pages: the marble race game at / and /ball-race; the old hub page answers everywhere else (until it is removed).
+      const isGame = path === '/' || path === '/ball-race' || path.startsWith('/ball-race/')
       const page = isGame ? 'ball-race.html' : 'index.html'
-      const file = join(dist, path === '/' || isGame ? page : path)
+      const file = join(dist, isGame ? page : path)
       let body: Buffer
       let type: string
       try {
@@ -137,12 +149,13 @@ export function createApp(api: ApiHandler, dist: string, opts: AppOptions = {}) 
           type = TYPES['.html']
         } catch {
           res.statusCode = 404
+          res.setHeader('Content-Security-Policy', CSP)
           res.end('Not built yet: run npm run build')
           return
         }
       }
       if (type === TYPES['.html']) {
-        res.setHeader('Content-Security-Policy', `${CSP}; frame-ancestors 'self'`)
+        res.setHeader('Content-Security-Policy', CSP)
         res.setHeader('Cache-Control', 'no-cache')
       } else if (path.startsWith('/assets/')) {
         // hashed build assets never change

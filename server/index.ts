@@ -4,7 +4,7 @@
 import { createServer } from 'node:http'
 import { join, resolve } from 'node:path'
 import { createApi } from './api.ts'
-import { createApp, hardenServer } from './app.ts'
+import { createApp, hardenServer, hubOriginOf } from './app.ts'
 import { serviceKeyWarning } from './admins.ts'
 import { databaseUrl } from './db.ts'
 
@@ -28,6 +28,8 @@ const api = createApi({
   adminServiceKey: process.env.ADMIN_SERVICE_KEY || undefined,
   // race simulation worker threads (default: CPU cores - 1, at most 4); 1 on small instances
   simWorkers: process.env.SIM_WORKERS ? Math.max(1, Number(process.env.SIM_WORKERS) || 1) : undefined,
+  platformUrl: process.env.PLATFORM_URL || undefined,
+  platformKey: process.env.PLATFORM_GAME_KEY || undefined,
   neonAuth: process.env.NEON_AUTH_BASE_URL ? { baseUrl: process.env.NEON_AUTH_BASE_URL, jwksUrl: process.env.NEON_AUTH_JWKS_URL } : undefined,
 })
 
@@ -36,7 +38,7 @@ process.on('unhandledRejection', (err) => console.error('[unhandled]', err))
 
 const rateLimit = process.env.RATE_LIMIT_PER_MIN ? Number(process.env.RATE_LIMIT_PER_MIN) : undefined
 // Check request timeouts every second (Node's default is every 30 s).
-const server = createServer({ connectionsCheckingInterval: 1000 }, createApp(api, join(root, 'dist'), { rateLimitPerMinute: rateLimit, authUrl: process.env.NEON_AUTH_BASE_URL || undefined, adminServiceKey: process.env.ADMIN_SERVICE_KEY || undefined, adminPortalUrl: process.env.ADMIN_PORTAL_URL || undefined }))
+const server = createServer({ connectionsCheckingInterval: 1000 }, createApp(api, join(root, 'dist'), { rateLimitPerMinute: rateLimit, hubOrigin: hubOriginOf(databaseUrl(), process.env.PLATFORM_URL, process.env.PLATFORM_GAME_KEY), authUrl: process.env.NEON_AUTH_BASE_URL || undefined, adminServiceKey: process.env.ADMIN_SERVICE_KEY || undefined, adminPortalUrl: process.env.ADMIN_PORTAL_URL || undefined }))
 hardenServer(server)
 server.listen(port, () => console.log(`Marble Derby on http://localhost:${port}`))
 

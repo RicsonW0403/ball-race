@@ -6,7 +6,9 @@ import postgres from 'postgres'
 import { inject } from 'vitest'
 import { createApi } from '../server/api.ts'
 import type { Auth, AuthUser } from '../server/auth.ts'
-import { createApp } from '../server/app.ts'
+import { createApp, hubOriginOf } from '../server/app.ts'
+import { createPlatform } from '../server/platform-client.ts'
+import type { FakePlatform } from './fake-platform.ts'
 
 export const root = resolve(import.meta.dirname, '..')
 
@@ -55,7 +57,7 @@ export function fakeAuth() {
 }
 
 /** The real app (API + static files) on a random local port, with the room engine off unless asked for. */
-export async function startServer(opts: { databaseUrl?: string; engine?: boolean; adminEmail?: string; auth?: ReturnType<typeof fakeAuth>; adminServiceKey?: string; adminPortalUrl?: string; rateLimitPerMinute?: number } = {}) {
+export async function startServer(opts: { databaseUrl?: string; engine?: boolean; adminEmail?: string; auth?: ReturnType<typeof fakeAuth>; adminServiceKey?: string; adminPortalUrl?: string; rateLimitPerMinute?: number; platform?: FakePlatform } = {}) {
   const api = createApi({
     databaseUrl: opts.databaseUrl,
     engine: opts.engine ?? false,
@@ -63,13 +65,16 @@ export async function startServer(opts: { databaseUrl?: string; engine?: boolean
     simDir: join(root, 'server', 'sim'),
     adminEmail: opts.adminEmail,
     adminServiceKey: opts.adminServiceKey,
+    platformUrl: opts.platform?.url,
+    platformKey: opts.platform?.key,
+    platform: opts.platform && createPlatform({ url: opts.platform.url, key: opts.platform.key }),
     auth: opts.auth && (() => opts.auth!.auth),
     // Every test request comes from 127.0.0.1; a header stands in for other addresses.
     ipOf: (req) => String(req.headers['x-test-ip'] ?? '127.0.0.1'),
     log: () => {},
   })
   await api.ready
-  const server: Server = createServer(createApp(api, join(root, 'dist'), { rateLimitPerMinute: opts.rateLimitPerMinute ?? 0, adminServiceKey: opts.adminServiceKey, adminPortalUrl: opts.adminPortalUrl }))
+  const server: Server = createServer(createApp(api, join(root, 'dist'), { rateLimitPerMinute: opts.rateLimitPerMinute ?? 0, adminServiceKey: opts.adminServiceKey, adminPortalUrl: opts.adminPortalUrl, hubOrigin: hubOriginOf(opts.databaseUrl, opts.platform?.url, opts.platform?.key) }))
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   return {

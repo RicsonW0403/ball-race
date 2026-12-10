@@ -20,6 +20,8 @@ function gameApi(env: Record<string, string>): Plugin {
         simDir: resolve(root, 'server/sim'),
         adminEmail: env.ADMIN_EMAIL || undefined,
         adminServiceKey: env.ADMIN_SERVICE_KEY || undefined,
+        platformUrl: env.PLATFORM_URL || undefined,
+        platformKey: env.PLATFORM_GAME_KEY || undefined,
         neonAuth: env.NEON_AUTH_BASE_URL ? { baseUrl: env.NEON_AUTH_BASE_URL, jwksUrl: env.NEON_AUTH_JWKS_URL } : undefined,
       })
       // A dev-server restart creates a new API; stop this one's rooms and database first.
@@ -38,8 +40,8 @@ function gameApi(env: Record<string, string>): Plugin {
           }
           return
         }
-        // /ball-race (and /ball-race/...) is the marble race game; the query (e.g. ?mode=local) is kept.
-        if (req.url && /^\/ball-race(\/[^?]*)?(\?|$)/.test(req.url)) req.url = '/ball-race.html' + (req.url.match(/\?.*/)?.[0] ?? '')
+        // / and /ball-race (and /ball-race/...) are the marble race game; the query (e.g. ?mode=local) is kept.
+        if (req.url && /^(\/|\/ball-race(\/[^?]*)?)(\?|$)/.test(req.url)) req.url = '/ball-race.html' + (req.url.match(/\?.*/)?.[0] ?? '')
         api(req, res).then((handled) => handled || next(), next)
       })
     },
