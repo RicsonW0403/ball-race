@@ -9,6 +9,8 @@ import { updateTweens } from './anim.js';
 import { sfx, toggleMute, isMuted } from './sfx.js';
 import { RaceScene } from './scenes/race.js';
 import { isExact, payoutPct, picksOf, selectionKey } from '../server/bets.ts';
+import { betSlip } from './slip.js';
+export { betSlip };
 
 // ---------- renderer & loop ----------
 const canvas = document.getElementById('gl');
@@ -61,9 +63,9 @@ export function flashBalance() {
 }
 
 // ---------- betting sheet ----------
-// The bet being put together: the method tab, and for Correct result the marbles picked so far, in order.
-// Kept outside the panel, which is rebuilt on every change.
-export const slip = {
+// The picker: the method tab, and for Correct result the marbles picked so far, in order. Kept outside the panel,
+// which is rebuilt on every change. (betSlip, in slip.js, holds the unconfirmed chips.)
+export const picker = {
   method: 'single',
   picks: [],
   toggle(id) { this.picks = this.picks.includes(id) ? this.picks.filter(p => p !== id) : [...this.picks, id]; },
@@ -82,16 +84,19 @@ export const sequencesOf = bets => byStake(bets).filter(isExact).slice(0, 3).map
 // Every marble in a set of bets: Single bets first (biggest stake first), then the sequences'.
 export const marblesOf = bets => [...new Set([...singlesOf(bets), ...byStake(bets).filter(isExact).flatMap(picksOf)])];
 
-// v: { jackpot, best: { time (s), id } | null, bets: { key: coins } (a key is a marble, or a sequence: server/bets.ts),
-//      stats: { id: { firsts, median, n } }, chips, chip, balance, payouts: [x3, x1.5, ...], exactPayouts: [x for 2, 3 ... 7],
-//      lastBets: { key: coins }, maxBet (coins), busy, canTopUp,
-//      onBet(id), onExact(), onChip(c), onCancel(), onRebet(), onDouble(), onTopUp() }
+// v: { jackpot, best: { time (s), id } | null, confirmed: { key: coins } (a key is a marble, or a sequence: server/bets.ts),
+//      slip: { key: coins } (not yet confirmed), pending (coins being confirmed), stats: { id: { firsts, median, n } },
+//      chips, chip, balance, payouts: [x3, x1.5, ...], exactPayouts: [x for 2, 3 ... 7], lastBets: { key: coins },
+//      maxBet (coins), busy, canTopUp,
+//      onBet(id), onExact(), onChip(c), onConfirm(), onClear(), onRebet(), onDouble(), onTopUp() }
+let hurry = false;
 export function renderBetPanel(v) {
-  const staked = sum(v.bets), exact = slip.method === 'exact', n = slip.picks.length;
+  const confirmed = v.confirmed || {}, drafted = v.slip || {}, pending = v.pending || 0;
+  const have = sum(confirmed), draft = sum(drafted), exact = picker.method === 'exact', n = picker.picks.length;
   const again = () => renderBetPanel(v);
   $('#bet-method').innerHTML = [['single', 'Single'], ['exact', 'Correct result']].map(([m, label]) =>
-    `<button role="tab" data-m="${m}" aria-selected="${slip.method === m}">${label}</button>`).join('');
-  $('#bet-method').querySelectorAll('button').forEach(b => b.onclick = () => { sfx.click(); slip.method = b.dataset.m; again(); });
+    `<button role="tab" data-m="${m}" aria-selected="${picker.method === m}">${label}</button>`).join('');
+  $('#bet-method').querySelectorAll('button').forEach(b => b.onclick = () => { sfx.click(); picker.method = b.dataset.m; again(); });
   $('#odds').innerHTML = exact
     ? `Exact order: ${v.exactPayouts.map((m, i) => n === i + 2 ? `<b>${i + 2} ×${m}</b>` : `${i + 2} ×${m}`).join(' · ')}`
     : `Payout: ${v.payouts.map((m, i) => `<b>${ordinal(i + 1)} ×${m}</b>`).join(' · ')} · ${ordinal(v.payouts.length + 1)}–${ordinal(FIELD.length)} lose`;
@@ -102,41 +107,54 @@ export function renderBetPanel(v) {
     const s = v.stats[id];
     return s?.n ? `🥇 ${s.firsts} · median ${median(s.median)}` : 'no races yet';
   };
+  // a stake: the confirmed part, then the unconfirmed part set apart
+  const stakeTag = key => {
+    const c = confirmed[key] || 0, d = drafted[key] || 0;
+    return c || d ? `<span class="stake">${c ? coins(c) : ''}${d ? `<span class="new">${c ? '+' : ''}${coins(d)}</span>` : ''}</span>` : '';
+  };
   $('#balls').innerHTML = FIELD.map(d => {
-    const place = slip.picks.indexOf(d.id) + 1, stake = v.bets[d.id];
+    const place = picker.picks.indexOf(d.id) + 1;
     return `
-    <button class="ball ${(exact ? place : stake) ? 'has' : ''}" data-id="${d.id}">
+    <button class="ball ${(exact ? place : confirmed[d.id] || drafted[d.id]) ? 'has' : ''}" data-id="${d.id}">
       ${ballLabel(d)}<img src="${marbleThumb(d)}" alt="">
       <span class="info"><b>${d.name}</b><small>${statsLine(d.id)}</small></span>
-      ${exact ? (place ? `<span class="stake pos">${ordinal(place)}</span>` : '') : stake ? `<span class="stake">${coins(stake)}</span>` : ''}
+      ${exact ? (place ? `<span class="stake pos">${ordinal(place)}</span>` : '') : stakeTag(d.id)}
     </button>`;
   }).join('');
   $('#balls').querySelectorAll('.ball').forEach(b => b.onclick = () => {
     if (!exact) return v.onBet(b.dataset.id);
-    if (v.busy) return;   // a bet is on its way: these picks may be the ones being bet
-    sfx.click(); slip.toggle(b.dataset.id); again();
+    if (v.busy) return;   // a slip is on its way
+    sfx.click(); picker.toggle(b.dataset.id); again();
   });
 
-  const placed = Object.entries(v.bets).filter(([key]) => isExact(key));
-  const hint = n === 0 ? 'Tap 2 to 7 marbles in finishing order' : n === 1 ? 'Pick at least one more' : `${numbers(slip.picks)} · ×${v.exactPayouts[n - 2]}`;
+  const placed = [...new Set([...Object.keys(confirmed), ...Object.keys(drafted)])].filter(isExact);
+  const hint = n === 0 ? 'Tap 2 to 7 marbles in finishing order' : n === 1 ? 'Pick at least one more' : `${numbers(picker.picks)} · ×${v.exactPayouts[n - 2]}`;
   $('#slip').hidden = !exact && !placed.length;
-  $('#slip').innerHTML = (exact ? `<div class="line"><span>${hint}</span><button class="place" ${slip.key() && !v.busy ? '' : 'disabled'}>Bet ${v.chip}</button></div>` : '') +
-    (placed.length ? `<div class="placed">${placed.map(([key, stake]) => `<span>${numbers(picksOf(key))} <b>${coins(stake)}</b></span>`).join('')}</div>` : '');
+  $('#slip').innerHTML = (exact ? `<div class="line"><span>${hint}</span><button class="place" ${picker.key() && !v.busy ? '' : 'disabled'}>Bet ${v.chip}</button></div>` : '') +
+    (placed.length ? `<div class="placed">${placed.map(key => `<span>${numbers(picksOf(key))} <b>${stakeTag(key).replace('class="stake"', 'class="amt"')}</b></span>`).join('')}</div>` : '');
   if (exact) $('#slip .place').onclick = () => v.onExact();
 
   $('#chips').innerHTML = v.chips.map(c => `<button class="chip ${c === v.chip ? 'sel' : ''} ${c > v.balance ? 'poor' : ''}" data-c="${c}">${c}</button>`).join('');
   $('#chips').querySelectorAll('.chip').forEach(b => b.onclick = () => { sfx.click(); v.onChip(+b.dataset.c); });
   const last = sum(v.lastBets);
   const actions = [
-    ['cancel', 'Cancel bet', staked, v.onCancel],
-    ['rebet', 'Rebet', !staked && last && last <= v.balance, v.onRebet],
-    ['x2', '×2', staked && staked <= v.balance && staked * 2 <= v.maxBet, v.onDouble],
+    ['clear', 'Clear slip', draft, v.onClear],
+    ['rebet', 'Rebet', !draft && last, v.onRebet],
+    ['x2', '×2', draft && have + draft * 2 <= v.maxBet, v.onDouble],
+    ['confirm', draft ? `Confirm bet ${coins(draft)}` : 'Confirm bet', draft && draft <= v.balance && have + pending + draft <= v.maxBet, v.onConfirm],
   ];
   $('#bet-actions').innerHTML = actions.map(([cls, label, on]) => `<button class="act ${cls}" ${on && !v.busy ? '' : 'disabled'}>${label}</button>`).join('');
   for (const [cls, , , fn] of actions) $(`#bet-actions .${cls}`).onclick = () => fn();
-  $('#bet-total').innerHTML = staked ? `Total bet <b>${coins(staked)}</b>` : exact ? '' : 'Tap a marble to bet';
+  syncPulse();
+  $('#bet-total').innerHTML = [have ? `Confirmed <b>${coins(have)}</b>` : '', pending ? `Confirming <b>${coins(pending)}</b>…` : '', draft ? `Slip <b>${coins(draft)}</b>` : ''].filter(Boolean).join(' · ')
+    || (exact ? '' : 'Tap a marble to bet');
   $('#top-up').hidden = !v.canTopUp || v.balance >= Math.min(...v.chips);
   $('#top-up').onclick = () => v.onTopUp?.();
+}
+
+// Confirm pulses in the last 5 s while there is a slip to confirm.
+function syncPulse() {
+  $('#bet-actions .confirm')?.classList.toggle('pulse', hurry && betSlip.total() > 0);
 }
 
 // Countdown on the sheet: secondsLeft of total.
@@ -146,6 +164,8 @@ export function renderBetClock(secondsLeft, total) {
   $('#bet-timer').textContent = Math.ceil(left);
   $('#bet-bar i').style.transform = `scaleX(${Math.min(1, left / total)})`;
   $('#bet-panel').classList.toggle('hurry', left <= 5);
+  hurry = left <= 5 && left > 0;
+  syncPulse();
   if (left <= 5 && left > 0 && Math.ceil(left) !== lastTick) { lastTick = Math.ceil(left); sfx.tick(); }
 }
 

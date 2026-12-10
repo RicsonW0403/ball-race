@@ -12,7 +12,7 @@ const trackLabel = id => TRACKS[id]?.name ?? '';
 const trackSeconds = id => TRACKS[id] ? `${TRACKS[id].seconds[0]}–${TRACKS[id].seconds[1]}s` : '';
 import { decodeRecording } from './sim/recording.js';
 import { jackpotShare, picksOf } from '../server/bets.ts';
-import { race, slip, marblesOf, singlesOf, sequencesOf, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
+import { race, picker, marblesOf, singlesOf, sequencesOf, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
   renderResults as drawResults, hideResults, setNextIn, flashBalance, wireChrome, jackpotIcon } from './app.js';
 
 const TOKEN_KEY = 'marble-derby-player';
@@ -280,7 +280,7 @@ function onRoom(v) {
 function startRound(v) {
   const r = v.round;
   rs = { id: r.id, bets: {}, lastBets: {}, busy: false, inFlight: 0, betting: false, cast: false, playing: false, raceDone: false, settlement: null, shown: false, recordingP: null, betsP: null };
-  slip.reset();
+  picker.reset();
   hideResults();
   race.hud.hidden = true; race.hud.innerHTML = '';
   race.stage({ lineup: FIELD.filter(d => r.rules.field.includes(d.id)), seed: r.seed, order: r.order, track: r.rules.track ?? null });
@@ -347,11 +347,11 @@ async function once(fn) {
 // once the server has the sequence, the picks start again from 1st (a refused bet keeps them, to try again)
 const placeExact = () => once(async () => {
   const mine = rs;
-  if (slip.key() && await placeBet(slip.key()) && rs === mine) slip.reset();
+  if (picker.key() && await placeBet(picker.key()) && rs === mine) picker.reset();
 });
 const doubleBets = () => once(async () => { sfx.chip(); await changeBets('POST', '/double', { staked: Math.round(sum(rs.bets) * 100) }); });
 const rebet = () => once(async () => { sfx.chip(); await changeBets('POST', '/repeat', {}); });
-const clearBets = () => once(async () => { sfx.click(); slip.reset(); await changeBets('DELETE', ''); });
+const clearBets = () => once(async () => { sfx.click(); picker.reset(); await changeBets('DELETE', ''); });
 
 async function refreshMe() {
   try { player = (await api('/api/game/me')).player; renderTopBar(); } catch { /* keep the last balance */ }
@@ -400,7 +400,7 @@ function renderBetPanel() {
   const stats = renderBetPanel.stats?.roomId === view.id ? renderBetPanel.stats.balls : {};
   drawBetPanel({
     jackpot: view.jackpot / 100, best: view.best_time_ms ? { time: view.best_time_ms / 1000, id: view.best_ball } : null,
-    bets: rs.bets, stats, chips: r.rules.chips, chip, balance: player.balance / 100, payouts: r.rules.payouts_pct.map(p => p / 100), canTopUp: false,
+    confirmed: rs.bets, slip: {}, pending: 0, stats, chips: r.rules.chips, chip, balance: player.balance / 100, payouts: r.rules.payouts_pct.map(p => p / 100), canTopUp: false,
     exactPayouts: r.rules.exact_payouts_pct.map(p => p / 100), lastBets: rs.lastBets, maxBet: r.rules.max_bet_per_round / 100, busy: rs.busy || rs.inFlight > 0,
     onBet: id => placeBet(id), onExact: placeExact, onChip: c => { chip = c; renderBetPanel(); }, onCancel: clearBets, onRebet: rebet, onDouble: doubleBets,
   });
@@ -458,7 +458,7 @@ export async function startRemote(server) {
   const deep = location.hash.match(/room=([\w]+)/);
   if (deep) enterRoom(deep[1]); else showLobby();
   window.__game = {
-    mode: 'remote', race, enterRoom, showLobby, placeBet, placeExact, doubleBets, rebet, clearBets, slip,
+    mode: 'remote', race, enterRoom, showLobby, placeBet, placeExact, doubleBets, rebet, clearBets, picker,
     showAccount, signOut, get account() { return account; }, me: () => api('/api/game/me'),
     get player() { return player; }, get view() { return view; }, get round() { return rs; }, get offset() { return offset; },
   };

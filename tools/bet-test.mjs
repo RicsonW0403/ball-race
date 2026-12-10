@@ -2,7 +2,7 @@
 //   payouts (1st ×3, 2nd ×1.5, 3rd ×1.1, others lose), 4% of bets into the jackpot,
 //   the Best Run jackpot paying out on a new record, history (1st counts, median place),
 //   and open bets being refunded when the page is reloaded mid-round; then, through the panel itself, the
-//   Correct result bet (picking a sequence, payout, no jackpot share), ×2, Rebet and Cancel bet; then the race
+//   Correct result bet (picking a sequence, payout, no jackpot share), ×2, Rebet, Clear slip and Confirm bet (taps only fill the slip; the unconfirmed slip is dropped at close; Confirm pulses in the last 5 s); then the race
 //   screen: a labelled column for each sequence, with the place each marble was picked for beside its row (following
 //   the marble as the standings change), and times with two decimals; then the start: through betting the marbles wait
 //   behind the ramp's bar in number order, once bets close they roll into their own slots with no hop, in place when
@@ -28,14 +28,15 @@ const r1 = await page.evaluate(async () => {
   g.save.best = { time: 999, id: 'aurora', round: 0 };
   const bal0 = g.save.balance, jp0 = g.save.jackpot;
   g.placeBet('sol', 100); g.placeBet('moss', 100); g.placeBet('jam', 100); g.placeBet('ember', 50);
+  const slipped = g.save.balance; g.confirmBets();
   const afterBets = g.save.balance;
   await g.prepared; g.closeBets();
-  return { bal0, jp0, afterBets };
+  return { bal0, jp0, afterBets, slipped };
 });
 await page.waitForFunction(() => __game.phase === 'results', null, { timeout: 120000, polling: 250 });
 const s1 = await page.evaluate(() => ({ bal: __game.save.balance, jp: __game.save.jackpot, set: __game.settlement, best: __game.save.best, stats: __game.save.stats }));
 check('settled order is the drawn order', s1.set.order.join(',') === order, s1.set.order);
-check('stakes taken when placed', r1.afterBets === r1.bal0 - 350, r1.afterBets);
+check('taps only fill the slip; the stakes are taken at Confirm', r1.slipped === r1.bal0 && r1.afterBets === r1.bal0 - 350, r1);
 const jpBefore = r1.jp0 + 350 * 0.04;   // 4% of this round's bets went in before the race
 const expectRet = 100 * 3 + 100 * 1.5 + 100 * 1.1 + 0 + jpBefore;   // + the jackpot: new record, and we backed the winner
 check('payouts ×3 / ×1.5 / ×1.1 / lose, plus jackpot', near(s1.set.returned, expectRet), s1.set.returned);
@@ -48,7 +49,7 @@ check('history: sol has one 1st place', s1.stats.sol.places[0] === 1 && s1.stats
 const r2 = await page.evaluate(async () => {
   const g = __game; g.newRound();
   g.save.best = { time: 0.01, id: 'aurora', round: 0 };   // unbeatable record
-  const jp0 = g.save.jackpot; g.placeBet('aurora', 500);
+  const jp0 = g.save.jackpot; g.placeBet('aurora', 500); g.confirmBets();
   await g.prepared; g.closeBets();
   return { jp0 };
 });
@@ -58,69 +59,82 @@ check('jackpot grows by 4% of bets when no record', near(s2.jp, r2.jp0 + 20) && 
 check('two rounds in history', s2.rounds === 2, s2.rounds);
 
 // open bets are refunded if the page reloads mid-round
-const r3 = await page.evaluate(() => { const g = __game; g.newRound(); const b = g.save.balance; g.placeBet('moss', 50); return { b }; });
+const r3 = await page.evaluate(() => { const g = __game; g.newRound(); const b = g.save.balance; g.placeBet('moss', 50); g.confirmBets(); return { b }; });
 await page.reload(); await page.waitForTimeout(800);
 const s3 = await page.evaluate(() => __game.save.balance);
 check('open bets refunded on reload', near(s3, r3.b), { before: r3.b, after: s3 });
 
 // Correct result through the panel (the reload fixed the order again: sol, moss, jam, ...)
 const btn = sel => page.$eval(sel, b => b.disabled);
-const buttons = async () => ({ cancel: await btn('#bet-actions .cancel'), rebet: await btn('#bet-actions .rebet'), x2: await btn('#bet-actions .x2') });
+const buttons = async () => ({ clear: await btn('#bet-actions .clear'), confirm: await btn('#bet-actions .confirm'), rebet: await btn('#bet-actions .rebet'), x2: await btn('#bet-actions .x2') });
 const same = (name, got, want) => check(name, JSON.stringify(got) === JSON.stringify(want), got);
 const tap = id => page.click(`#balls .ball[data-id="${id}"]`);
-same('nothing bet yet: only Rebet (round 2 had a bet)', await buttons(), { cancel: true, rebet: false, x2: true });
+const state = () => page.evaluate(() => ({ slip: { ...__game.betSlip.bets }, bets: __game.bets, bal: __game.save.balance }));
+same('nothing on the slip: only Rebet (round 2 had a bet)', await buttons(), { clear: true, confirm: true, rebet: false, x2: true });
 await page.evaluate(() => { __game.save.best = { time: 999, id: 'aurora', round: 0 }; __game.save.balance = 1000; });
 await page.click('#bet-method [data-m="exact"]');
 await tap('sol');
 check('one pick is not enough', await btn('#slip .place'), null);
 await tap('jam'); await tap('moss'); await tap('jam'); await tap('jam');   // taking jam out moves moss up; then jam goes last
-same('picks are in tapping order', await page.evaluate(() => __game.slip.picks), ['sol', 'moss', 'jam']);
+same('picks are in tapping order', await page.evaluate(() => __game.picker.picks), ['sol', 'moss', 'jam']);
 await page.click('#chips .chip[data-c="50"]'); await page.click('#chips .chip[data-c="10"]');
 same('the picks survive a redraw', await page.$$eval('#balls .pos', els => els.map(e => e.closest('.ball').dataset.id + e.textContent)), ['moss2nd', 'sol1st', 'jam3rd']);
 check('the slip shows the numbers and the multiplier', (await page.textContent('#slip')).includes('4 - 3 - 5 · ×101'), await page.textContent('#slip'));
-const slipNow = () => page.evaluate(() => ({ picks: __game.slip.picks, bets: __game.bets, shown: [...document.querySelectorAll('#balls .pos')].map(e => e.closest('.ball').dataset.id + e.textContent),
-  hint: document.querySelector('#slip .line span').textContent }));
 await page.evaluate(() => { __game.save.balance = 5; });
 await page.click('#slip .place');
-same('a refused bet keeps the picks', await slipNow(), { picks: ['sol', 'moss', 'jam'], bets: {}, shown: ['moss2nd', 'sol1st', 'jam3rd'], hint: '4 - 3 - 5 · ×101' });
+same('Bet puts the sequence on the slip and clears the picks, taking nothing', { ...(await state()), picks: await page.evaluate(() => __game.picker.picks) }, { slip: { 'sol-moss-jam': 10 }, bets: {}, bal: 5, picks: [] });
+check('Confirm is off when the slip is more than the balance', await btn('#bet-actions .confirm'), null);
+check('Confirm shows the slip total', (await page.textContent('#bet-actions .confirm')).trim() === 'Confirm bet 10', await page.textContent('#bet-actions .confirm'));
 await page.evaluate(() => { __game.save.balance = 1000; });
-await page.click('#slip .place');
-same('a placed bet clears the picks', await slipNow(), { picks: [], bets: { 'sol-moss-jam': 10 }, shown: [], hint: 'Tap 2 to 7 marbles in finishing order' });
-await tap('moss');
-same('and the next tap is 1st', (await slipNow()).shown, ['moss1st']);
-await tap('sol');
-await page.click('#slip .place');
-same('two sequences placed', await page.evaluate(() => ({ bets: __game.bets, bal: __game.save.balance })), { bets: { 'sol-moss-jam': 10, 'moss-sol': 10 }, bal: 980 });
-same('with bets: Cancel bet and ×2 are on', await buttons(), { cancel: false, rebet: true, x2: false });
+await tap('moss'); await tap('sol'); await page.click('#slip .place');
+same('a second sequence joins the slip', await state(), { slip: { 'sol-moss-jam': 10, 'moss-sol': 10 }, bets: {}, bal: 1000 });
+same('with a slip: Clear slip, Confirm and ×2 are on, Rebet is off', await buttons(), { clear: false, confirm: false, rebet: true, x2: false });
 await page.click('#bet-actions .x2');
-same('×2 doubles every stake', await page.evaluate(() => ({ bets: __game.bets, bal: __game.save.balance })), { bets: { 'sol-moss-jam': 20, 'moss-sol': 20 }, bal: 960 });
-const r4 = await page.evaluate(async () => { const g = __game, jp0 = g.save.jackpot; await g.prepared; g.closeBets(); return { jp0 }; });
+same('×2 doubles the slip only', await state(), { slip: { 'sol-moss-jam': 20, 'moss-sol': 20 }, bets: {}, bal: 1000 });
+await page.click('#bet-actions .confirm');
+same('Confirm bet takes the stakes and empties the slip', await state(), { slip: {}, bets: { 'sol-moss-jam': 20, 'moss-sol': 20 }, bal: 960 });
+const r4 = await page.evaluate(async () => { const g = __game, jp0 = g.save.jackpot; g.placeBet('aurora', 10); await g.prepared; g.closeBets(); return { jp0, slip: { ...g.betSlip.bets } }; });
+same('the unconfirmed slip is dropped at close', r4.slip, {});
 await page.waitForFunction(() => __game.phase === 'results', null, { timeout: 120000, polling: 250 });
 const s4 = await page.evaluate(() => ({ set: __game.settlement, bal: __game.save.balance, rows: [...document.querySelectorAll('#results .seq-row')].map(r => r.textContent.replace(/\s+/g, ' ').trim()) }));
-check('the exact sequence pays ×101 and the wrong order nothing', near(s4.set.returned, 20 * 101) && near(s4.bal, 960 + 2020), s4);
+check('the exact sequence pays ×101 and the wrong order nothing; the dropped slip cost nothing', near(s4.set.returned, 20 * 101) && s4.set.staked === 40 && near(s4.bal, 960 + 2020), s4);
 check('a sequence does not share the Best Run jackpot', s4.set.jackpot?.paid === 0 && near(s4.set.jackpot.rolled, r4.jp0 + 40 * 0.04), s4.set.jackpot);
 same('results list both sequences', s4.rows, ['4 - 3 - 5 ×101 +2,020', '3 - 4 −20']);
 
 await page.evaluate(() => __game.newRound());
-same('a new round starts with no picks, and Rebet on', { picks: await page.evaluate(() => __game.slip.picks), ...(await buttons()) }, { picks: [], cancel: true, rebet: false, x2: true });
+same('a new round starts with no picks, and Rebet on', { picks: await page.evaluate(() => __game.picker.picks), ...(await buttons()) }, { picks: [], clear: true, confirm: true, rebet: false, x2: true });
 await page.click('#bet-actions .rebet');
-same('Rebet places the last bets again', await page.evaluate(() => ({ bets: __game.bets, bal: __game.save.balance })), { bets: { 'sol-moss-jam': 20, 'moss-sol': 20 }, bal: 2940 });
-same('Rebet works once', { ...(await buttons()), again: await page.evaluate(() => { __game.rebet(); return __game.save.balance; }) }, { cancel: false, rebet: true, x2: false, again: 2940 });
-await page.evaluate(() => { __game.save.balance = 39; });
-check('×2 does nothing without the coins', await page.evaluate(() => { __game.doubleBets(); return __game.bets['moss-sol'] === 20 && __game.save.balance === 39; }), null);
+same('Rebet fills the slip with the last bets, taking nothing', await state(), { slip: { 'sol-moss-jam': 20, 'moss-sol': 20 }, bets: {}, bal: 2980 });
+same('Rebet is off while the slip has bets', await buttons(), { clear: false, confirm: false, rebet: true, x2: false });
+await page.click('#bet-actions .confirm');
+same('Confirm places the rebet', await state(), { slip: {}, bets: { 'sol-moss-jam': 20, 'moss-sol': 20 }, bal: 2940 });
+await page.evaluate(() => { __game.betSlip.fill({ 'moss-sol': 20 }); __game.save.balance = 19; __game.picker.method = 'single'; __game.picker.reset(); });
+await tap('sol');   // redraws the panel
+await page.evaluate(() => { __game.save.balance = 19; });
+await page.click('#chips .chip[data-c="10"]');   // redraws with the small balance
+check('Confirm is off without the coins', await btn('#bet-actions .confirm'), null);
 await page.evaluate(() => { __game.save.balance = 2940; });
-await tap('sol');
-await page.click('#bet-actions .cancel');
-same('Cancel bet takes everything back and empties the picks', await page.evaluate(() => ({ bets: __game.bets, bal: __game.save.balance, picks: __game.slip.picks })), { bets: {}, bal: 2980, picks: [] });
+await page.click('#chips .chip[data-c="10"]');
+await page.click('#bet-actions .clear');
+same('Clear slip empties the slip only: confirmed stakes stay', await state(), { slip: {}, bets: { 'sol-moss-jam': 20, 'moss-sol': 20 }, bal: 2940 });
 const NOTE = "Correct result bets don't win the Best Run jackpot";
+await page.click('#bet-method [data-m="exact"]');
 const panel = () => page.$eval('#bet-panel', e => e.textContent);
 check('Correct result says it does not win the jackpot', (await panel()).includes(NOTE), await panel());
 await page.evaluate(() => __game.placeBet('moss-sol', 10));
 await page.click('#bet-method [data-m="single"]');
 check('Single does not, even with a sequence placed', !(await panel()).includes(NOTE), await panel());
-await page.click('#bet-actions .cancel');
+await page.click('#bet-actions .clear');
 await tap('moss');
-same('Single still bets with one tap', await page.evaluate(() => __game.bets), { moss: 10 });
+same('Single still adds to the slip with one tap', (await state()).slip, { moss: 10 });
+check('the tile shows the confirmed stake and the new one apart', await page.$eval('#balls [data-id="moss"] .stake', e => e.textContent.trim() === '10' && e.querySelector('.new') !== null), null);
+
+// Confirm pulses in the last 5 s, when there is a slip
+await page.goto('http://localhost:5199/ball-race?mode=local&ts=40&bettime=4');
+await page.waitForFunction(() => window.__game && __game.phase === 'betting'); await page.waitForTimeout(500);
+check('no pulse with an empty slip', await page.$eval('#bet-actions .confirm', e => !e.classList.contains('pulse')), null);
+await page.evaluate(() => __game.placeBet('moss', 10)); await page.waitForTimeout(300);
+check('Confirm pulses with a slip in the last 5 s', await page.$eval('#bet-actions .confirm', e => e.classList.contains('pulse')), null);
 
 // on a landscape phone too, every control can be reached (the sheet may scroll)
 for (const [width, height] of [[844, 390], [667, 375], [390, 667]]) for (const m of ['exact', 'single']) {
@@ -142,7 +156,7 @@ await page.waitForFunction(() => window.__game);
 const frames = n => page.evaluate(n => new Promise(done => { const f = () => (n-- ? requestAnimationFrame(f) : done()); f(); }), n);
 // (fresh = false: bet in the round open now, the one ?result= fixed after the page loaded)
 const raceWith = async (bets, fresh = true) => {
-  await page.evaluate(async ([bets, fresh]) => { const g = __game; if (fresh) g.newRound(); g.save.balance = 1000; for (const [key, stake] of bets) g.placeBet(key, stake); await g.prepared; g.closeBets(); }, [bets, fresh]);
+  await page.evaluate(async ([bets, fresh]) => { const g = __game; if (fresh) g.newRound(); g.save.balance = 1000; for (const [key, stake] of bets) g.placeBet(key, stake); g.confirmBets(); await g.prepared; g.closeBets(); }, [bets, fresh]);
   // (the race screen as the countdown shows it: once the roll is over)
   await page.waitForFunction(() => __game.race.state === 'countdown' && __game.race.time === 0 && !__game.race.rolling(), null, { timeout: 30000, polling: 'raf' });
   await frames(3);
