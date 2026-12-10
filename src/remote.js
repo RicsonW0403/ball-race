@@ -285,12 +285,13 @@ function clearBets() {
   return true;
 }
 
-// A confirmed slip: the round's bets and the balance from the reply (less the slip, if the wallet couldn't be read).
+// A confirmed slip: the balance from the reply (less the slip, if the wallet couldn't be read), and the hub hears of
+// the debit even if the player has left the room since; the round's bets only while this page still shows it.
 function confirmed(mine, res, totalCents) {
-  mine.bets = stakesOf(res.bets);
   if (res.balance != null) balance = res.balance; else if (balance != null) balance -= totalCents;
   notifyBalance(HUB);
-  renderBetPanel(); renderTopBar();
+  if (rs === mine) { mine.bets = stakesOf(res.bets); renderBetPanel(); }
+  renderTopBar();
 }
 
 // Sends the slip under `key`. A request that gets no answer (or a 5xx) is sent again with the same key, which the
@@ -334,7 +335,10 @@ async function confirmBets() {
     renderBetPanel();
     return false;
   }
-  if (rs !== mine) return false;
+  if (rs !== mine) {   // left the room meanwhile: the debit still counts
+    if (res.slip.status === 'confirmed') confirmed(mine, res, total * 100); else pollSlip(mine, res.slip.id);
+    return false;
+  }
   mine.unsure = null;
   if (res.slip.status === 'confirmed') {
     mine.confirming = null;
@@ -360,18 +364,18 @@ async function pollSlip(mine, id) {
   const end = Date.now() + POLL_FOR_MS;
   while (Date.now() < end) {
     await sleep(POLL_MS);
-    if (rs !== mine || ended) return null;
+    if (ended) return null;   // (it goes on after the player leaves the room: a debit that lands still updates the balance)
     let res;
     try { res = await api(`/api/game/slips/${id}`); } catch (e) {
       if (e.code === 'no_session' || e.code === 'no_slip') return null;
       continue;   // a failed poll isn't the slip's outcome
     }
-    if (rs !== mine) return null;
     const status = res.slip.status;
     if (status === 'debiting') continue;
     mine.pending.delete(String(id));
     if (status === 'confirmed') confirmed(mine, res, res.slip.total);
-    else if (status === 'rejected') { flashBalance(); note("You don't have enough coins for this bet", 3500); }
+    if (rs !== mine) return status;
+    if (status === 'rejected') { flashBalance(); note("You don't have enough coins for this bet", 3500); }
     else if (status === 'late') note('Betting closed before your bet was confirmed. It will be refunded.', 4000);
     renderBetPanel();
     return status;

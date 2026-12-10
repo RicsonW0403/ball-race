@@ -1,7 +1,8 @@
 // Platform mode in the browser, end to end: the built game server (in this process, as server/index.ts runs it) on
 // a throwaway Postgres, with its wallet on the fake platform (tests/fake-platform.ts), driven by headless Chromium.
 //   - the page opens from ?launch=, greets the player, and the token is gone from the address;
-//   - two taps leave nothing debited; Confirm bet makes one debit and the balance updates;
+//   - two taps leave nothing debited; Confirm bet makes one debit and the balance updates; a Confirm whose reply is
+//     lost is sent again under its key and debited once;
 //   - the race plays back in step with the server's clock; the unconfirmed slip is dropped when betting closes;
 //   - the results balance matches the fake's;
 //   - no session shows the open-from-hub screen: a reload without ?launch= keeps the session, but a used launch in a
@@ -120,13 +121,24 @@ try {
   check('Confirm makes one debit, and the balance updates', JSON.stringify(after.debits) === '[8000]' && after.fake === 92_000 && after.shown === 92_000 && after.top === '920', after);
   if (shots) await a.screenshot({ path: `${shots}_confirmed.png` });
 
+  // a Confirm whose reply is lost (the server got it): the page sends it again under the same key, and it is debited once
+  let lost = 0;
+  await a.route('**/slips', async r => { if (lost++) return r.continue(); await r.fetch(); return r.abort(); });
+  await a.click('.ball[data-id="sol"]');
+  await a.click('#bet-actions .confirm');
+  await until(a, () => __game.round.bets.sol === 20 && !__game.betSlip.total() && !__game.round.confirming, 15000);
+  await a.unroute('**/slips');
+  const resent = { posts: lost, debits: debitsOf(ada).map(m => m.amount), fake: fake.balance(ada), shown: await a.evaluate(() => __game.balance) };
+  check('a Confirm whose reply is lost is sent again with its key and debited once', resent.posts === 2 && JSON.stringify(resent.debits) === '[8000,1000]'
+    && resent.fake === 91_000 && resent.shown === 91_000, resent);
+
   // ---------- close: the unconfirmed slip is dropped ----------
   await a.click('.ball[data-id="sol"]');
   check('a tap after Confirm goes on the slip', await a.evaluate(() => __game.betSlip.bets.sol === 10), null);
   await until(a, () => __game.view.round.phase !== 'betting', 40000);
   await sleep(300);
   const closed = { slip: await a.evaluate(() => __game.betSlip.total()), bets: await a.evaluate(() => __game.round.bets), debits: debitsOf(ada).length };
-  check('the slip is discarded at close', closed.slip === 0 && closed.bets.sol === 10 && closed.debits === 1, closed);
+  check('the slip is discarded at close', closed.slip === 0 && closed.bets.sol === 20 && closed.debits === 2, closed);
 
   // ---------- race, results ----------
   await until(a, () => __game.race.state === 'racing' && __game.race.time > 3, 90000);
@@ -140,7 +152,7 @@ try {
     if (res.shown === res.fake && res.credits) break;
     await sleep(200);
   }
-  check('the results balance matches the fake', res.shown === res.fake && res.credits > 0 && res.fake > 92_000, res);
+  check('the results balance matches the fake', res.shown === res.fake && res.credits > 0 && res.fake > 91_000, res);
 
   // ---------- no session ----------
   await a.reload();
