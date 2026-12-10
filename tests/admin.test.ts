@@ -1,7 +1,13 @@
 // The admin API over real HTTP: the hub's role headers are the only way in. Roles on every route,
 // rules versions, and results kept secret while a round takes bets.
 
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { createApp } from '../server/app.ts'
 import { createAdminApi } from '../server/admin-api.ts'
 import { courseError, courseEstimate, DEFAULT_COURSES, defaultCourse, PIECES } from '../server/courses.ts'
 import { connect, migrate, type Sql } from '../server/db.ts'
@@ -536,6 +542,27 @@ describe('rounds and players', () => {
     expect(JSON.stringify(betting.json)).not.toContain('"s"')
     await store.markPhase(id, ['betting'], 'closed')
     expect((await owner.get(`/api/admin/rooms/${room.id}/rounds`)).json.rounds[0].result).toEqual(order)
+  })
+})
+
+describe('pages', () => {
+  it('/admin and /admin/* serve the game page, like /', async () => {
+    const dist = await mkdtemp(join(tmpdir(), 'ballrace-dist-'))
+    await mkdir(dist, { recursive: true })
+    await writeFile(join(dist, 'ball-race.html'), '<title>GAME</title>')
+    await writeFile(join(dist, 'index.html'), '<title>HUB</title>')
+    const server = createServer(createApp(async () => false, dist))
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    try {
+      for (const p of ['/', '/admin', '/admin/team']) {
+        const r = await fetch(base + p)
+        expect([r.status, await r.text()], p).toEqual([200, '<title>GAME</title>'])
+      }
+    } finally {
+      server.close()
+      await rm(dist, { recursive: true, force: true })
+    }
   })
 })
 

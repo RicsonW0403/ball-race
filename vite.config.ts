@@ -25,8 +25,8 @@ function gameApi(env: Record<string, string>): Plugin {
       // A dev-server restart creates a new API; stop this one's rooms and database first.
       server.httpServer?.once('close', () => void api.close())
       server.middlewares.use((req, res, next) => {
-        // / and /ball-race (and /ball-race/...) are the marble race game; the query (e.g. ?mode=local) is kept.
-        if (req.url && /^(\/|\/ball-race(\/[^?]*)?)(\?|$)/.test(req.url)) req.url = '/ball-race.html' + (req.url.match(/\?.*/)?.[0] ?? '')
+        // /, /admin and /ball-race (and their sub-paths) are the marble race game; the query (e.g. ?mode=local) is kept.
+        if (req.url && /^(\/|\/(ball-race|admin)(\/[^?]*)?)(\?|$)/.test(req.url)) req.url = '/ball-race.html' + (req.url.match(/\?.*/)?.[0] ?? '')
         api(req, res).then((handled) => handled || next(), next)
       })
     },

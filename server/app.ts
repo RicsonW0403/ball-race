@@ -118,8 +118,8 @@ export function createApp(api: ApiHandler, dist: string, opts: AppOptions = {}) 
         res.end('Bad request')
         return
       }
-      // Pages: the marble race game at / and /ball-race; the old hub page answers everywhere else (until it is removed).
-      const isGame = path === '/' || path === '/ball-race' || path.startsWith('/ball-race/')
+      // Pages: the marble race game at /, /ball-race and /admin; the old hub page answers everywhere else (until it is removed).
+      const isGame = path === '/' || path === '/ball-race' || path.startsWith('/ball-race/') || path === '/admin' || path.startsWith('/admin/')
       const page = isGame ? 'ball-race.html' : 'index.html'
       const file = join(dist, isGame ? page : path)
       let body: Buffer
