@@ -154,7 +154,30 @@ describe('settlement and void write payouts', () => {
     logs.length = 0
     expect(await wallet.confirm(id)).toBe('debiting')
     expect(logs.some((l) => l.includes('LOUD') && l.includes('tx_conflict'))).toBe(true)
+    expect((await sql`select status, attempts, last_error from race_stakes where id = ${id}`)[0]).toMatchObject({ status: 'debiting', attempts: 1, last_error: expect.stringContaining('tx_conflict') })
     await store.voidRound(r)
+  })
+
+  it('kick coalesces: three kicks during a sweep make exactly one more sweep, and a kick after stop does nothing', async () => {
+    // a payout the platform always refuses (unknown player): each sweep tries it once and counts an attempt
+    const ghost = await seedPlayer(sql, 'Kay')
+    await sql`insert into race_payouts (tx_id, player_id, kind, amount, ref) values ('win:kick-test', ${ghost}, 'win', 100, 'win 0')`
+    const w = createWallet({ sql, store, platform: createPlatform({ url: fake.url, key: fake.key }), log: () => {}, sweepMs: 0 })
+    const attempts = async () => Number((await sql`select attempts from race_payouts where tx_id = 'win:kick-test'`)[0].attempts)
+    let release!: () => void
+    fake.holdNext(new Promise<void>((res) => (release = res))) // the first sweep waits on the platform
+    w.kick()
+    await new Promise((res) => setTimeout(res, 300))
+    w.kick(); w.kick(); w.kick()
+    release()
+    await w.idle()
+    expect(await attempts()).toBe(2)
+    w.stop()
+    w.kick()
+    await w.idle()
+    await w.sweep()
+    expect(await attempts()).toBe(2)
+    await sql`delete from race_payouts where tx_id = 'win:kick-test'`
   })
 
   it('My bets shows the jackpot share from payouts', async () => {

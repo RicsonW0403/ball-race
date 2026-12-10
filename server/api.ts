@@ -88,7 +88,7 @@ export function createApi(opts: ApiOptions): Api {
       }
       adminApi = createAdminApi({ store: s, engine: () => engine, engineEnabled: opts.engine, ipOf, serviceKey: opts.adminServiceKey })
       if (opts.engine && !closed) {
-        engine = await startEngine({ store: s, simDir: opts.simDir, initialRooms: opts.initialRooms, workers: opts.simWorkers, onPayouts: () => void wallet?.sweep().catch((err) => log(`[wallet] sweep failed: ${err}`)), log: (m) => log(`[engine] ${m}`) })
+        engine = await startEngine({ store: s, simDir: opts.simDir, initialRooms: opts.initialRooms, workers: opts.simWorkers, onPayouts: () => wallet?.kick(), log: (m) => log(`[engine] ${m}`) })
         if (closed) await engine.stop()
       } else if (!opts.engine) log('[engine] off (GAME_ENGINE=off): rooms are not running in this process')
     } catch (err) {

@@ -32,6 +32,8 @@ export interface Wallet {
   pay(payoutId: number): Promise<void>
   /** Retry every `debiting` slip and `pending` payout: one player's, or everyone's. */
   sweep(playerId?: string): Promise<void>
+  /** Sweep everything soon without waiting: coalesces with a sweep in progress; does nothing once stopped. */
+  kick(): void
   /** Wait for the wallet calls and the sweep in progress (before closing the database). */
   idle(): Promise<void>
   /** Stop the timed sweep. */
@@ -65,6 +67,7 @@ export function createWallet(o: { sql: Sql; store: Store; platform: Platform; lo
       // a refusal that retrying can't fix needs a person to look: say so loudly (it is still retried, in case it was a fault on the platform's side)
       const loud = err instanceof PlatformError && LOUD_CODES.has(err.code)
       log(`[wallet]${loud ? ' LOUD' : ''} debit for slip ${id} (player ${s.player_id}) failed, will retry:`, why(err))
+      await sql`update race_stakes set attempts = attempts + 1, last_error = ${String(why(err)).slice(0, 500)} where id = ${id} and status = 'debiting'`
       return 'debiting'
     }
     const status = await store.finishSlip(id)
@@ -123,6 +126,7 @@ export function createWallet(o: { sql: Sql; store: Store; platform: Platform; lo
   }
 
   async function sweep(playerId?: string): Promise<void> {
+    if (stopped) return
     const mine = playerId ? sql`and player_id = ${playerId}` : sql``
     const slips = await sql<{ id: number }[]>`select id from race_stakes where status = 'debiting' ${mine} order by id limit 1000`
     // one player's rows all at once; everyone's BATCH at a time
@@ -131,12 +135,28 @@ export function createWallet(o: { sql: Sql; store: Store; platform: Platform; lo
     await inBatches(payouts.map((r) => r.id), pay, playerId ? payouts.length || 1 : BATCH)
   }
 
+  let again = false
+  /** Full sweeps, one at a time; `again` (set by kick) runs one more when the current one ends. */
+  function startSweeps() {
+    sweeping = (async () => {
+      do {
+        again = false
+        await sweep().catch((err) => log('[wallet] sweep failed:', err))
+      } while (again && !stopped)
+    })().finally(() => (sweeping = null))
+  }
+
   /** The timed sweep: never two at once. */
   function tick() {
     if (stopped || sweeping) return
-    sweeping = sweep()
-      .catch((err) => log('[wallet] sweep failed:', err))
-      .finally(() => (sweeping = null))
+    startSweeps()
+  }
+
+  /** Something new is owed (a round settled or voided): sweep soon. Kicks during a sweep share one more sweep; never throws. */
+  function kick() {
+    if (stopped) return
+    if (sweeping) again = true
+    else startSweeps()
   }
 
   const sweepMs = o.sweepMs ?? SWEEP_MS
@@ -150,6 +170,7 @@ export function createWallet(o: { sql: Sql; store: Store; platform: Platform; lo
     confirm,
     pay,
     sweep,
+    kick,
     async idle() {
       // a slip's step can start its refund's payment: wait until nothing is left
       for (;;) {

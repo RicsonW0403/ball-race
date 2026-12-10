@@ -189,6 +189,8 @@ export async function migrate(sql: Sql) {
         confirmed_at timestamptz,
         unique (player_id, key)
       )`
+    await tx`alter table race_stakes add column if not exists attempts integer not null default 0`
+    await tx`alter table race_stakes add column if not exists last_error text`
     await tx`create index if not exists race_stakes_round on race_stakes (round_id)`
     // Money owed to a player (win, jackpot, refund, void), paid to the platform by a sweep under `tx_id`.
     await tx`
