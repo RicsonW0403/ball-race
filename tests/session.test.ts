@@ -51,8 +51,20 @@ it('platform unreachable: session 502 unreachable; me answers balance null', asy
 it('refuses the old all-in-one database', async () => {
   const url = await freshDatabase(); const sql = connect(url)
   await sql`create table race_ledger (id int)`
-  await expect(migrate(sql)).rejects.toThrow(/old all-in-one ballrace database/)
+  await expect(migrate(sql)).rejects.toThrow(/old all-in-one ballrace database.*drop every race_\* table/s)
   await sql.end()
+})
+it('/me answers within about 4 s with balance null when the platform hangs', async () => {
+  const id = fake.addPlayer('Hang', 700)
+  const { token } = await (await post(s.base, '/api/session', { launch: fake.launch(id) })).json()
+  let release!: () => void
+  fake.holdNextRead(new Promise<void>((r) => (release = r)))
+  const t0 = Date.now()
+  const r = await get(s.base, '/api/game/me', { 'x-session-token': token })
+  const took = Date.now() - t0
+  release()
+  expect(await r.json()).toEqual({ player: { id, name: 'Hang' }, balance: null })
+  expect(took).toBeLessThan(4000)
 })
 it('database without the platform: game false and player routes 503 no_platform', async () => {
   const d = await startServer({ databaseUrl: await freshDatabase() })

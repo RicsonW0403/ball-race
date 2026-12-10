@@ -254,3 +254,34 @@ async function settleWait(base: string, room: string, round: string) {
   }
   throw new Error('round never settled')
 }
+
+describe('rows that fail for good do not hide newer ones', () => {
+  it('with more stuck payouts and slips than the sweep limit, a fresh one is still paid', async () => {
+    const db = connect(await freshDatabase())
+    await migrate(db)
+    const st = createStore(db)
+    const [{ id: room }] = await st.addRooms(1, { jackpot: 0 })
+    const w = createWallet({ sql: db, store: st, platform: createPlatform({ url: fake.url, key: fake.key }), log: () => {}, sweepMs: 0, sweepLimit: 2 })
+    try {
+      const ghost = await seedPlayer(db, 'Ghost2') // unknown to the platform: every credit and debit is refused
+      const now = Date.now()
+      const round = await st.createRound({
+        room_id: room, number: 1, seed: 1, course: ['spiral'], result: ORDER, salt: 'x', result_hash: resultHash(ORDER, 'x'),
+        rules: roundRules(DEFAULT_RULES, {}, 'long') as never, opens_at: new Date(now), closes_at: new Date(now + 60_000),
+      })
+      for (let i = 0; i < 3; i++) {
+        await db`insert into race_payouts (tx_id, player_id, round_id, kind, amount, ref, attempts) values (${'win:stuck' + i}, ${ghost}, ${round}, 'win', 100, 'win 0', 5)`
+        const { id } = await st.createSlip({ playerId: ghost, roomId: room, roundId: round, key: `g${i}`, bets: [{ ball: 'ember', amount: 10 }], total: 10, maxPerRound: LIMIT })
+        await db`update race_stakes set attempts = 5 where id = ${id}`
+      }
+      const good = await seedPlayer(db, 'Fresh', fake.addPlayer('Fresh', 1000))
+      await db`insert into race_payouts (tx_id, player_id, round_id, kind, amount, ref) values ('win:fresh', ${good}, ${round}, 'win', 100, 'win 0')`
+      const { id: slip } = await st.createSlip({ playerId: good, roomId: room, roundId: round, key: 'fresh', bets: [{ ball: 'ember', amount: 10 }], total: 10, maxPerRound: LIMIT })
+      await w.sweep()
+      expect((await db`select status from race_payouts where tx_id = 'win:fresh'`)[0].status).toBe('paid')
+      expect((await db`select status from race_stakes where id = ${slip}`)[0].status).toBe('confirmed')
+    } finally {
+      w.stop(); await w.idle(); await db.end()
+    }
+  })
+})

@@ -2,7 +2,7 @@
 // (remote.js loads three.js and the DOM, so launchFrom lives in src/launch.js and remote.js re-exports it.)
 import { describe, expect, it } from 'vitest'
 // @ts-expect-error plain JS module
-import { dropToken, launchFrom, modeOf, SESSION_KEY, storedToken, storeToken, unavailableLink } from '../src/launch.js'
+import { dropToken, launchFrom, storedFallback, modeOf, SESSION_KEY, storedToken, storeToken, unavailableLink } from '../src/launch.js'
 // @ts-expect-error plain JS module
 import { closeToHub, inHub, notifyBalance } from '../src/hub-bridge.js'
 
@@ -13,6 +13,12 @@ describe('client mode', () => {
     expect(launchFrom('?launch=abc')).toEqual({ launch: 'abc', rest: '' })
     expect(launchFrom('')).toEqual({ launch: null, rest: '' })
     expect(SESSION_KEY).toBe('marble-derby-session')
+  })
+
+  it('storedFallback: the stored session only for a page load without ?launch=', () => {
+    expect(storedFallback(null, 'old')).toBe('old')
+    expect(storedFallback(null, null)).toBeNull()
+    expect(storedFallback('abc', 'someone-elses')).toBeNull()
   })
 
   it('hub bridge posts only when framed, only to the hub origin', () => {

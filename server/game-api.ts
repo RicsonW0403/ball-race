@@ -126,8 +126,11 @@ export function createGameApi(opts: GameApiOptions) {
 
     if (method === 'GET' && path === '/api/game/me') {
       const player = await currentPlayer(req, true)
+      // the sweep and the balance read share one 3 s budget: the first screen waits for this, so a hung platform gives null
+      const deadline = Date.now() + SWEEP_WAIT_MS
       await sweepFor(player.id)
-      const balance = await opts.platform.player(player.id).then((r) => r.balance, () => null)
+      const left = Math.max(0, deadline - Date.now())
+      const balance = await Promise.race([balanceOf(player.id), new Promise<null>((r) => setTimeout(() => r(null), left).unref?.())])
       return send(res, 200, { player: { id: player.id, name: player.name }, balance }), true
     }
     if (method === 'GET' && path === '/api/game/me/bets') {

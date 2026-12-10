@@ -57,7 +57,7 @@ export async function migrate(sql: Sql) {
     await tx`select pg_advisory_xact_lock(hashtext('race_schema'))`
     // The old all-in-one database (guests, balances, a ledger) is not migrated: this game runs on a fresh one.
     const [old] = await tx`select to_regclass('race_ledger') as t`
-    if (old.t) throw new Error('This is the old all-in-one ballrace database (race_ledger exists); plan 3 runs on a fresh database')
+    if (old.t) throw new Error('This is the old all-in-one ballrace database (race_ledger exists); plan 3 runs on a fresh database. If the old code ever started on this database, drop every race_* table (or recreate the database) before deploying')
     // Players come from the hub (the platform): their id and name, never a balance.
     await tx`
       create table if not exists race_players (

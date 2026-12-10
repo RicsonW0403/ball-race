@@ -239,6 +239,11 @@ try {
   await b.goto(`${BASE}/`);
   await b.waitForSelector('#open-from-hub:not([hidden])', { timeout: 30000 });
   check('a dead stored session shows it too, and is dropped', await b.evaluate(() => localStorage.getItem('marble-derby-session') === null), null);
+  // a refused launch never falls back to a stored session (a shared device's other player), and drops it
+  await b.evaluate(tok => localStorage.setItem('marble-derby-session', tok), await a.evaluate(() => localStorage.getItem('marble-derby-session')));
+  await b.goto(`${BASE}/?launch=${firstLaunch}`);
+  await b.waitForSelector('#open-from-hub:not([hidden])', { timeout: 30000 });
+  check('a refused launch ignores the stored session and drops it', await b.evaluate(() => localStorage.getItem('marble-derby-session') === null && !document.querySelector('#lobby').classList.contains('on')), null);
   // a launch elsewhere replaces Ada's session: this page's next request shows the screen, not an error
   await fetch(`${BASE}/api/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ launch: fake.launch(ada) }) });
   await a.click('#back-btn');

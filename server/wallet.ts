@@ -22,6 +22,8 @@ import type { SlipStatus, Store } from './store.ts'
 export const SWEEP_MS = 10_000
 /** Rows a full sweep moves at once. */
 const BATCH = 10
+/** Rows one full sweep looks at, per kind. */
+const SWEEP_LIMIT = 1000
 /** Refusals that point at a wrong id or key rather than a passing fault. */
 const LOUD_CODES = new Set(['tx_conflict', 'no_player', 'bad_request', 'bad_game_key'])
 
@@ -40,8 +42,9 @@ export interface Wallet {
   stop(): void
 }
 
-export function createWallet(o: { sql: Sql; store: Store; platform: Platform; log: (...a: unknown[]) => void; sweepMs?: number }): Wallet {
+export function createWallet(o: { sql: Sql; store: Store; platform: Platform; log: (...a: unknown[]) => void; sweepMs?: number; sweepLimit?: number }): Wallet {
   const { sql, store, platform, log } = o
+  const limit = o.sweepLimit ?? SWEEP_LIMIT
   const slipsInflight = new Map<number, Promise<SlipStatus>>()
   const payInflight = new Map<number, Promise<void>>()
   let stopped = false
@@ -128,10 +131,11 @@ export function createWallet(o: { sql: Sql; store: Store; platform: Platform; lo
   async function sweep(playerId?: string): Promise<void> {
     if (stopped) return
     const mine = playerId ? sql`and player_id = ${playerId}` : sql``
-    const slips = await sql<{ id: number }[]>`select id from race_stakes where status = 'debiting' ${mine} order by id limit 1000`
+    const slips = await sql<{ id: number }[]>`select id from race_stakes where status = 'debiting' ${mine} order by attempts, id limit ${limit}`
+    // fewest attempts first: rows that keep failing never hide fresh ones
     // one player's rows all at once; everyone's BATCH at a time
     await inBatches(slips.map((r) => r.id), confirm, playerId ? slips.length || 1 : BATCH)
-    const payouts = await sql<{ id: number }[]>`select id from race_payouts where status = 'pending' ${mine} order by id limit 1000`
+    const payouts = await sql<{ id: number }[]>`select id from race_payouts where status = 'pending' ${mine} order by attempts, id limit ${limit}`
     await inBatches(payouts.map((r) => r.id), pay, playerId ? payouts.length || 1 : BATCH)
   }
 

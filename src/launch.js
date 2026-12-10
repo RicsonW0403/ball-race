@@ -39,6 +39,14 @@ export function unavailableLink(hub, href) {
     : { href, text: 'Try again', toHub: false, stripLaunch: false };
 }
 
+/**
+ * The stored session to fall back on: only for a page load without ?launch=. A launch that was present (and refused)
+ * never falls back: on a shared device the stored session may be another hub player's.
+ */
+export function storedFallback(launch, stored) {
+  return launch === null ? stored : null;
+}
+
 // The session token in localStorage, best effort: storage can be blocked (a cross-site frame, privacy settings),
 // and then even reading window.localStorage throws. The page keeps its token in memory either way.
 

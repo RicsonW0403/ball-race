@@ -1,5 +1,5 @@
 // The platform's wallet API, as a client (Contract 1 of the game-hub design;
-// see docs/game-integration.md). Server to server: every request carries
+// see game-hub/docs/game-integration.md). Server to server: every request carries
 // x-game-id: ball-race and x-game-key: PLATFORM_GAME_KEY. Money in cents.
 //
 //   redeem(token)  POST /api/wallet/launch/redeem   → { player: { id, name }, balance }   404 bad_launch

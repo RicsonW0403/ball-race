@@ -17,7 +17,7 @@ import { jackpotShare, picksOf, selectionKey } from '../server/bets.ts';
 import { race, picker, betSlip, marblesOf, singlesOf, sequencesOf, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
   renderResults as drawResults, hideResults, setNextIn, flashBalance, wireChrome, jackpotIcon } from './app.js';
 import { closeOnClick, closeToHub, inHub, notifyBalance } from './hub-bridge.js';
-import { dropToken, launchFrom, SESSION_KEY, storedToken, storeToken } from './launch.js';
+import { dropToken, launchFrom, SESSION_KEY, storedFallback, storedToken, storeToken } from './launch.js';
 
 export { launchFrom, SESSION_KEY };
 
@@ -567,9 +567,12 @@ export async function startRemote({ hub }) {
       if (e.code !== 'bad_launch') {
         return showError(e.code === 'unreachable' ? `Can't reach MINI GAMES right now (${e.message}). Try again in a moment.` : e.message);
       }
+      // refused: never fall back to the stored session (a shared device's other player); drop it
+      const old = storedToken();
+      if (old) dropToken(old);
     }
   }
-  token ??= storedToken();
+  token ??= storedFallback(launch, storedToken());
   if (!token) return noSession();
   try {
     const me = await api('/api/game/me');

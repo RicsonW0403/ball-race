@@ -4,6 +4,7 @@
 //   addPlayer(name, balance) → player id        launch(playerId) → one-time launch token
 //   balance(id)                                  moves: every applied debit/credit, in order
 //   failNext(n, 'down' | 'lost-reply')          the next n wallet calls: 503 / applied, then the socket is destroyed
+//   holdNextRead(until)                         the next balance read (GET player) waits for `until`
 //   holdNext(until)                             the next debit or credit waits for `until` before it is applied
 import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
@@ -26,6 +27,7 @@ export interface FakePlatform {
   moves: FakeMove[]
   failNext(n: number, how: 'down' | 'lost-reply'): void
   holdNext(until: Promise<unknown>): void
+  holdNextRead(until: Promise<unknown>): void
   close(): Promise<void>
 }
 
@@ -38,6 +40,7 @@ export async function startFakePlatform(): Promise<FakePlatform> {
   let failures = 0
   let how: 'down' | 'lost-reply' = 'down'
   let hold: Promise<unknown> | null = null
+  let holdRead: Promise<unknown> | null = null
 
   const reply = (res: ServerResponse, status: number, body: unknown) => {
     res.statusCode = status
@@ -77,6 +80,11 @@ export async function startFakePlatform(): Promise<FakePlatform> {
     }
     const m = /^\/api\/wallet\/players\/([^/]+)$/.exec(url.pathname)
     if (req.method === 'GET' && m) {
+      if (holdRead) {
+        const until = holdRead
+        holdRead = null
+        await until.catch(() => {})
+      }
       const p = players.get(decodeURIComponent(m[1]))
       if (!p) return answer(404, { error: 'No such player', code: 'no_player' })
       return answer(200, { player: { id: decodeURIComponent(m[1]), name: p.name }, balance: p.balance })
@@ -133,6 +141,9 @@ export async function startFakePlatform(): Promise<FakePlatform> {
     },
     holdNext(until) {
       hold = until
+    },
+    holdNextRead(until) {
+      holdRead = until
     },
     async close() {
       server.closeAllConnections()
