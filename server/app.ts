@@ -94,8 +94,10 @@ export function createApp(api: ApiHandler, dist: string, opts: AppOptions = {}) 
   return async function app(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
       for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v)
-      // Static files are cheap and cached by browsers; only the API is limited.
-      if (req.url?.startsWith('/api/') && !hasServiceKey(req, opts.adminServiceKey)) {
+      // Static files are cheap and cached by browsers; only the API is limited. /api/status and /api/health aren't: the
+      // page reads the status to pick its mode, and a 429 there must not make it guess.
+      const apiPath = req.url?.split('?')[0]
+      if (apiPath?.startsWith('/api/') && apiPath !== '/api/status' && apiPath !== '/api/health' && !hasServiceKey(req, opts.adminServiceKey)) {
         const rate = limiter.take(ipOf(req))
         if (!rate.ok) {
           send(res, 429, { error: 'Too many requests. Slow down and try again shortly.' }, { 'Retry-After': String(rate.retryAfterSec) })

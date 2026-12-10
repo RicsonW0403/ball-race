@@ -1,6 +1,7 @@
 // Synthesized sound effects (no audio files).
 let ctx, master;
-let muted = localStorage.getItem('marble-gacha-muted') === '1';
+// (storage may be blocked, in the hub's frame say: then the setting just isn't kept)
+let muted = (() => { try { return localStorage.getItem('marble-gacha-muted') === '1'; } catch { return false; } })();
 
 function ac() {
   if (!ctx) {
@@ -18,7 +19,7 @@ function ac() {
 export const isMuted = () => muted;
 export function toggleMute() {
   muted = !muted;
-  localStorage.setItem('marble-gacha-muted', muted ? '1' : '0');
+  try { localStorage.setItem('marble-gacha-muted', muted ? '1' : '0'); } catch { /* storage blocked */ }
   return muted;
 }
 

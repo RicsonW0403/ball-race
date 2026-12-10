@@ -577,6 +577,19 @@ describe('without a database', () => {
 })
 
 describe('rate limit', () => {
+  it('/api/status and /api/health are never rate limited', async () => {
+    const limited = await startServer({ databaseUrl: url, rateLimitPerMinute: 1 })
+    try {
+      const c = client(limited.base)
+      const codes: number[] = []
+      for (let i = 0; i < 5; i++) codes.push((await c.get('/api/status')).status, (await c.get('/api/health')).status)
+      expect(codes.filter((x) => x === 429)).toEqual([])
+      expect([(await c.get('/api/admin/me')).status, (await c.get('/api/admin/me')).status]).toContain(429) // the limit is on
+    } finally {
+      await limited.close()
+    }
+  })
+
   it('a valid admin key is never rate limited', async () => {
     const limited = await startServer({ databaseUrl: url, adminServiceKey: KEY, rateLimitPerMinute: 2 })
     try {

@@ -76,6 +76,12 @@ async function page(context) {
 }
 const debitsOf = id => fake.moves.filter(m => m.kind === 'debit' && m.player_id === id);
 const messages = p => p.evaluate(() => got.map(m => ({ type: m.data?.type, origin: m.origin })));
+// the hub page's messages once it has `n` (5 s at most: the frame is another process, and these pages render in software)
+async function messagesAt(p, n) {
+  for (let end = Date.now() + 5000; Date.now() < end && (await p.evaluate(() => got.length)) < n;) await sleep(100);
+  await sleep(300);   // (and nothing more after them)
+  return messages(p);
+}
 const gameFrame = p => p.frames().find(f => f.url().startsWith(BASE));
 // Polls fn in the page (or frame) until it is truthy. (Not waitForFunction: the page's CSP has no 'unsafe-eval'.)
 async function until(p, fn, timeout = 15000, arg) {
@@ -139,25 +145,34 @@ try {
   check('a Confirm whose reply is lost is sent again with its key and debited once', resent.posts === 2 && JSON.stringify(resent.debits) === '[8000,1000]'
     && resent.fake === 91_000 && resent.shown === 91_000, resent);
 
-  // a Confirm that gets no answer at all (the server got it), then one more chip and Confirm again: the first press is
-  // settled under its own key before a new key is used, so its chips are debited once
+  // a Confirm that gets no answer about its slip (the server got it; the reply is lost, then every resend meets a 429
+  // from the rate limiter), one more chip, and Confirm again while the 429s go on: nothing new is sent. Once they stop,
+  // Confirm settles the first press under its own key before a new key is used, so its chips are debited once.
   await a.evaluate(() => { __game.resendForMs = 1500; });
   let reached = 0, cut = true;
-  await a.route('**/slips', async r => { if (!cut) return r.continue(); if (!reached++) await r.fetch(); return r.abort(); });
+  await a.route('**/slips', async r => {
+    if (!cut) return r.continue();
+    if (!reached++) { await r.fetch(); return r.abort(); }
+    return r.fulfill({ status: 429, contentType: 'application/json', body: JSON.stringify({ error: 'Too many requests. Slow down and try again shortly.' }) });
+  });
   await a.click('.ball[data-id="riptide"]');
   await a.click('#bet-actions .confirm');
   await until(a, () => __game.round.unsure && !__game.round.confirming, 15000);
   const unknown = { debits: debitsOf(ada).length, slip: await a.evaluate(() => __game.betSlip.bets) };
-  cut = false;
   await a.click('.ball[data-id="riptide"]');
+  await a.click('#bet-actions .confirm');
+  await sleep(300);
+  await until(a, () => !__game.round.confirming, 15000);
+  const limited = { debits: debitsOf(ada).length, unsure: await a.evaluate(() => !!__game.round.unsure), slip: await a.evaluate(() => __game.betSlip.bets) };
+  cut = false;
   await a.click('#bet-actions .confirm');
   await until(a, () => !__game.round.unsure && !__game.round.confirming && !__game.betSlip.total(), 15000);
   await a.unroute('**/slips');
   await a.evaluate(() => { __game.resendForMs = 30000; });
-  const settled = { unknown, debits: debitsOf(ada).map(m => m.amount), riptide: await a.evaluate(() => __game.round.bets.riptide), fake: fake.balance(ada), shown: await a.evaluate(() => __game.balance) };
-  check('a Confirm with no answer, then a changed slip: the first press is settled under its key, its chips debited once',
-    unknown.debits === 3 && unknown.slip.riptide === 10 && JSON.stringify(settled.debits) === '[8000,1000,1000,1000]' && settled.riptide === 30
-    && settled.fake === 89_000 && settled.shown === 89_000, settled);
+  const settled = { unknown, limited, debits: debitsOf(ada).map(m => m.amount), riptide: await a.evaluate(() => __game.round.bets.riptide), fake: fake.balance(ada), shown: await a.evaluate(() => __game.balance) };
+  check('a Confirm with no answer (lost reply, then 429s), then a changed slip: nothing is sent while the 429s go on, then the first press is settled under its key, its chips debited once',
+    unknown.debits === 3 && unknown.slip.riptide === 10 && limited.debits === 3 && limited.unsure && limited.slip.riptide === 20
+    && JSON.stringify(settled.debits) === '[8000,1000,1000,1000]' && settled.riptide === 30 && settled.fake === 89_000 && settled.shown === 89_000, settled);
 
   // ---------- close: the unconfirmed slip is dropped ----------
   await a.click('.ball[data-id="sol"]');
@@ -253,14 +268,14 @@ try {
   await f.click('#bet-actions .confirm');
   const confirming = await until(f, () => __game.round.pending.size > 0 && /Confirming/.test(document.querySelector('#bet-total').textContent), 8000).then(() => true, () => false);
   await until(f, () => __game.round.bets.jam === 10 && !__game.round.confirming && !__game.round.pending.size, 20000);
-  const late = { confirming, debits: debitsOf(bo).length, shown: await f.evaluate(() => __game.balance), fake: fake.balance(bo), got: await messages(h) };
+  const late = { confirming, debits: debitsOf(bo).length, shown: await f.evaluate(() => __game.balance), fake: fake.balance(bo), got: await messagesAt(h, 1) };
   check('framed: a Confirm the wallet answers late shows "Confirming…", then is confirmed once and posts hub:balance',
     late.confirming && late.debits === 1 && late.shown === 49_000 && late.fake === 49_000 && JSON.stringify(late.got) === JSON.stringify([{ type: 'hub:balance', origin: BASE }]), late);
   await f.click('#back-btn');
   await f.waitForSelector('#home-btn:not([hidden])');
+  const before = (await messages(h)).length;
   await f.click('#home-btn');
-  await sleep(500);
-  const home = { got: await messages(h), frame: gameFrame(h)?.url(), top: h.url() };
+  const home = { got: await messagesAt(h, before + 1), frame: gameFrame(h)?.url(), top: h.url() };
   check('framed: home posts hub:close to the hub, and the frame does not navigate',
     JSON.stringify(home.got.at(-1)) === JSON.stringify({ type: 'hub:close', origin: BASE }) && !!home.frame && home.top === hubPage, home);
   // framed without a session: the open-from-hub button closes the game instead of opening the hub in the frame
@@ -272,8 +287,7 @@ try {
   const nf = gameFrame(n);
   await nf.waitForSelector('#open-from-hub:not([hidden])', { timeout: 30000 });
   await nf.click('#to-hub');
-  await sleep(500);
-  const none = { got: await messages(n), frame: gameFrame(n)?.url(), top: n.url() };
+  const none = { got: await messagesAt(n, 1), frame: gameFrame(n)?.url(), top: n.url() };
   check('framed without a session: the open-from-hub button posts hub:close and the frame stays',
     JSON.stringify(none.got) === JSON.stringify([{ type: 'hub:close', origin: BASE }]) && !!none.frame && none.top === hubPage, none);
   if (shots) await n.screenshot({ path: `${shots}_framed_no_session.png` });
@@ -291,17 +305,22 @@ try {
     const dee = fake.addPlayer('Dee', 10_000), dLaunch = fake.launch(dee);
     await dctx.route(`${fake.url}/play/**`, r => r.fulfill({ contentType: 'text/html', body: frameHtml(`${DOWN}/?launch=${dLaunch}`) }));
     const u = await page(dctx);
+    const uLog = [];
+    u.on('console', m => uLog.push(`${m.type()}: ${m.text()}`));
+    u.on('requestfailed', r => uLog.push(`failed: ${r.url()} ${r.failure()?.errorText}`));
+    u.on('response', r => { if (r.url().includes('/api/')) uLog.push(`${r.status()} ${r.url()}`); });
     await u.goto(hubPage);
     let uf;
     for (let i = 0; i < 100 && !(uf = u.frames().find(x => x.url().startsWith(DOWN))); i++) await sleep(100);
     await uf.waitForSelector('#open-from-hub:not([hidden])', { timeout: 30000 });
-    const shown = await uf.evaluate(() => ({ text: document.querySelector('#hub-msg').textContent, url: location.href, local: !!window.__game, panel: document.querySelector('#bet-panel').classList.contains('on') }));
+    const shown = await uf.evaluate(() => ({ text: document.querySelector('#hub-msg').textContent, url: location.href, local: !!window.__game, panel: document.querySelector('#bet-panel').classList.contains('on'),
+      link: [document.querySelector('#to-hub').textContent, document.querySelector('#to-hub').getAttribute('href')] }));
     await uf.click('#to-hub');
-    await sleep(500);
+    const uGot = await messagesAt(u, 1);
     const redeemed = await (await fetch(`${BASE}/api/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ launch: dLaunch }) })).status;
-    const unavailable = { status: { platform: status.platform, game: status.game }, shown, got: await messages(u), redeemed };
+    const unavailable = { status: { platform: status.platform, game: status.game, hub: status.hub }, shown, got: uGot, redeemed, uLog };
     check('platform without the rooms running: "unavailable", not demo coins; the launch is unused and gone; framed, the button posts hub:close',
-      status.platform === true && status.game === false && /unavailable/.test(shown.text) && !shown.url.includes('launch') && !shown.local && !shown.panel
+      shown.link[0].includes('MINI GAMES') && status.platform === true && status.game === false && /unavailable/.test(shown.text) && !shown.url.includes('launch') && !shown.local && !shown.panel
       && redeemed === 200 && JSON.stringify(unavailable.got) === JSON.stringify([{ type: 'hub:close', origin: DOWN }]) && u.frames().some(x => x.url().startsWith(DOWN)), unavailable);
   } finally {
     downServer.closeAllConnections();

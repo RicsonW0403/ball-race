@@ -33,11 +33,28 @@ describe('client mode', () => {
   })
 
   it('modeOf: the game in platform mode, unavailable when the platform has no game, local only without the platform', () => {
-    expect(modeOf({ platform: true, game: true }, '')).toBe('remote')
-    expect(modeOf({ platform: true, game: false }, '?launch=abc')).toBe('unavailable')
-    expect(modeOf({ platform: false, game: false }, '')).toBe('local')
-    expect(modeOf(null, '')).toBe('local')   // no server (a static preview)
-    expect(modeOf({ platform: true, game: true }, '?mode=local')).toBe('local')
+    expect(modeOf({ platform: true, game: true })).toBe('remote')
+    expect(modeOf({ platform: true, game: false }, { hasLaunch: true })).toBe('unavailable')
+    expect(modeOf({ platform: true, game: false }, { framed: true })).toBe('unavailable')
+    expect(modeOf({ platform: true, game: false })).toBe('unavailable')
+    expect(modeOf({ platform: false, game: false })).toBe('local')
+    expect(modeOf({ platform: false, game: false }, { framed: true, hasLaunch: true })).toBe('local')
+  })
+
+  it('modeOf: no status (an error, a 429) is local only outside the hub', () => {
+    expect(modeOf(null)).toBe('local')   // no server: a static preview
+    expect(modeOf(null, { framed: true })).toBe('unavailable')
+    expect(modeOf(null, { hasLaunch: true })).toBe('unavailable')
+    expect(modeOf(null, { framed: true, hasLaunch: true })).toBe('unavailable')
+  })
+
+  it('modeOf: ?mode=local is honoured only outside the hub', () => {
+    expect(modeOf({ platform: true, game: true }, { forceLocal: true })).toBe('local')
+    expect(modeOf(null, { forceLocal: true })).toBe('local')
+    expect(modeOf({ platform: true, game: true }, { forceLocal: true, framed: true })).toBe('remote')
+    expect(modeOf({ platform: true, game: true }, { forceLocal: true, hasLaunch: true })).toBe('remote')
+    expect(modeOf(null, { forceLocal: true, framed: true })).toBe('unavailable')
+    expect(modeOf({ platform: true, game: false }, { forceLocal: true, hasLaunch: true })).toBe('unavailable')
   })
 
   it('the session token is kept even when storage is blocked', () => {

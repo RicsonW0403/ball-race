@@ -13,12 +13,18 @@ export function launchFrom(search) {
 }
 
 /**
- * The page's mode from GET /api/status (null when it couldn't be read) and location.search: 'remote' (platform
- * mode with the rooms running), 'unavailable' (platform mode, but the rooms aren't running: never demo coins inside
- * the hub), or 'local' (no platform, no server, or ?mode=local).
+ * The page's mode from GET /api/status (null when it couldn't be read: no server, an error, a 429):
+ * - 'remote': platform mode with the rooms running;
+ * - 'unavailable': platform mode without the rooms running, or no status while in the hub (framed, or opened with a
+ *   ?launch=): never demo coins inside the hub;
+ * - 'local': no platform, or no status outside the hub (a static preview). ?mode=local (forceLocal) is honoured only
+ *   outside the hub.
  */
-export function modeOf(status, search) {
-  if (new URLSearchParams(search).get('mode') === 'local' || status?.platform !== true) return 'local';
+export function modeOf(status, { framed = false, hasLaunch = false, forceLocal = false } = {}) {
+  const inHub = framed || hasLaunch;
+  if (forceLocal && !inHub) return 'local';
+  if (!status) return inHub ? 'unavailable' : 'local';
+  if (status.platform !== true) return 'local';
   return status.game === true ? 'remote' : 'unavailable';
 }
 

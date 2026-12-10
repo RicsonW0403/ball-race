@@ -34,12 +34,13 @@ function load() {
   return fresh();
 }
 
+// (storage may be blocked: then the demo coins last as long as the page)
 export function persist() {
-  localStorage.setItem(KEY, JSON.stringify(save));
+  try { localStorage.setItem(KEY, JSON.stringify(save)); } catch { /* storage blocked */ }
 }
 
 export function resetSave() {
-  localStorage.removeItem(KEY);
+  try { localStorage.removeItem(KEY); } catch { /* storage blocked */ }
   Object.assign(save, fresh());
   persist();
 }

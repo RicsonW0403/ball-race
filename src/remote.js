@@ -294,15 +294,20 @@ function confirmed(mine, res, totalCents) {
   renderTopBar();
 }
 
-// Sends the slip under `key`. A request that gets no answer (or a 5xx) is sent again with the same key, which the
-// server answers with the slip it made the first time, so the slip is never debited twice.
+// The answers that say what became of a slip: the slips route refused it, so it was never staked. Anything else that
+// isn't a slip (no reply, a 5xx, a 429 from the rate limiter, a 408, any other 4xx) says nothing about it.
+const SLIP_REFUSED = new Set(['insufficient_balance', 'betting_closed', 'over_limit', 'bad_slip']);
+const unanswered = e => e.code !== 'no_session' && !SLIP_REFUSED.has(e.code);
+
+// Sends the slip under `key`. A request that gets no answer about the slip is sent again with the same key, which
+// the server answers with the slip it made the first time, so the slip is never debited twice.
 async function sendSlip(roomId, body) {
   const end = Date.now() + resendForMs;
   for (let wait = 500; ; wait = Math.min(wait * 2, 4000)) {
     try {
       return await api(`/api/game/rooms/${roomId}/slips`, { method: 'POST', body });
     } catch (e) {
-      if ((e.code !== 'network' && !(e.status >= 500)) || Date.now() + wait > end || ended) throw e;
+      if (!unanswered(e) || Date.now() + wait > end || ended) throw e;
     }
     await sleep(wait);
   }
@@ -345,7 +350,7 @@ async function settleUnsure(mine) {
   try {
     res = await sendSlip(u.roomId, u.body);
   } catch (e) {
-    if (e.code === 'network' || e.status >= 500 || e.code === 'no_session') {
+    if (unanswered(e) || e.code === 'no_session') {
       if (e.code !== 'no_session' && rs === mine) note("Still no answer about your last bet from the game server. Try again", 4000);
       return false;
     }
@@ -372,7 +377,7 @@ async function sendNew(mine) {
     res = await sendSlip(roomId, body);
   } catch (e) {
     if (rs !== mine || e.code === 'no_session') return false;
-    if (e.code === 'network' || e.status >= 500) {
+    if (unanswered(e)) {
       // its outcome is unknown: the next Confirm settles it before anything else is sent
       mine.unsure = { key, roomId, body, bets: drafted, total };
       note("Couldn't confirm your bet (no answer from the game server). Try again", 4000);
