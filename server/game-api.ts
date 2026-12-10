@@ -5,32 +5,73 @@
 //   GET    /api/game/me/bets?before=         { rounds, more }  your bets by round, newest first, 20 rounds a page (before
 //                                            a round id); order and places only for settled rounds
 //   GET    /api/game/rooms                   { rooms, server_time }           enabled rooms, for the lobby
-//   GET    /api/game/rooms/:id               { room, bets, last_bets }        a room's state (+ your bets)
+//   GET    /api/game/rooms/:id               { room, bets, last_bets, pending }  a room's state (+ your bets, and your
+//                                            slips in the open round still waiting on the wallet: { id, total }[])
 //   GET    /api/game/rooms/:id/events        server-sent events: the room on every phase change
 //   GET    /api/game/rooms/:id/history       per-marble stats and recent rounds
 //   GET    /api/game/rounds/:id/recording    the race recording (gzipped binary)
 //   GET    /api/game/rounds/:id/mine         your bets in a round
-//   (Task 4 adds the bet slip routes.)
+//   POST   /api/game/rooms/:id/slips         { key, round_id, bets: { picks, amount (coins) }[] }  Confirm bet: one debit
+//                                            for the slip's total (wallet.ts). 200 { slip, balance, bets } confirmed;
+//                                            202 { slip } while the wallet is uncertain (poll GET /api/game/slips/:id);
+//                                            400 insufficient_balance | betting_closed | over_limit | bad_slip.
+//                                            A repeated key is the same slip. Confirmed bets are final.
+//   GET    /api/game/slips/:id               { slip: { id, status, total }, balance, bets }   your slip only
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { picksOf } from './bets.ts'
+import { picksOf, selectionKey } from './bets.ts'
 import type { RoomEngine } from './engine.ts'
-import { HttpError, match, send } from './http.ts'
+import { HttpError, match, readJson, send } from './http.ts'
 import type { Platform } from './platform-client.ts'
 import type { SessionPlayer, Sessions } from './sessions.ts'
-import type { Store } from './store.ts'
+import type { RoundRules } from './rules.ts'
+import type { Slip, Store } from './store.ts'
+import type { Wallet } from './wallet.ts'
 
 const HISTORY_ROUNDS = 500
 const RECORD_ROUNDS = 20
+const SLIP_KEY = /^[A-Za-z0-9_-]{8,64}$/
+const MAX_LINES = 64
+/** How long GET /api/game/slips/:id waits on a retry of a slip's debit before answering with its status as it is. */
+const SLIP_RETRY_WAIT_MS = 3_000
 
 export interface GameApiOptions {
   store: Store
   engine: () => RoomEngine | null
   platform: Platform
   sessions: Sessions
+  wallet: Wallet
 }
 
 const publicBet = (b: { ball: string; amount: number }) => ({ ball: b.ball, picks: picksOf(b.ball), amount: b.amount })
+
+const badSlip = (message: string) => new HttpError(400, message, 'bad_slip')
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+
+/**
+ * A slip's lines under the round's rules, merged by selection, in cents; 400 bad_slip with the reason. A line is
+ * { picks, amount }: one marble a Single bet, 2 to 7 in finishing order a Correct result; the amount whole coins
+ * from the smallest chip up.
+ */
+export function slipLines(bets: unknown, rules: Pick<RoundRules, 'field' | 'chips'>): { bets: { ball: string; amount: number }[]; total: number } {
+  if (!Array.isArray(bets) || bets.length === 0) throw badSlip('The slip has no bets')
+  if (bets.length > MAX_LINES) throw badSlip(`A slip holds at most ${MAX_LINES} bets`)
+  const min = Math.min(...rules.chips)
+  const merged = new Map<string, number>()
+  for (const line of bets) {
+    const ball = isObject(line) ? selectionKey(line.picks, rules.field) : null
+    if (!ball) throw badSlip('Unknown marble')
+    const coins = line.amount
+    if (typeof coins !== 'number' || !Number.isInteger(coins) || coins < min || !Number.isSafeInteger(coins * 100)) {
+      throw badSlip(`Each bet is a whole number of coins from ${min}`)
+    }
+    merged.set(ball, (merged.get(ball) ?? 0) + coins * 100)
+  }
+  const lines = [...merged].map(([ball, amount]) => ({ ball, amount }))
+  const total = lines.reduce((a, b) => a + b.amount, 0)
+  if (!Number.isSafeInteger(total)) throw badSlip('That is too much')
+  return { bets: lines, total }
+}
 
 /** Ids in URLs are numbers; anything else can't match a room or round. */
 export function numId(raw: string | undefined): number {
@@ -39,7 +80,7 @@ export function numId(raw: string | undefined): number {
 }
 
 export function createGameApi(opts: GameApiOptions) {
-  const { store } = opts
+  const { store, wallet } = opts
   /** Open event streams, ended when the server closes so clients reconnect to the new one. */
   const streams = new Set<ServerResponse>()
 
@@ -58,6 +99,18 @@ export function createGameApi(opts: GameApiOptions) {
     if (!player && required) throw new HttpError(401, 'Open Marble Derby from MINI GAMES', 'no_session')
     if (player) void store.touchPlayer(player.id).catch(() => {})
     return player
+  }
+
+  /** The player's balance from the platform, or null when it can't be read. */
+  const balanceOf = (playerId: string) => opts.platform.player(playerId).then((r) => r.balance, () => null)
+
+  /** A slip's reply by its status: 200 confirmed, 202 still debiting, else the 400 that says why. */
+  async function slipReply(res: ServerResponse, slip: Slip, playerId: string) {
+    if (slip.status === 'debiting') return send(res, 202, { slip: { id: slip.id, status: slip.status } })
+    if (slip.status === 'rejected') throw new HttpError(400, "You don't have enough coins for this bet", 'insufficient_balance')
+    if (slip.status === 'late') throw new HttpError(400, 'Betting closed before your bet was confirmed. It will be refunded.', 'betting_closed')
+    const [balance, bets] = await Promise.all([balanceOf(playerId), store.betsOf(slip.round_id, playerId)])
+    return send(res, 200, { slip: { id: slip.id, status: slip.status }, balance, bets: bets.map(publicBet) })
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse, path: string): Promise<boolean> {
@@ -88,7 +141,43 @@ export function createGameApi(opts: GameApiOptions) {
         ? (await store.betsOf(room.round.id, player.id)).map((b) => ({ ...publicBet(b), status: b.status, payout: b.payout }))
         : []
       const last = player && room.round ? await store.lastBets(player.id, room.id, room.round.id) : []
-      return send(res, 200, { room: view, bets, last_bets: last.map(publicBet) }), true
+      const pending = player && room.round?.phase === 'betting' ? await store.pendingSlips(player.id, room.round.id) : []
+      return send(res, 200, { room: view, bets, last_bets: last.map(publicBet), pending }), true
+    }
+    if (method === 'POST' && (p = match('/api/game/rooms/:id/slips', path))) {
+      const roomId = numId(p.id)
+      const player = await currentPlayer(req, true)
+      const body = await readJson(req, 16_000)
+      const key = body.key
+      if (typeof key !== 'string' || !SLIP_KEY.test(key)) throw badSlip('key must be 8 to 64 letters, digits, "_" or "-"')
+      // A repeated key (a double tap, a retried request) is the slip it made, whatever the round's phase is now.
+      let slip = await store.slipByKey(player.id, key)
+      if (!slip) {
+        const open = liveEngine().openRound(roomId)
+        if (!open || String(open.round.id) !== String(body.round_id)) throw new HttpError(400, 'Betting is closed for this round', 'betting_closed')
+        const { rules } = open.round
+        const lines = slipLines(body.bets, rules)
+        const made = await store.createSlip({
+          playerId: player.id, roomId, roundId: open.round.id, key, bets: lines.bets, total: lines.total, maxPerRound: rules.max_bet_per_round,
+        })
+        slip = (await store.slip(made.id))!
+      }
+      const status = await wallet.confirm(slip.id)
+      return await slipReply(res, { ...slip, status }, player.id), true
+    }
+    if (method === 'GET' && (p = match('/api/game/slips/:id', path))) {
+      const player = await currentPlayer(req, true)
+      let slip = await store.slip(numId(p.id))
+      if (!slip || slip.player_id !== player.id) throw new HttpError(404, 'No such slip', 'no_slip')
+      if (slip.status === 'debiting') {
+        // retry its debit now (or join the retry in flight), but answer within a few seconds either way
+        let timer: ReturnType<typeof setTimeout> | undefined
+        await Promise.race([wallet.confirm(slip.id), new Promise((r) => (timer = setTimeout(r, SLIP_RETRY_WAIT_MS)))])
+        clearTimeout(timer)
+        slip = (await store.slip(slip.id))!
+      }
+      const [balance, bets] = await Promise.all([balanceOf(player.id), store.betsOf(slip.round_id, player.id)])
+      return send(res, 200, { slip: { id: slip.id, status: slip.status, total: slip.total }, balance, bets: bets.map(publicBet) }), true
     }
     if (method === 'GET' && (p = match('/api/game/rooms/:id/events', path))) {
       const engine = liveEngine()

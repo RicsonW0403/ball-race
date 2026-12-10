@@ -17,6 +17,7 @@ import { createPlatform, type Platform } from './platform-client.ts'
 import { HttpError, clientIp, readJson, send } from './http.ts'
 import { createSessions, type Sessions } from './sessions.ts'
 import { createStore } from './store.ts'
+import { createWallet, type Wallet } from './wallet.ts'
 
 export interface ApiOptions {
   databaseUrl: string | undefined
@@ -33,11 +34,18 @@ export interface ApiOptions {
   platform?: Platform
   initialRooms?: number
   simWorkers?: number
+  /** How often the wallet worker retries slips and payouts waiting on the platform (default 10 s, and once at start); 0 = only when sweep() is called (tests). */
+  sweepMs?: number
   ipOf?: (req: IncomingMessage) => string
   log?: (msg: string) => void
 }
 
-export type Api = ((req: IncomingMessage, res: ServerResponse) => Promise<boolean>) & { ready: Promise<void>; close: () => Promise<void> }
+export type Api = ((req: IncomingMessage, res: ServerResponse) => Promise<boolean>) & {
+  ready: Promise<void>
+  close: () => Promise<void>
+  /** The wallet worker in platform mode, once started; else null. */
+  readonly wallet: Wallet | null
+}
 
 export function createApi(opts: ApiOptions): Api {
   const log = opts.log ?? ((m: string) => console.log(m))
@@ -45,6 +53,7 @@ export function createApi(opts: ApiOptions): Api {
   let sql: Sql | null = null
   let engine: RoomEngine | null = null
   let sessions: Sessions | null = null
+  let wallet: Wallet | null = null
   let error: string | null = opts.databaseUrl ? null : 'DATABASE_URL is not set'
   let closed = false
   const platform: Platform | null = opts.platform ?? (opts.platformUrl && opts.platformKey ? createPlatform({ url: opts.platformUrl, key: opts.platformKey }) : null)
@@ -72,8 +81,10 @@ export function createApi(opts: ApiOptions): Api {
       await migrate(sql)
       const s = createStoreCached()
       if (platform) {
-        sessions = createSessions(sql, platform, (...a) => log(a.map(String).join(' ')))
-        gameApi = createGameApi({ store: s, engine: () => engine, platform, sessions })
+        const logAll = (...a: unknown[]) => log(a.map((x) => (x instanceof Error ? x.stack ?? x.message : String(x))).join(' '))
+        sessions = createSessions(sql, platform, logAll)
+        wallet = createWallet({ sql, store: s, platform, log: logAll, sweepMs: opts.sweepMs })
+        gameApi = createGameApi({ store: s, engine: () => engine, platform, sessions, wallet })
       }
       adminApi = createAdminApi({ store: s, engine: () => engine, engineEnabled: opts.engine, ipOf, serviceKey: opts.adminServiceKey })
       if (opts.engine && !closed) {
@@ -126,15 +137,19 @@ export function createApi(opts: ApiOptions): Api {
     }
   }
 
-  return Object.assign(handle, {
+  const api = Object.assign(handle, {
     ready,
     async close() {
       closed = true
       await ready.catch(() => {})
       gameApi?.close()
+      wallet?.stop()
       await engine?.stop()
       engine = null
+      await wallet?.idle() // the wallet calls in flight finish their database writes first
       await sql?.end({ timeout: 5 })
     },
   })
+  // a getter: the wallet only exists once `ready` has opened the database
+  return Object.defineProperty(api, 'wallet', { get: () => wallet, enumerable: true }) as Api
 }

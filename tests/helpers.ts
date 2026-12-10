@@ -35,10 +35,13 @@ export async function seedBet(sql: postgres.Sql, b: { roundId: number; roomId: n
 }
 
 /** The real app (API + static files) on a random local port, with the room engine off unless asked for. */
-export async function startServer(opts: { databaseUrl?: string; engine?: boolean; adminServiceKey?: string; rateLimitPerMinute?: number; platform?: FakePlatform } = {}) {
+export async function startServer(opts: { databaseUrl?: string; engine?: boolean; adminServiceKey?: string; rateLimitPerMinute?: number; platform?: FakePlatform; sweepMs?: number; initialRooms?: number } = {}) {
   const api = createApi({
     databaseUrl: opts.databaseUrl,
     engine: opts.engine ?? false,
+    // one room, unless the database has some already: 40 rooms on one simulation worker would be slow
+    initialRooms: opts.initialRooms ?? 1,
+    sweepMs: opts.sweepMs,
     simWorkers: 1,
     simDir: join(root, 'server', 'sim'),
     adminServiceKey: opts.adminServiceKey,
@@ -55,11 +58,45 @@ export async function startServer(opts: { databaseUrl?: string; engine?: boolean
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   return {
     base,
+    api,
     async close() {
       server.closeAllConnections()
       await new Promise((r) => server.close(r))
       await api.close()
     },
+  }
+}
+
+/** A player added to the fake platform with `balance` cents, and their game session from a launch. */
+export async function session(base: string, fake: FakePlatform, name: string, balance: number) {
+  const id = fake.addPlayer(name, balance)
+  const r = await fetch(`${base}/api/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ launch: fake.launch(id) }) })
+  if (r.status !== 200) throw new Error(`session for ${name}: HTTP ${r.status}`)
+  const { token } = (await r.json()) as { token: string }
+  return { id, headers: { 'x-session-token': token } }
+}
+
+/** POST a slip to the room's open round (its id read from GET /api/game/rooms/:id). */
+export async function confirm(base: string, player: { headers: Record<string, string> }, roomId: string, slip: { key: string; bets: { picks: string[]; amount: number }[] }) {
+  const { room } = (await (await fetch(`${base}/api/game/rooms/${roomId}`, { headers: player.headers })).json()) as { room: { round: { id: string } | null } }
+  return fetch(`${base}/api/game/rooms/${roomId}/slips`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...player.headers },
+    body: JSON.stringify({ ...slip, round_id: room.round?.id }),
+  })
+}
+
+/** Polls the room every 100 ms until its round is in `phase`; returns that round. */
+export async function waitForPhase(base: string, roomId: string, phase: string, timeoutMs = 20_000): Promise<{ id: string } & Record<string, any>> {
+  const end = Date.now() + timeoutMs
+  for (;;) {
+    const r = await fetch(`${base}/api/game/rooms/${roomId}`)
+    if (r.status === 200) {
+      const { room } = (await r.json()) as { room: { round: ({ id: string; phase: string } & Record<string, any>) | null } }
+      if (room.round?.phase === phase) return room.round
+    }
+    if (Date.now() > end) throw new Error(`room ${roomId}: timed out waiting for ${phase}`)
+    await new Promise((res) => setTimeout(res, 100))
   }
 }
 

@@ -66,6 +66,19 @@ export interface Bet {
   status: 'open' | 'won' | 'lost' | 'refunded'
 }
 
+export type SlipStatus = 'debiting' | 'confirmed' | 'late' | 'rejected'
+
+/** A bet slip (race_stakes): one Confirm bet, debited as `slip:<ref>`. */
+export interface Slip {
+  id: number
+  round_id: number
+  room_id: number
+  player_id: string
+  /** Cents. */
+  total: number
+  status: SlipStatus
+}
+
 /** A round in a player's bet record. Amounts in cents; `order` and the places only once the round is settled. */
 export interface RecordRound {
   round_id: string
@@ -118,6 +131,7 @@ export function createStore(sql: Sql) {
   // be retried.
   const roomCols = sql`id, name, position, enabled, overrides, track, course, jackpot, best_time_ms, best_ball, best_round_id, rounds_played`
   const betCols = sql`id, round_id, room_id, player_id, ball, amount, payout, place, status`
+  const slipCols = sql`id, round_id, room_id, player_id, total, status`
 
   const lastBetsOf = (tx: Tx, playerId: string, roomId: number, beforeRoundId: number) =>
     tx<{ ball: string; amount: number }[]>`
@@ -186,6 +200,94 @@ export function createStore(sql: Sql) {
         if (r.status !== 'open') r.net = r.returned + r.jackpot - r.staked
       }
       return { rounds: [...rounds.values()], more: false }
+    },
+
+    // ---------- bet slips (race_stakes) ----------
+    //
+    // A slip is one Confirm bet: `debiting` until the wallet debit `slip:<ref>` is known to have happened (wallet.ts),
+    // then `confirmed` (its lines are in race_bets) or `late` (betting closed first: refunded as `refund:<ref>`), or
+    // `rejected` (not enough coins). Every status change is conditional on the status it leaves.
+
+    async slip(id: number): Promise<Slip | null> {
+      const [s] = await sql<Slip[]>`select ${slipCols} from race_stakes where id = ${id}`
+      return s ?? null
+    },
+
+    async slipByKey(playerId: string, key: string): Promise<Slip | null> {
+      const [s] = await sql<Slip[]>`select ${slipCols} from race_stakes where player_id = ${playerId} and key = ${key}`
+      return s ?? null
+    },
+
+    /** The player's slips in a round still waiting on the wallet. */
+    async pendingSlips(playerId: string, roundId: number) {
+      return sql<{ id: number; total: number }[]>`
+        select id, total from race_stakes where player_id = ${playerId} and round_id = ${roundId} and status = 'debiting' order by id`
+    },
+
+    /**
+     * A new `debiting` slip, under the player's row lock so one player's slips are made one at a time. A repeat `key`
+     * returns the player's existing slip. 400 over_limit when the round's `debiting` and `confirmed` slips plus this
+     * one would pass `maxPerRound` (cents). `bets` are the lines already merged by selection, in cents.
+     */
+    async createSlip(s: { playerId: string; roomId: number; roundId: number; key: string; bets: { ball: string; amount: number }[]; total: number; maxPerRound: number }): Promise<{ id: number; existing: boolean }> {
+      return sql.begin(async (tx) => {
+        // `no key update`, not `update`: finishSlip's race_bets insert takes a key-share lock on this row (its foreign
+        // key) while it holds the round's row, and this transaction's stake insert takes a key-share lock on the round.
+        // With `for update` here the two could wait on each other.
+        const [player] = await tx`select id from race_players where id = ${s.playerId} for no key update`
+        if (!player) throw new HttpError(404, 'No such player')
+        const [seen] = await tx<{ id: number }[]>`select id from race_stakes where player_id = ${s.playerId} and key = ${s.key}`
+        if (seen) return { id: seen.id, existing: true }
+        const [{ staked }] = await tx<{ staked: number }[]>`
+          select coalesce(sum(total), 0)::bigint as staked from race_stakes
+          where player_id = ${s.playerId} and round_id = ${s.roundId} and status in ('debiting', 'confirmed')`
+        if (staked + s.total > s.maxPerRound) {
+          const left = Math.max(0, s.maxPerRound - staked)
+          throw new HttpError(400, `The most you can stake in one round is ${s.maxPerRound / 100} coins (${left / 100} left)`, 'over_limit')
+        }
+        const [row] = await tx<{ id: number }[]>`
+          insert into race_stakes (key, round_id, room_id, player_id, bets, total)
+          values (${s.key}, ${s.roundId}, ${s.roomId}, ${s.playerId}, ${tx.json(s.bets)}, ${s.total})
+          returning id`
+        return { id: row.id, existing: false }
+      })
+    },
+
+    /**
+     * After a successful debit, in one transaction with the round's row locked: while the round is still `betting`,
+     * the slip's lines join the player's bets and it is `confirmed`; otherwise it is `late`, and its total is owed
+     * back as a `refund:<slip ref>` payout. The engine closes betting with an update of the same row (markPhase), so a
+     * slip is either in race_bets before betting closes or never. A slip already finished keeps its status (no second
+     * merge). A `rejected` slip whose debit went through after all (two servers during a deploy) is refunded.
+     */
+    async finishSlip(id: number): Promise<'confirmed' | 'late'> {
+      return sql.begin(async (tx) => {
+        const [ofSlip] = await tx<{ round_id: number }[]>`select round_id from race_stakes where id = ${id}`
+        if (!ofSlip) throw new Error(`no slip ${id}`)
+        // round first, then the slip: the order the engine's close (round) and this function always take them in
+        const [round] = await tx<{ phase: Phase }[]>`select phase from race_rounds where id = ${ofSlip.round_id} for update`
+        const [s] = await tx<(Slip & { ref: string; bets: { ball: string; amount: number }[] })[]>`
+          select ${slipCols}, ref, bets from race_stakes where id = ${id} for update`
+        if (s.status === 'confirmed' || s.status === 'late') return s.status
+        if (s.status === 'debiting' && round?.phase === 'betting') {
+          await tx`
+            insert into race_bets ${tx(s.bets.map((b) => ({ round_id: s.round_id, room_id: s.room_id, player_id: s.player_id, ball: b.ball, amount: b.amount })))}
+            on conflict (round_id, player_id, ball) do update set amount = race_bets.amount + excluded.amount`
+          await tx`update race_stakes set status = 'confirmed', confirmed_at = now() where id = ${id} and status = 'debiting'`
+          return 'confirmed'
+        }
+        await tx`update race_stakes set status = 'late' where id = ${id} and status in ('debiting', 'rejected')`
+        await tx`
+          insert into race_payouts (tx_id, player_id, round_id, kind, amount, ref)
+          values (${`refund:${s.ref}`}, ${s.player_id}, ${s.round_id}, 'refund', ${s.total}, ${`refund ${id}`})
+          on conflict (tx_id) do nothing`
+        return 'late'
+      })
+    },
+
+    /** A slip the debit was refused for (insufficient_balance); false when it had already left `debiting`. */
+    async rejectSlip(id: number): Promise<boolean> {
+      return (await sql`update race_stakes set status = 'rejected' where id = ${id} and status = 'debiting' returning id`).length > 0
     },
 
     async openBets(roundId: number) {
