@@ -9,7 +9,7 @@ import { connect, migrate, type Sql } from '../server/db.ts'
 import { RoomEngine, startEngine } from '../server/engine.ts'
 import { ROLL_SECONDS } from '../server/roll.ts'
 import { createStore, type Room, type Store } from '../server/store.ts'
-import { freshDatabase, root } from './helpers.ts'
+import { freshDatabase, root, seedPlayer } from './helpers.ts'
 
 let sql: Sql
 let store: Store
@@ -46,9 +46,9 @@ it('one engine per database; stopping voids and refunds the open round, then the
   const times = open.round.timesByPlace!
   expect(times.every((t) => t !== null && t >= 15_000 && t <= 30_000)).toBe(true)
   expect(open.round.durationMs).toBeLessThanOrEqual(30_000)
-  const { player } = await store.createGuest('Rae', 100_000)
-  await store.placeBet({ playerId: player.id, roundId: open.round.id, roomId: room.id, ball: 'moss', amount: 5_000, maxPerRound: 500_000 })
-  expect((await store.player(player.id))!.balance).toBe(95_000)
+  const player = await seedPlayer(sql, 'Rae')
+  const { id: slipId } = await store.createSlip({ playerId: player, roomId: room.id, roundId: open.round.id, key: 'engine-void-1', bets: [{ ball: 'moss', amount: 5_000 }], total: 5_000, maxPerRound: 1_000_000 })
+  expect(await store.finishSlip(slipId)).toBe('confirmed') // as the wallet leaves it after the debit
 
   // a second server on the same database waits instead of running the same rooms
   const b = new RoomEngine({ store, simDir, initialRooms: 1, workers: 1, log: () => {} })
@@ -57,7 +57,11 @@ it('one engine per database; stopping voids and refunds the open round, then the
 
   await a.stop()
   expect((await store.round(open.round.id))!.phase).toBe('void')
-  expect((await store.player(player.id))!.balance).toBe(100_000)
+  expect((await store.betsOf(open.round.id, player))[0]).toMatchObject({ status: 'refunded', amount: 5_000 })
+  const [{ ref: slipRef }] = await sql<{ ref: string }[]>`select ref from race_stakes where id = ${slipId}`
+  expect(await sql`select tx_id, kind, amount, status, ref from race_payouts where player_id = ${player}`).toEqual([
+    expect.objectContaining({ tx_id: `void:${slipRef}`, kind: 'void', amount: 5_000, status: 'pending', ref: `void round ${open.round.id}` }),
+  ])
 
   await until(() => b.running)
   await bStarted

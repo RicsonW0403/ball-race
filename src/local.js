@@ -9,7 +9,7 @@ import { payoutPct, selectionKey, picksOf } from '../server/bets.ts';
 import { drawCourse, raceFits, RACE, TRACKS } from './sim/core.js';
 import { rollSlot } from '../server/roll.ts';
 import { race, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
-  renderResults as drawResults, slip, marblesOf, singlesOf, sequencesOf, hideResults, setNextIn, flashBalance, wireChrome } from './app.js';
+  renderResults as drawResults, picker, betSlip, marblesOf, singlesOf, sequencesOf, hideResults, setNextIn, flashBalance, wireChrome } from './app.js';
 
 const params = new URLSearchParams(location.search);
 export const BET_SECONDS = +(params.get('bettime') || 15);
@@ -36,7 +36,7 @@ function newRound() {
   const useUrl = urlResult?.length === FIELD.length && new Set(urlResult).size === FIELD.length && !newRound.usedUrl;
   round.result = useUrl ? (newRound.usedUrl = true, [...urlResult]) : shuffle(FIELD.map(d => d.id));
   round.bets = {};
-  slip.reset();
+  picker.reset(); betSlip.clear();
   round.settlement = null;
   round.ready = false;
   // the course: a random seed and a module order for the track (?track=short|medium|long, default long; or
@@ -74,6 +74,7 @@ onTick(() => {
 async function closeBets() {
   if (round.phase !== 'betting') return;
   round.phase = 'starting';
+  betSlip.clear();   // the unconfirmed slip is dropped: only confirmed stakes race
   // the roll slot: the marbles roll into their places in it once the race is cast; it starts as bets close, or once the
   // race is ready if that is later (rollSlot), and lasts ROLL_SECONDS
   const closedAt = performance.now();
@@ -117,28 +118,39 @@ function take(bets) {
   return true;
 }
 
+// Taps and picks edit the slip; nothing is staked until Confirm (take).
 // key: a marble, or a sequence (see server/bets.ts)
-const placeBet = (key, amount = chip) => Boolean(selectionKey(picksOf(String(key)), FIELD.map(d => d.id))) && take({ [key]: amount });
-// once the sequence is bet, the picks start again from 1st (a refused bet keeps them, to try again)
+const placeBet = (key, amount = chip) => {
+  if (round.phase !== 'betting' || !selectionKey(picksOf(String(key)), FIELD.map(d => d.id))) return false;
+  betSlip.add(key, amount); sfx.chip(); renderBetPanel();
+  return true;
+};
+// once the sequence is on the slip, the picks start again from 1st
 const placeExact = () => {
-  if (!slip.key() || !take({ [slip.key()]: chip })) return false;
-  slip.reset();
+  if (round.phase !== 'betting' || !picker.key()) return false;
+  betSlip.add(picker.key(), chip); picker.reset(); sfx.chip(); renderBetPanel();
+  return true;
+};
+const doubleBets = () => {
+  if (round.phase !== 'betting' || !betSlip.total()) return false;
+  betSlip.double(); sfx.chip(); renderBetPanel();
+  return true;
+};
+const rebet = () => {
+  if (round.phase !== 'betting' || betSlip.total() || !sum(save.lastBets)) return false;
+  betSlip.fill(save.lastBets); sfx.chip(); renderBetPanel();
+  return true;
+};
+const clearBets = () => {
+  if (round.phase !== 'betting') return;
+  betSlip.clear(); picker.reset(); sfx.click(); renderBetPanel();
+};
+const confirmBets = () => {
+  if (!betSlip.total() || !take(betSlip.bets)) return false;
+  betSlip.clear();
   renderBetPanel();
   return true;
 };
-const doubleBets = () => sum(round.bets) > 0 && take({ ...round.bets });
-const rebet = () => !sum(round.bets) && sum(save.lastBets) > 0 && take(save.lastBets);
-
-function clearBets() {
-  if (round.phase !== 'betting') return;
-  save.balance += sum(round.bets);
-  round.bets = {};
-  slip.reset();
-  save.pending = null;
-  persist();
-  sfx.click();
-  renderBetPanel(); renderTop();
-}
 
 function settle({ ranking }) {
   round.phase = 'results';
@@ -198,9 +210,9 @@ function stats() {
 
 const renderTop = () => drawTop({ balance: save.balance, label: `${ROOM} · #${round.n}` });
 const renderBetPanel = () => drawBetPanel({
-  jackpot: save.jackpot, best: save.best, bets: round.bets, stats: stats(), chips: CHIPS, chip, balance: save.balance, payouts: PAYOUT, canTopUp: true,
+  jackpot: save.jackpot, best: save.best, confirmed: round.bets, slip: betSlip.bets, pending: 0, stats: stats(), chips: CHIPS, chip, balance: save.balance, payouts: PAYOUT, canTopUp: true,
   exactPayouts: EXACT_PAYOUT, lastBets: save.lastBets, maxBet: Infinity, busy: false,
-  onBet: id => placeBet(id), onExact: placeExact, onChip: c => { chip = c; renderBetPanel(); }, onCancel: clearBets, onRebet: rebet, onDouble: doubleBets,
+  onBet: id => placeBet(id), onExact: placeExact, onChip: c => { chip = c; renderBetPanel(); }, onConfirm: confirmBets, onClear: clearBets, onRebet: rebet, onDouble: doubleBets,
   onTopUp: () => { save.balance += START_BALANCE; persist(); sfx.win(); renderBetPanel(); renderTop(); },
 });
 
@@ -213,7 +225,7 @@ const history = () => {
     onReset: () => {
       if (!confirm('Reset your demo coins, jackpot and history?')) return;
       resetSave();   // any bets on the open round are dropped along with the old balance
-      round.bets = {};
+      round.bets = {}; betSlip.clear();
       if (round.phase === 'betting') renderBetPanel();
       renderTop();
       $('#hist-btn').onclick();
@@ -226,7 +238,7 @@ export function startLocal() {
   newRound();
   // Debug/test hooks (used by headless checks; harmless in production).
   window.__game = {
-    save, race, anim, clearTweens, placeBet, placeExact, doubleBets, rebet, clearBets, closeBets, newRound, slip,
+    save, race, anim, clearTweens, placeBet, placeExact, doubleBets, rebet, clearBets, confirmBets, closeBets, newRound, picker, betSlip,
     get phase() { return round.phase; }, get round() { return round.n; }, get result() { return round.result; },
     get bets() { return { ...round.bets }; }, get prepared() { return round.prepared; }, get settlement() { return round.settlement; },
     rules: { PAYOUT, JACKPOT_RATE, JACKPOT_BASE, BET_SECONDS },

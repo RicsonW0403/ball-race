@@ -6,7 +6,8 @@ import { connect, migrate, type Sql } from '../server/db.ts'
 import { resultHash } from '../server/engine.ts'
 import { DEFAULT_RULES, roundRules } from '../server/rules.ts'
 import { createStore, type Store } from '../server/store.ts'
-import { client, freshDatabase, startServer } from './helpers.ts'
+import { startFakePlatform, type FakePlatform } from './fake-platform.ts'
+import { client, freshDatabase, seedBet, startServer } from './helpers.ts'
 
 const ORDER = ['ember', 'riptide', 'moss', 'sol', 'jam', 'obsidian', 'aurora']
 const TIMES = [41_237, 42_348, 43_459, 44_561, 45_672, 46_783, 47_894]
@@ -18,6 +19,7 @@ let rooms: { id: number; name: string }[]
 let headers: Record<string, string>
 let playerId: string
 let number = 0
+let fake: FakePlatform
 
 const get = (query = '', h = headers) => client(srv.base).call('GET', `/api/game/me/bets${query}`, undefined, h)
 /** The whole answer as it is sent. */
@@ -35,7 +37,7 @@ async function newRound(room = rooms[0]) {
   })
 }
 const bet = (round: number, ball: string, amount: number, player = playerId, room = rooms[0]) =>
-  store.placeBet({ playerId: player, roundId: round, roomId: room.id, ball, amount, maxPerRound: 500_000 })
+  seedBet(sql, { playerId: player, roundId: round, roomId: room.id, ball, amount })
 const race = async (round: number) => {
   await store.markPhase(round, ['betting'], 'closed')
   await store.markPhase(round, ['closed'], 'racing', { race_starts_at: OPENS, ends_at: new Date(OPENS.getTime() + 88_888), duration_ms: 73_737, times: TIMES })
@@ -50,11 +52,12 @@ async function settle(round: number, pool = 0) {
   })
 }
 const jackpotRows = (round: number, player: string) => sql<{ amount: number }[]>`
-  select amount from race_ledger where round_id = ${round} and player_id = ${player} and reason = 'jackpot'`
+  select amount from race_payouts where round_id = ${round} and player_id = ${player} and kind = 'jackpot'`
 
 async function newPlayer() {
-  const g = (await client(srv.base).post('/api/game/players', {})).json
-  return { id: g.player.id as string, headers: { 'x-player-token': g.token as string } }
+  const id = fake.addPlayer('Player', 0)
+  const g = (await client(srv.base).post('/api/session', { launch: fake.launch(id) })).json
+  return { id: g.player.id as string, headers: { 'x-session-token': g.token as string } }
 }
 
 beforeAll(async () => {
@@ -64,13 +67,15 @@ beforeAll(async () => {
   store = createStore(sql)
   rooms = await store.addRooms(2, { jackpot: 20_000 })
   // the engine is off, so the rounds are only the ones made here, by the store functions it uses
-  srv = await startServer({ databaseUrl: url })
+  fake = await startFakePlatform()
+  srv = await startServer({ databaseUrl: url, platform: fake })
 })
 beforeEach(async () => {
   ;({ id: playerId, headers } = await newPlayer())
 })
 afterAll(async () => {
   await srv.close()
+  await fake.close()
   await sql.end()
 })
 
@@ -122,8 +127,6 @@ it('a settled round shows places, winnings and the net', async () => {
     }],
     more: false,
   })
-  // the net is what the round did to the balance
-  expect((await store.player(playerId))!.balance).toBe(DEFAULT_RULES.start_balance + 8800)
 })
 
 it('the jackpot share is counted once', async () => {
@@ -138,7 +141,6 @@ it('the jackpot share is counted once', async () => {
   expect(mine.map((r) => r.amount)).toEqual([2500])
   const [r] = (await record()).rounds
   expect(r).toMatchObject({ staked: 2500, returned: 3000 + 1100 + 10_000, jackpot: 2500, net: 14_100 + 2500 - 2500 })
-  expect((await store.player(playerId))!.balance).toBe(DEFAULT_RULES.start_balance + r.net)
   expect((await record('', other.headers)).rounds[0]).toMatchObject({ staked: 3000, returned: 9000, jackpot: 7500, net: 13_500 })
   // and only in its own round
   const next = await newRound()
@@ -160,19 +162,6 @@ it('a void round shows its stakes back and net 0', async () => {
     bets: [{ ball: 'ember', amount: 1000, status: 'refunded', places: null }, { ball: 'sol-jam', amount: 2500, status: 'refunded', places: null }],
   })
   expect(await raw()).not.toContain('riptide')
-  expect((await store.player(playerId))!.balance).toBe(DEFAULT_RULES.start_balance)
-})
-
-it('cancelled bets are not in the record', async () => {
-  expect(await record()).toEqual({ rounds: [], more: false })
-  const round = await newRound()
-  await bet(round, 'ember', 1000)
-  await bet(round, 'sol-jam', 1000)
-  expect((await record()).rounds).toHaveLength(1)
-  await store.clearBets(playerId, round)
-  expect(await record()).toEqual({ rounds: [], more: false })
-  await bet(round, 'moss', 2000)
-  expect((await record()).rounds[0]).toMatchObject({ staked: 2000, bets: [{ ball: 'moss', amount: 2000 }] })
 })
 
 it('pages are whole rounds, newest first', async () => {
@@ -212,5 +201,5 @@ it('a player sees only their own bets', async () => {
     .toEqual([[String(round), 2000, ['sol']]])
   // asking for someone else's in the query changes nothing
   expect((await record(`?player_id=${other.id}`)).rounds.map((r) => r.staked)).toEqual([1000])
-  for (const h of [{}, { 'x-player-token': 'nope' }] as Record<string, string>[]) expect((await get('', h)).status).toBe(401)
+  for (const h of [{}, { 'x-session-token': 'nope' }] as Record<string, string>[]) expect((await get('', h)).status).toBe(401)
 })

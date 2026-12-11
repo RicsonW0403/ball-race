@@ -4,8 +4,7 @@
 import { createServer } from 'node:http'
 import { join, resolve } from 'node:path'
 import { createApi } from './api.ts'
-import { createApp, hardenServer } from './app.ts'
-import { serviceKeyWarning } from './admins.ts'
+import { createApp, hardenServer, hubOriginOf } from './app.ts'
 import { databaseUrl } from './db.ts'
 
 const root = resolve(import.meta.dirname, '..')
@@ -17,18 +16,18 @@ try {
   // .env is optional when the variables come from the environment
 }
 
-const keyWarning = serviceKeyWarning(process.env.ADMIN_SERVICE_KEY)
-if (keyWarning) console.warn(`[admin] ${keyWarning}`)
+const adminKey = process.env.ADMIN_SERVICE_KEY
+if (adminKey && adminKey.length < 32) console.warn(`[admin] ADMIN_SERVICE_KEY is only ${adminKey.length} characters; use at least 32 random ones (e.g. openssl rand -hex 32)`)
 
 const api = createApi({
   databaseUrl: databaseUrl(),
   engine: process.env.GAME_ENGINE !== 'off',
   simDir: join(root, 'server', 'sim'),
-  adminEmail: process.env.ADMIN_EMAIL || undefined,
   adminServiceKey: process.env.ADMIN_SERVICE_KEY || undefined,
   // race simulation worker threads (default: CPU cores - 1, at most 4); 1 on small instances
   simWorkers: process.env.SIM_WORKERS ? Math.max(1, Number(process.env.SIM_WORKERS) || 1) : undefined,
-  neonAuth: process.env.NEON_AUTH_BASE_URL ? { baseUrl: process.env.NEON_AUTH_BASE_URL, jwksUrl: process.env.NEON_AUTH_JWKS_URL } : undefined,
+  platformUrl: process.env.PLATFORM_URL || undefined,
+  platformKey: process.env.PLATFORM_GAME_KEY || undefined,
 })
 
 // Log instead of crashing if something slips past the request handlers.
@@ -36,7 +35,7 @@ process.on('unhandledRejection', (err) => console.error('[unhandled]', err))
 
 const rateLimit = process.env.RATE_LIMIT_PER_MIN ? Number(process.env.RATE_LIMIT_PER_MIN) : undefined
 // Check request timeouts every second (Node's default is every 30 s).
-const server = createServer({ connectionsCheckingInterval: 1000 }, createApp(api, join(root, 'dist'), { rateLimitPerMinute: rateLimit, authUrl: process.env.NEON_AUTH_BASE_URL || undefined, adminServiceKey: process.env.ADMIN_SERVICE_KEY || undefined, adminPortalUrl: process.env.ADMIN_PORTAL_URL || undefined }))
+const server = createServer({ connectionsCheckingInterval: 1000 }, createApp(api, join(root, 'dist'), { rateLimitPerMinute: rateLimit, hubOrigin: hubOriginOf(databaseUrl(), process.env.PLATFORM_URL, process.env.PLATFORM_GAME_KEY), adminServiceKey: process.env.ADMIN_SERVICE_KEY || undefined }))
 hardenServer(server)
 server.listen(port, () => console.log(`Marble Derby on http://localhost:${port}`))
 

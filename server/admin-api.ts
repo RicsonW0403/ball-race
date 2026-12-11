@@ -1,15 +1,14 @@
 // The admin API. Every route is listed in ROUTES with the least role it needs; anything not
-// listed is a 404. The only way in is the service key: the Medusa admin (server to server) sends
+// listed is a 404. The only way in is the hub: the Medusa admin (server to server) sends
 //
 //   x-admin-key:   ADMIN_SERVICE_KEY
-//   x-admin-email: the team member it acts for (role and disabled state are read from the
-//                  database on every request)
+//   x-admin-email: the hub admin it acts for
+//   x-admin-role:  that admin's role (viewer, admin or owner); the game trusts it with a valid key
 //
-// Errors: 401 bad_key (missing or wrong key, or no key configured), 400 (missing x-admin-email),
-// 403 not_admin (email not on the team), 403 disabled, 403 (the route needs a higher role).
-// A request without x-admin-key is 401 whatever else it carries (cookies are not accepted).
+// Errors: 401 bad_admin_key (missing or wrong key, or no key configured), 401 bad_admin (bad email
+// or role), 403 forbidden (the route needs a higher role). Cookies are not accepted.
 //
-//   GET  /api/admin/me                      the acting team member                         viewer
+//   GET  /api/admin/me                      { email, role }                                viewer
 //   GET  /api/admin/overview                engine, money totals, every room live          viewer
 //   GET  /api/admin/rooms/:id               one room                                       viewer
 //   GET  /api/admin/rooms/:id/rounds        recent rounds (results hidden while betting)   viewer
@@ -24,17 +23,10 @@
 //   PUT  /api/admin/rules                   { rules, version, note? }                       admin
 //   GET  /api/admin/rules/history           saved versions                                 viewer
 //   POST /api/admin/rules/history/:id/restore  { version }                                 admin
-//   GET  /api/admin/players?q&limit&offset  players (guests and accounts)                 viewer
-//   GET  /api/admin/players/:id             one player, ledger and bets                    viewer
-//   POST /api/admin/players/:id/adjust      { amount (coins, +/-), note? }                 admin
 //   GET  /api/admin/activity?before&limit   what admins changed                            viewer
-//   GET  /api/admin/team                    admin accounts                                 owner
-//   POST /api/admin/team                    { email, name?, role } → { admin }              owner
-//   POST /api/admin/team/:id                { name?, role?, disabled? }                     owner
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { atLeast, hasServiceKey, type Admin, type Admins, type Role } from './admins.ts'
-import { picksOf } from './bets.ts'
+import { requireAdmin, type Admin, type Role } from './admin-auth.ts'
 import { courseError, courseEstimate, PIECES, TRACKS as COURSE_TRACKS } from './courses.ts'
 import type { RoomEngine } from './engine.ts'
 import { numId } from './game-api.ts'
@@ -44,18 +36,16 @@ import { isPieceList, sameCourse, type RoundRow, type Store } from './store.ts'
 
 export interface AdminApiOptions {
   store: Store
-  admins: Admins
   engine: () => RoomEngine | null
   engineEnabled: boolean
   ipOf: (req: IncomingMessage) => string
-  /** Shared secret for server-to-server callers (ADMIN_SERVICE_KEY); they name the acting team member in x-admin-email. */
+  /** Shared secret for the hub (ADMIN_SERVICE_KEY); it names the acting admin and their role in x-admin-email and x-admin-role. */
   serviceKey?: string
 }
 
 type Ctx = { req: IncomingMessage; res: ServerResponse; params: Record<string, string>; url: URL; admin: Admin }
 type Route = { method: string; pattern: string; role: Role; run: (c: Ctx) => Promise<unknown> }
 
-const PLAYER_ID = /^[0-9a-f-]{36}$/i
 const time = (d: Date | null) => (d ? d.getTime() : null)
 const clampInt = (v: string | null, min: number, max: number, dflt: number) => {
   const n = Number(v)
@@ -69,8 +59,8 @@ const needTrack = (v: unknown) => {
 const courseText = (course: string[]) => course.map((id) => PIECES.find((p) => p.id === id)?.name ?? id).join(', ')
 
 export function createAdminApi(opts: AdminApiOptions) {
-  const { store, admins } = opts
-  const actor = (a: Admin) => ({ id: a.id, email: a.email })
+  const { store } = opts
+  const actor = (a: Admin) => ({ email: a.email })
   const refresh = () => opts.engine()?.refresh().catch((e) => console.error('[engine] refresh failed:', e))
 
   /** Rooms as admins see them: settings, live status from the engine, and money totals. */
@@ -104,11 +94,6 @@ export function createAdminApi(opts: AdminApiOptions) {
     }
   }
 
-  const adminView = (a: Admin) => ({
-    id: a.id, email: a.email, name: a.name, role: a.role, disabled: a.disabled, active: a.active,
-    created_at: time(a.created_at), last_seen_at: time(a.last_seen_at),
-  })
-
   async function roomOr404(raw: string) {
     const room = await store.room(numId(raw))
     if (!room) throw new HttpError(404, 'No such room')
@@ -118,14 +103,12 @@ export function createAdminApi(opts: AdminApiOptions) {
   const ROUTES: Route[] = [
     {
       method: 'GET', pattern: '/api/admin/me', role: 'viewer',
-      run: async ({ admin }) => ({
-        admin: { id: admin.id, email: admin.email, name: admin.name, role: admin.role, disabled: admin.disabled, last_seen_at: time(admin.last_seen_at) },
-      }),
+      run: async ({ admin }) => ({ email: admin.email, role: admin.role }),
     },
     {
       method: 'GET', pattern: '/api/admin/overview', role: 'viewer',
       run: async () => {
-        const [rooms, players, stored] = await Promise.all([adminRooms(), store.playerTotals(), store.rules()])
+        const [rooms, stored] = await Promise.all([adminRooms(), store.rules()])
         const sum = (k: 'staked' | 'returned' | 'jackpot_paid' | 'house_net' | 'rounds') => rooms.reduce((s, r) => s + r[k], 0)
         const engine = opts.engine()
         return {
@@ -133,7 +116,7 @@ export function createAdminApi(opts: AdminApiOptions) {
           totals: {
             rooms: rooms.length, enabled: rooms.filter((r) => r.enabled).length, online: rooms.reduce((s, r) => s + r.online, 0),
             rounds: sum('rounds'), staked: sum('staked'), returned: sum('returned'), jackpot_paid: sum('jackpot_paid'), house_net: sum('house_net'),
-            jackpots_open: rooms.reduce((s, r) => s + r.jackpot, 0), players: players.players, balances: players.balances,
+            jackpots_open: rooms.reduce((s, r) => s + r.jackpot, 0),
           },
           rules: stored.rules,
           rooms,
@@ -280,52 +263,6 @@ export function createAdminApi(opts: AdminApiOptions) {
       },
     },
     {
-      method: 'GET', pattern: '/api/admin/players', role: 'viewer',
-      run: async ({ url }) => {
-        const q = url.searchParams.get('q')?.trim().slice(0, 60) || undefined
-        const limit = clampInt(url.searchParams.get('limit'), 1, 200, 25)
-        const offset = clampInt(url.searchParams.get('offset'), 0, 10_000_000, 0)
-        const { players, count } = await store.listPlayers(q, limit, offset)
-        return {
-          players: players.map((p) => ({ id: p.id, name: p.name, balance: p.balance, account: p.account, created_at: time(p.created_at), last_seen_at: time(p.last_seen_at) })),
-          count, limit, offset,
-        }
-      },
-    },
-    {
-      method: 'GET', pattern: '/api/admin/players/:id', role: 'viewer',
-      run: async ({ params }) => {
-        if (!PLAYER_ID.test(params.id)) throw new HttpError(404, 'No such player')
-        const p = await store.player(params.id)
-        if (!p) throw new HttpError(404, 'No such player')
-        const [ledger, bets] = await Promise.all([store.ledger(p.id, 50), store.playerBets(p.id, 50)])
-        return {
-          player: { id: p.id, name: p.name, balance: p.balance, created_at: time(p.created_at), last_seen_at: time(p.last_seen_at) },
-          ledger: ledger.map((l) => ({ ...l, round_id: l.round_id === null ? null : String(l.round_id), created_at: time(l.created_at) })),
-          bets: bets.map((b) => ({
-            id: String(b.id), room_id: String(b.room_id), room_name: b.room_name, round_id: String(b.round_id), round_number: b.round_number,
-            ball: b.ball, picks: picksOf(b.ball), amount: b.amount, payout: b.payout, place: b.place, status: b.status, created_at: time(b.created_at),
-          })),
-        }
-      },
-    },
-    {
-      method: 'POST', pattern: '/api/admin/players/:id/adjust', role: 'admin',
-      run: async ({ req, params, admin }) => {
-        if (!PLAYER_ID.test(params.id)) throw new HttpError(404, 'No such player')
-        const b = await readJson(req, 2_000)
-        if (typeof b.amount !== 'number' || !Number.isFinite(b.amount) || b.amount === 0 || Math.abs(b.amount) > 100_000_000) {
-          throw new HttpError(400, 'Amount must be a non-zero number of coins, up to 100,000,000')
-        }
-        const note = typeof b.note === 'string' ? b.note.trim().slice(0, 200) || undefined : undefined
-        const cents = Math.round(b.amount * 100)
-        const balance = await store.adjust(params.id, cents, note, admin.id)
-        const p = await store.player(params.id)
-        await store.log(actor(admin), cents > 0 ? 'player.credit' : 'player.debit', p?.name ?? params.id, { player_id: params.id, amount: cents, balance, note: note ?? null })
-        return { balance }
-      },
-    },
-    {
       method: 'GET', pattern: '/api/admin/activity', role: 'viewer',
       run: async ({ url }) => {
         const before = url.searchParams.get('before')
@@ -333,49 +270,7 @@ export function createAdminApi(opts: AdminApiOptions) {
         return { activity: rows.map((r) => ({ ...r, created_at: time(r.created_at) })) }
       },
     },
-    {
-      method: 'GET', pattern: '/api/admin/team', role: 'owner',
-      run: async () => ({
-        admins: (await admins.list()).map((a) => ({ ...adminView(a) })),
-      }),
-    },
-    {
-      method: 'POST', pattern: '/api/admin/team', role: 'owner',
-      run: async ({ req, admin }) => {
-        const b = await readJson(req, 2_000)
-        const added = await admins.invite(b.email, b.name, b.role)
-        await store.log(actor(admin), 'team.add', added.email, { role: added.role })
-        return { admin: adminView(added) }
-      },
-    },
-    {
-      method: 'POST', pattern: '/api/admin/team/:id', role: 'owner',
-      run: async ({ req, params, admin }) => {
-        const id = numId(params.id)
-        const before = await admins.get(id)
-        if (!before) throw new HttpError(404, 'No such admin')
-        const b = await readJson(req, 2_000)
-        const after = await admins.update(id, { name: b.name, role: b.role, disabled: b.disabled })
-        const changes: Record<string, unknown> = {}
-        for (const k of ['name', 'role', 'disabled'] as const) if (before[k] !== after[k]) changes[k] = { from: before[k], to: after[k] }
-        if (Object.keys(changes).length) await store.log(actor(admin), 'team.update', after.email, changes)
-        return { admin: adminView(after) }
-      },
-    },
   ]
-
-  /** The team member a service-key request acts as. Same role and disabled checks as a signed-in admin. */
-  async function serviceAdmin(req: IncomingMessage): Promise<Admin> {
-    if (!hasServiceKey(req, opts.serviceKey)) throw new HttpError(401, 'Invalid service key', 'bad_key')
-    const raw = req.headers['x-admin-email']
-    const email = typeof raw === 'string' ? raw.trim() : ''
-    if (!email) throw new HttpError(400, 'x-admin-email is required')
-    const admin = await admins.byEmail(email)
-    if (!admin) throw new HttpError(403, `${email} is not on the admin team`, 'not_admin')
-    if (admin.disabled) throw new HttpError(403, 'This account is disabled', 'disabled')
-    await admins.touch(admin.id)
-    return admin
-  }
 
   /** Returns true when the request was handled. */
   async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
@@ -388,8 +283,7 @@ export function createAdminApi(opts: AdminApiOptions) {
       if (route.method !== method) continue
       const params = match(route.pattern, path)
       if (!params) continue
-      const admin = await serviceAdmin(req)
-      if (!atLeast(admin.role, route.role)) throw new HttpError(403, `This needs the ${route.role} role`)
+      const admin = requireAdmin(req, opts.serviceKey, route.role)
       return send(res, 200, await route.run({ req, res, params, url, admin })), true
     }
     // Default deny: an unknown admin path is a 404 whether or not you're signed in.

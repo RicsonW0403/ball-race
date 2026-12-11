@@ -1,195 +1,124 @@
-// Server mode: the rooms run on this game's own server (server/). The server draws every round, simulates
-// the race once and settles the bets; this client shows the lobby, takes bets, and plays back the server's
-// recording in step with the server's clock. Balances are wallets on the server: a guest wallet (a token
-// kept in this browser), or, signed in with Neon Auth, the account's wallet on every device. Signing in
-// the first time moves this browser's guest coins to the account.
+// Platform mode (MINI GAMES): the rooms run on this game's own server (server/), and the coins are the player's
+// wallet on the games site. The hub opens this page with ?launch=<one-time token>; the page redeems it once for a
+// game session (POST /api/session) and sends its token with every /api/game request (x-session-token). Without a
+// live session it shows "Open this game from MINI GAMES" instead of the game.
+//
+// The server draws every round, simulates the race once and settles the bets; this client shows the lobby, keeps
+// the bet slip (taps, ×2 and Rebet only change it), sends it when Confirm bet is pressed (one wallet debit for the
+// slip), and plays back the server's recording in step with the server's clock. Framed by the hub, the page tells it
+// when the balance changed (hub:balance) and asks it to close the game from the home button (hub:close); it never
+// navigates the frame to the hub.
 import { FIELD, fieldById } from './data.js';
 import { sfx } from './sfx.js';
 import { MODULE_INFO } from './track.js';
 import { TRACKS } from './sim/core.js';
+import { decodeRecording } from './sim/recording.js';
+import { jackpotShare, picksOf, selectionKey } from '../server/bets.ts';
+import { race, picker, betSlip, marblesOf, singlesOf, sequencesOf, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
+  renderResults as drawResults, hideResults, setNextIn, flashBalance, wireChrome, jackpotIcon } from './app.js';
+import { closeOnClick, closeToHub, inHub, notifyBalance } from './hub-bridge.js';
+import { dropToken, launchFrom, SESSION_KEY, storedFallback, storedToken, storeToken } from './launch.js';
+
+export { launchFrom, SESSION_KEY };
 
 const trackLabel = id => TRACKS[id]?.name ?? '';
 const trackSeconds = id => TRACKS[id] ? `${TRACKS[id].seconds[0]}–${TRACKS[id].seconds[1]}s` : '';
-import { decodeRecording } from './sim/recording.js';
-import { jackpotShare, picksOf } from '../server/bets.ts';
-import { race, slip, marblesOf, singlesOf, sequencesOf, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
-  renderResults as drawResults, hideResults, setNextIn, flashBalance, wireChrome, jackpotIcon } from './app.js';
 
-const TOKEN_KEY = 'marble-derby-player';
-let SERVER = '';
-let token = null;            // guest token
-let player = null;           // { id, name, balance (cents) }
-let authClient = null;       // Neon Auth client, when the server has accounts
-let account = null;          // { email, name } while signed in
-let jwt = null, jwtExp = 0;  // Neon Auth token for the API (valid 15 minutes)
-let sessionJwtOf = null;     // from auth-client.ts, loaded with the client
-let closeHistory = () => {}; // from wireChrome
-let offset = 0;              // server clock - local clock (ms)
+const POLL_MS = 1000;           // a slip waiting on the wallet is asked about every second ...
+const POLL_FOR_MS = 30_000;     // ... for 30 s at most
+let resendForMs = 30_000;       // a Confirm that got no answer is sent again (same key) for 30 s at most
+
+let HUB = null;                 // the games site's address (GET /api/status → hub)
+let token = null;               // the game session (x-session-token)
+let player = null;              // { id, name }
+let balance = null;             // cents: the last balance the server gave (a null from it keeps this one)
+let ended = false;              // the session is gone: "Open this game from MINI GAMES" is up
+let closeHistory = () => {};    // from wireChrome
+let offset = 0;                 // server clock - local clock (ms)
 const serverNow = () => Date.now() + offset;
 const toPerf = serverMs => performance.now() + (serverMs - serverNow());   // a server time on the performance clock
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const fail = (status, code, message) => Object.assign(new Error(message), { status, code });
 
-// The Neon Auth token for the API: the session's JWT (the SDK refetches the session when it expires).
-async function bearer(force = false) {
-  if (!force && jwt && Date.now() < jwtExp - 60_000) return jwt;
-  jwt = await sessionJwtOf(authClient);
-  jwtExp = jwt ? JSON.parse(atob(jwt.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).exp * 1000 : 0;
-  return jwt;
-}
-
-// Signed in, requests carry the account's token and never the guest token (except `withGuest`, used once
-// to move the guest wallet to the account). An expired token is refreshed and the request retried; if
-// Neon Auth no longer has the session, the error says so: it never falls back to the guest wallet.
-async function api(path, { method = 'GET', body, withGuest = false, asAccount = false, retried = false } = {}) {
-  const headers = { 'content-type': 'application/json' };
-  if (account || asAccount) {
-    const t = await bearer();
-    if (!t) {
-      // Neon Auth ended the session: ask to sign in again (or play as a guest) rather than switch wallets.
-      showAccount('signin', 'You were signed out. Sign in again to play with your account’s coins.');
-      throw Object.assign(new Error('You were signed out'), { status: 401, code: 'signed_out' });
-    }
-    headers.authorization = `Bearer ${t}`;
+// Every request carries the session token: none goes out without one. A 401 means the session is over (it expired,
+// or a launch in another tab replaced it): the game gives way to "Open this game from MINI GAMES".
+async function api(path, { method = 'GET', body } = {}) {
+  if (!token) { noSession(); throw fail(401, 'no_session', 'No game session'); }
+  const headers = { 'x-session-token': token };
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  let r;
+  try {
+    r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  } catch (e) {
+    throw fail(0, 'network', `Can't reach the game server (${e.message})`);
   }
-  if (token && (!account || withGuest)) headers['x-player-token'] = token;
-  const r = await fetch(SERVER + path, { method, headers, body: body && JSON.stringify(body) });
   const json = await r.json().catch(() => null);
-  if (r.status === 401 && (account || asAccount) && json?.code === 'auth_expired' && !retried) {
-    await bearer(true);
-    return api(path, { method, body, withGuest, asAccount, retried: true });
-  }
-  if (!r.ok) throw Object.assign(new Error(json?.error || json?.message || r.statusText), { status: r.status, code: json?.code });
+  if (r.status === 401) { noSession(); throw fail(401, 'no_session', json?.error || 'Your game session has ended'); }
+  if (!r.ok) throw fail(r.status, json?.code ?? `http_${r.status}`, json?.error || json?.message || r.statusText);
   return json;
 }
 
-async function ensureGuest() {
-  token = localStorage.getItem(TOKEN_KEY);
-  if (token) {
-    try { player = (await api('/api/game/me')).player; return; } catch (e) { if (e.status !== 401) throw e; }
+/** Redeems the hub's launch token for a game session: { token, player, balance }. 404 bad_launch, 502 unreachable. */
+async function startSession(launch) {
+  let r;
+  try {
+    r = await fetch('/api/session', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ launch }) });
+  } catch (e) {
+    throw fail(0, 'network', `Can't reach the game server (${e.message})`);
   }
-  const r = await api('/api/game/players', { method: 'POST', body: {} });
-  token = r.token; player = r.player;
-  localStorage.setItem(TOKEN_KEY, token);
+  const json = await r.json().catch(() => null);
+  if (!r.ok) throw fail(r.status, json?.code ?? `http_${r.status}`, json?.error || r.statusText);
+  return json;
 }
 
-// Open the wallet of the account Neon Auth is signed in to (`who`: { email, name }). The first time, it
-// takes over this browser's guest wallet, whose token then stops working, so it's dropped here. Only
-// once the wallet is open does the game switch to the account (no request can go out signed in but
-// without a wallet).
-async function useAccount(who) {
-  jwt = null;
-  const r = await api('/api/game/account', { method: 'POST', withGuest: true, asAccount: true });
-  player = r.player;
-  account = who;
-  if (r.linked === 'guest') { localStorage.removeItem(TOKEN_KEY); token = null; }
-  return r;
+/** The balance from a reply (cents; null keeps the last one). True when it changed. */
+function setBalance(cents) {
+  if (cents == null) return false;
+  const changed = cents !== balance;
+  balance = cents;
+  return changed;
 }
 
-async function ensurePlayer() {
-  token = localStorage.getItem(TOKEN_KEY);
-  if (authClient) {
-    const s = await authClient.getSession().catch(() => null);
-    const u = s?.data?.user;
-    if (u) {
-      try { await useAccount({ email: u.email, name: u.name }); renderAccountBtn(); return; } catch (e) {
-        console.warn('[account] could not open the account wallet, playing as a guest:', e.message);
-        account = null; jwt = null;
-      }
-    }
-  }
-  await ensureGuest();
-  renderAccountBtn();
+// The session is over: everything stops, and the page shows "Open this game from MINI GAMES" (its button closes the
+// game when framed, else it is a link to the hub).
+function noSession() {
+  if (ended) return;
+  ended = true;
+  leaveRoom();
+  closeHistory();
+  dropToken(token);   // (not a newer tab's session)
+  token = null;
+  $('#lobby').classList.remove('on');
+  $('#back-btn').hidden = true;
+  $('#home-btn').hidden = true;
+  $('#open-from-hub').hidden = false;
 }
 
-// ---------- account (Neon Auth) ----------
-const renderAccountBtn = () => {
-  const b = $('#acct-btn');
-  b.hidden = !authClient;
-  b.classList.toggle('on', Boolean(account));
-  b.title = account ? `Signed in as ${account.email}` : 'Sign in to keep your coins';
-};
-
-const esc = v => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const authCall = async p => { const { data, error } = await p; if (error) throw new Error(error.message || 'Something went wrong'); return data; };
-
-function showAccount(mode = account ? 'me' : 'signin', note = '') {
-  const body = $('#account .body');
-  $('#history').hidden = true;   // it may show this wallet's bets, and the wallet may be about to change
-  $('#account').hidden = false;
-  if (mode === 'me') {
-    body.innerHTML = `<p style="margin-top:8px">Signed in as <b>${esc(account.name || account.email)}</b> (${esc(account.email)}).</p>
-      <p style="margin-top:6px">Your coins are saved to your account: sign in on any device to play with them.</p>
-      <div class="acct-form"><button class="btn small" data-act="signout">Sign out</button></div>`;
-    body.querySelector('[data-act=signout]').onclick = () => signOut();
-    return;
-  }
-  const coinsNow = (player?.balance ?? 0) / 100;
-  const titles = { signin: 'Sign in', signup: 'Create account', forgot: 'Email me a code', reset: 'Set password and sign in' };
-  body.innerHTML = `<form class="acct-form">
-      <p>${mode === 'signup' || mode === 'signin' ? `Sign in to keep your coins on every device. Your <b>${coinsNow.toLocaleString()}</b> coins here move to your account the first time.`
-        : mode === 'forgot' ? 'We\'ll email you a code to choose a new password.' : 'Enter the code we emailed you and a new password.'}</p>
-      <input name="email" type="email" placeholder="Email" autocomplete="username" required ${mode === 'reset' ? 'readonly' : ''}>
-      ${mode === 'signup' ? '<input name="name" placeholder="Name shown in the game" maxlength="24" autocomplete="nickname">' : ''}
-      ${mode === 'reset' ? '<input name="code" placeholder="Code from the email" inputmode="numeric" autocomplete="one-time-code" required>' : ''}
-      ${mode !== 'forgot' ? `<input name="password" type="password" placeholder="${mode === 'signin' ? 'Password' : 'Password (8+ characters)'}" minlength="${mode === 'signin' ? 1 : 8}" autocomplete="${mode === 'signin' ? 'current-password' : 'new-password'}" required>` : ''}
-      <p class="err" ${note ? '' : 'hidden'}>${esc(note)}</p>
-      <button class="btn small primary" type="submit">${titles[mode]}</button>
-      <p class="links">${mode === 'signin' ? '<a href="#" data-go="signup">Create an account</a> · <a href="#" data-go="forgot">Forgot password?</a>'
-        : '<a href="#" data-go="signin">I have an account</a>'}${account ? ' · <a href="#" data-guest>Play as a guest</a>' : ''}</p>
-    </form>`;
-  const form = body.querySelector('form');
-  if (showAccount.email) form.email.value = showAccount.email;
-  form.querySelectorAll('[data-go]').forEach(a => a.onclick = e => { e.preventDefault(); showAccount.email = form.email.value; showAccount(a.dataset.go); });
-  form.querySelector('[data-guest]')?.addEventListener('click', e => { e.preventDefault(); signOut(); });
-  form.onsubmit = async e => {
-    e.preventDefault();
-    const btn = form.querySelector('button[type=submit]'), err = form.querySelector('.err');
-    const before = account;
-    btn.disabled = true; err.hidden = true;
-    const email = form.email.value.trim(), password = form.password?.value;
-    showAccount.email = email;
-    try {
-      if (mode === 'signup') await authCall(authClient.signUp.email({ email, password, name: form.name.value.trim() || email.split('@')[0] }));
-      else if (mode === 'signin') await authCall(authClient.signIn.email({ email, password }));
-      else if (mode === 'forgot') { await authCall(authClient.emailOtp.sendVerificationOtp({ email, type: 'forget-password' })); showAccount('reset'); return; }
-      else {
-        await authCall(authClient.emailOtp.resetPassword({ email, otp: form.code.value.trim(), password }));
-        await authCall(authClient.signIn.email({ email, password }));
-      }
-      const s = await authCall(authClient.getSession());
-      const r = await useAccount({ email: s.user.email, name: s.user.name });
-      renderAccountBtn(); renderTopBar();
-      showAccount('me');
-      $('#account .body').insertAdjacentHTML('afterbegin', `<p style="margin-top:8px"><b>${r.linked === 'guest' ? 'Your coins are now on your account.' : r.linked === 'new' ? 'Welcome! Your account has its starting coins.' : 'Welcome back!'}</b></p>`);
-    } catch (ex) {
-      account = before; jwt = null;   // nothing changed: still whatever this browser was before
-      const errNow = $('#account .err');
-      if (errNow) { errNow.textContent = ex.message; errNow.hidden = false; }
-    } finally {
-      btn.disabled = false;
-    }
-  };
-}
-
-async function signOut() {
-  await authClient.signOut().catch(() => {});
-  account = null; jwt = null;
-  closeHistory();               // it may show the account's bets
-  await ensureGuest();          // back to this browser's guest wallet (a new one if it moved to the account)
-  renderAccountBtn(); renderTopBar();
-  $('#account').hidden = true;
+function showError(message) {
+  $('#lobby').classList.add('on');
+  $('#lobby-grid').innerHTML = '';
+  const p = document.createElement('p');
+  p.style.color = '#fff';
+  p.textContent = message;
+  $('#lobby-grid').append(p);
 }
 
 // ---------- lobby ----------
 let lobbyTimer = null;
 async function showLobby() {
   leaveRoom();
+  if (ended) return;
   $('#lobby').classList.add('on');
   $('#back-btn').hidden = true;
   $('#home-btn').hidden = false;
-  drawTop({ balance: player.balance / 100, label: 'Lobby' });
+  $('#greeting').textContent = `Hi, ${player.name}!`;
+  $('#greeting').hidden = false;
+  renderTopBar();
+  refreshMe();   // (the balance, and whether the session is still live: the room list doesn't need one)
   const draw = async () => {
     try {
       const { rooms, server_time } = await api('/api/game/rooms');
+      if (ended) return;
       offset = server_time - Date.now();
       $('#lobby-grid').innerHTML = rooms.map(r => {
         const left = r.phase === 'betting' ? Math.max(0, Math.ceil((r.closes_at - server_time) / 1000)) : null;
@@ -203,11 +132,11 @@ async function showLobby() {
       }).join('');
       $('#lobby-grid').querySelectorAll('.room-card').forEach(b => b.onclick = () => { sfx.click(); enterRoom(b.dataset.id); });
     } catch (e) {
-      $('#lobby-grid').innerHTML = `<p style="color:#fff">Can't reach the game server (${e.message}). Retrying…</p>`;
+      if (e.code !== 'no_session') $('#lobby-grid').innerHTML = `<p style="color:#fff">Can't reach the game server (${e.message}). Retrying…</p>`;
     }
   };
   await draw();
-  lobbyTimer = setInterval(draw, 2000);
+  if (!ended) lobbyTimer = setInterval(draw, 2000);
 }
 
 // ---------- room ----------
@@ -220,17 +149,20 @@ function leaveRoom() {
   es?.close(); es = null;
   clearInterval(lobbyTimer); lobbyTimer = null;
   view = null; rs = null;
+  betSlip.clear(); picker.reset();
   showBetPanel(false); hideResults(); showWait(null);
   race.hud.hidden = true;
 }
 
 function enterRoom(id) {
   leaveRoom();
+  if (ended) return;
   $('#lobby').classList.remove('on');
   $('#back-btn').hidden = false;
   $('#home-btn').hidden = true;
-  history.replaceState(null, '', `#room=${id}`);
-  es = new EventSource(`${SERVER}/api/game/rooms/${id}/events`);
+  history.replaceState(null, '', `${location.pathname}${location.search}#room=${id}`);
+  // (an event stream can't carry a header; the room's events are the same for everyone and need no session)
+  es = new EventSource(`/api/game/rooms/${id}/events`);
   es.addEventListener('room', e => onRoom(JSON.parse(e.data)));
   es.onerror = () => showWait('Reconnecting…');
 }
@@ -244,7 +176,7 @@ function onRoom(v) {
   if (!rs || rs.id !== r.id) startRound(v);
   // the recording reveals nothing about the result, so fetch it as soon as it's ready
   if (r.recording_ready && !rs.recordingP) {
-    rs.recordingP = fetch(`${SERVER}/api/game/rounds/${r.id}/recording`).then(x => x.arrayBuffer()).then(buf => {
+    rs.recordingP = fetch(`/api/game/rounds/${r.id}/recording`, { headers: { 'x-session-token': token } }).then(x => x.arrayBuffer()).then(buf => {
       if (rs?.id === r.id) race.setRecording(decodeRecording(buf));
     });
   }
@@ -259,6 +191,8 @@ function onRoom(v) {
     if (!rs.betting) { rs.betting = true; showBetPanel(true); }
     renderBetPanel();
   } else {
+    // the unconfirmed slip is dropped when betting closes: only confirmed bets race
+    if (betSlip.total() || picker.picks.length) { betSlip.clear(); picker.reset(); }
     showBetPanel(false);
   }
   if (r.phase === 'closed' && !rs.playing) showWait('Bets closed — setting up the race…');
@@ -273,24 +207,29 @@ function onRoom(v) {
     });
   }
   if (r.phase === 'settled') { rs.settlement = r.settlement; maybeShowResults(); }
-  if (r.phase === 'void') { showWait('This round was cancelled — stakes refunded'); refreshMe(); }
+  if (r.phase === 'void' && !rs.voided) { rs.voided = true; showWait('This round was cancelled — stakes refunded'); refreshMe(); }
   renderTopBar();
 }
 
 function startRound(v) {
   const r = v.round;
-  rs = { id: r.id, bets: {}, lastBets: {}, busy: false, inFlight: 0, betting: false, cast: false, playing: false, raceDone: false, settlement: null, shown: false, recordingP: null, betsP: null };
-  slip.reset();
+  // pending: this player's slips in the round still waiting on the wallet (slip id → cents); confirming: the Confirm
+  // press in progress ({ key, total (coins) }), which locks the slip until it is answered
+  rs = { id: r.id, bets: {}, lastBets: {}, pending: new Map(), confirming: null, unsure: null, betting: false, cast: false, playing: false, raceDone: false,
+    settlement: null, shown: false, voided: false, recordingP: null, betsP: null };
+  picker.reset(); betSlip.clear();
   hideResults();
   race.hud.hidden = true; race.hud.innerHTML = '';
   race.stage({ lineup: FIELD.filter(d => r.rules.field.includes(d.id)), seed: r.seed, order: r.order, track: r.rules.track ?? null });
   if (!chip || !r.rules.chips.includes(chip)) chip = r.rules.chips[0];
   // pick up bets made before a reload (the race screen shows them, so it waits for them, for 1.5 s at most once the
-  // race is ready)
-  const bets = api(`/api/game/rooms/${v.id}`).then(({ bets, last_bets }) => {
-    if (rs?.id !== r.id) return;
-    rs.bets = stakesOf(bets.filter(b => b.status === 'open' || b.status === 'won' || b.status === 'lost'));
-    rs.lastBets = stakesOf(last_bets ?? []);
+  // race is ready), and the slips still waiting on the wallet, which are asked about until they are answered
+  const mine = rs;
+  const bets = api(`/api/game/rooms/${v.id}`).then(({ bets, last_bets, pending }) => {
+    if (rs !== mine) return;
+    mine.bets = stakesOf(bets.filter(b => b.status === 'open' || b.status === 'won' || b.status === 'lost'));
+    mine.lastBets = stakesOf(last_bets ?? []);
+    for (const p of pending ?? []) if (!mine.pending.has(String(p.id))) { mine.pending.set(String(p.id), p.total); pollSlip(mine, p.id); }
     renderBetPanel();
   }).catch(() => {});
   rs.betsP = bets;
@@ -307,54 +246,209 @@ onTick(() => {
 // Bets from the server as { key: coins } (a key is a marble, or a sequence: see server/bets.ts).
 const stakesOf = bets => Object.fromEntries(bets.map(b => [b.ball, b.amount / 100]));
 
-// One change to this round's bets: the server answers with the new balance and bets. True once it has.
-async function changeBets(method, path, body) {
-  const r = view?.round, mine = rs;
-  if (!r || r.phase !== 'betting' || !mine) return false;
-  mine.inFlight++; renderBetPanel();
-  let done = false;
-  try {
-    const res = await api(`/api/game/rooms/${view.id}/bets${path}`, { method, ...(body && { body: { ...body, round_id: r.id } }) });
-    player.balance = res.balance;
-    mine.bets = stakesOf(res.bets);
-    done = true;
-  } catch (e) {
-    flashBalance();
-    showWait(e.message); setTimeout(() => showWait(null), 1500);
-    // refused, or the answer was lost: show what the server really has
-    await Promise.all([refreshMe(), api(`/api/game/rooms/${view?.id}`).then(({ room, bets }) => {
-      if (room.round?.id === r.id) mine.bets = stakesOf(bets);
-    }).catch(() => {})]);
+// ---------- the bet slip ----------
+// Taps, ×2 and Rebet only change the slip, in this page. Confirm bet sends it: the server debits the slip's total from
+// the wallet once, and the slip's chips become confirmed bets. While a Confirm is being answered the slip is locked.
+const slipOpen = () => view?.round?.phase === 'betting' && rs && !rs.confirming && !ended;
+
+function note(text, ms = 2500) {
+  showWait(text);
+  const at = note.at = Date.now();
+  setTimeout(() => { if (note.at === at) showWait(null); }, ms);
+}
+
+// key: a marble, or a sequence (see server/bets.ts)
+function placeBet(key, amount = chip) {
+  if (!slipOpen() || !selectionKey(picksOf(String(key)), view.round.rules.field)) return false;
+  betSlip.add(String(key), amount); sfx.chip(); renderBetPanel();
+  return true;
+}
+// once the sequence is on the slip, the picks start again from 1st
+function placeExact() {
+  if (!slipOpen() || !picker.key()) return false;
+  betSlip.add(picker.key(), chip); picker.reset(); sfx.chip(); renderBetPanel();
+  return true;
+}
+function doubleBets() {
+  if (!slipOpen() || !betSlip.total()) return false;
+  betSlip.double(); sfx.chip(); renderBetPanel();
+  return true;
+}
+function rebet() {
+  if (!slipOpen() || betSlip.total() || !sum(rs.lastBets)) return false;
+  betSlip.fill(rs.lastBets); sfx.chip(); renderBetPanel();
+  return true;
+}
+function clearBets() {
+  if (!slipOpen()) return false;
+  betSlip.clear(); picker.reset(); sfx.click(); renderBetPanel();
+  return true;
+}
+
+// A confirmed slip: the balance from the reply (less the slip, if the wallet couldn't be read), and the hub hears of
+// the debit even if the player has left the room since; the round's bets only while this page still shows it.
+function confirmed(mine, res, totalCents) {
+  if (res.balance != null) balance = res.balance; else if (balance != null) balance -= totalCents;
+  notifyBalance(HUB);
+  if (rs === mine) { mine.bets = stakesOf(res.bets); renderBetPanel(); }
+  renderTopBar();
+}
+
+// The answers that say what became of a slip: the slips route refused it, so it was never staked. Anything else that
+// isn't a slip (no reply, a 5xx, a 429 from the rate limiter, a 408, any other 4xx) says nothing about it.
+const SLIP_REFUSED = new Set(['insufficient_balance', 'betting_closed', 'over_limit', 'bad_slip']);
+const unanswered = e => e.code !== 'no_session' && !SLIP_REFUSED.has(e.code);
+
+// Sends the slip under `key`. A request that gets no answer about the slip is sent again with the same key, which
+// the server answers with the slip it made the first time, so the slip is never debited twice.
+async function sendSlip(roomId, body) {
+  const end = Date.now() + resendForMs;
+  for (let wait = 500; ; wait = Math.min(wait * 2, 4000)) {
+    try {
+      return await api(`/api/game/rooms/${roomId}/slips`, { method: 'POST', body });
+    } catch (e) {
+      if (!unanswered(e) || Date.now() + wait > end || ended) throw e;
+    }
+    await sleep(wait);
   }
-  mine.inFlight--;
-  renderBetPanel(); renderTopBar();
-  return done;
 }
 
-async function placeBet(key) {
-  if (player.balance < chip * 100) { flashBalance(); return false; }
-  sfx.chip();
-  return changeBets('POST', '', { picks: picksOf(key), amount: chip });
+// Takes `bets` ({ key: coins }) off the slip, as far as the slip still has them.
+function takeOff(bets) {
+  const left = { ...betSlip.bets };
+  for (const [key, coins] of Object.entries(bets)) {
+    const rest = (left[key] || 0) - coins;
+    if (rest > 0) left[key] = rest; else delete left[key];
+  }
+  betSlip.fill(left);
 }
 
-// The buttons act on every bet at once, so one at a time, and not while a tap is still on its way.
-async function once(fn) {
+// Confirm bet. A press whose answer never came (rs.unsure: its key, body and chips) is settled first: sent again
+// under its own key with its own body (the server answers a known key with the slip that key made, whatever the
+// body), and its chips come off the slip if it went through. Only once its outcome is known does the rest of the
+// slip go under a new key, so chips are never debited twice, however the slip was changed in between.
+async function confirmBets() {
+  if (!slipOpen() || !betSlip.total()) return false;
   const mine = rs;
-  if (!mine || mine.busy || mine.inFlight) return;
-  mine.busy = true; renderBetPanel();
-  try { await fn(); } finally { mine.busy = false; renderBetPanel(); }
+  mine.confirming = { total: betSlip.total() };
+  sfx.chip(); renderBetPanel();
+  try {
+    if (mine.unsure && !(await settleUnsure(mine))) return false;
+    if (rs !== mine || view?.round?.phase !== 'betting') return false;
+    if (!betSlip.total()) return true;   // the earlier press was all there was, and it went through
+    return await sendNew(mine);
+  } finally {
+    if (rs === mine) { mine.confirming = null; renderBetPanel(); }
+  }
 }
-// once the server has the sequence, the picks start again from 1st (a refused bet keeps them, to try again)
-const placeExact = () => once(async () => {
-  const mine = rs;
-  if (slip.key() && await placeBet(slip.key()) && rs === mine) slip.reset();
-});
-const doubleBets = () => once(async () => { sfx.chip(); await changeBets('POST', '/double', { staked: Math.round(sum(rs.bets) * 100) }); });
-const rebet = () => once(async () => { sfx.chip(); await changeBets('POST', '/repeat', {}); });
-const clearBets = () => once(async () => { sfx.click(); slip.reset(); await changeBets('DELETE', ''); });
+
+// The earlier unanswered press, sent again. True once its outcome is known (and its chips are off the slip if it
+// went through); false while there is still no answer.
+async function settleUnsure(mine) {
+  const u = mine.unsure;
+  let res;
+  try {
+    res = await sendSlip(u.roomId, u.body);
+  } catch (e) {
+    if (unanswered(e) || e.code === 'no_session') {
+      if (e.code !== 'no_session' && rs === mine) note("Still no answer about your last bet from the game server. Try again", 4000);
+      return false;
+    }
+    mine.unsure = null;   // refused (not enough coins, betting closed ...): those chips were never staked
+    return true;
+  }
+  mine.unsure = null;
+  if (rs === mine) takeOff(u.bets);
+  if (res.slip.status === 'confirmed') confirmed(mine, res, u.total * 100);
+  else { mine.pending.set(String(res.slip.id), u.total * 100); pollSlip(mine, res.slip.id); }
+  return true;
+}
+
+// The slip under a new key: one debit for its total.
+async function sendNew(mine) {
+  const r = view.round, roomId = view.id;
+  const lines = betSlip.lines(), drafted = { ...betSlip.bets }, total = betSlip.total();
+  const key = crypto.randomUUID();
+  const body = { key, round_id: r.id, bets: lines };
+  mine.confirming = { key, total };
+  renderBetPanel();
+  let res;
+  try {
+    res = await sendSlip(roomId, body);
+  } catch (e) {
+    if (rs !== mine || e.code === 'no_session') return false;
+    if (unanswered(e)) {
+      // its outcome is unknown: the next Confirm settles it before anything else is sent
+      mine.unsure = { key, roomId, body, bets: drafted, total };
+      note("Couldn't confirm your bet (no answer from the game server). Try again", 4000);
+      refreshRoom(mine);   // (it may have gone through: show the bets the server has)
+    } else {
+      if (e.code === 'insufficient_balance') flashBalance();
+      note(e.message, 3500);   // insufficient_balance, over_limit and bad_slip keep the slip; betting_closed drops it
+    }
+    return false;
+  }
+  if (rs !== mine) {   // left the room meanwhile: the debit still counts
+    if (res.slip.status === 'confirmed') confirmed(mine, res, total * 100); else pollSlip(mine, res.slip.id);
+    return false;
+  }
+  betSlip.clear();
+  if (res.slip.status === 'confirmed') {
+    confirmed(mine, res, total * 100);
+    return true;
+  }
+  // 202: the wallet hasn't answered yet. The slip is now "Confirming…" until it does (asked every second, 30 s at most).
+  mine.pending.set(String(res.slip.id), total * 100);
+  renderBetPanel();
+  const status = await pollSlip(mine, res.slip.id);
+  if (rs !== mine) return false;
+  // refused by the wallet: the chips go back on the slip (while betting is open) to change and try again
+  if (status === 'rejected' && view?.round?.phase === 'betting' && !betSlip.total()) betSlip.fill(drafted);
+  return status === 'confirmed';
+}
+
+// Asks about a slip waiting on the wallet every second (30 s at most) until it is answered; returns its status.
+async function pollSlip(mine, id) {
+  const end = Date.now() + POLL_FOR_MS;
+  while (Date.now() < end) {
+    await sleep(POLL_MS);
+    if (ended) return null;   // (it goes on after the player leaves the room: a debit that lands still updates the balance)
+    let res;
+    try { res = await api(`/api/game/slips/${id}`); } catch (e) {
+      if (e.code === 'no_session' || e.code === 'no_slip') return null;
+      continue;   // a failed poll isn't the slip's outcome
+    }
+    const status = res.slip.status;
+    if (status === 'debiting') continue;
+    mine.pending.delete(String(id));
+    if (status === 'confirmed') confirmed(mine, res, res.slip.total);
+    if (rs !== mine) return status;
+    if (status === 'rejected') { flashBalance(); note("You don't have enough coins for this bet", 3500); }
+    else if (status === 'late') note('Betting closed before your bet was confirmed. It will be refunded.', 4000);
+    renderBetPanel();
+    return status;
+  }
+  if (rs === mine && !ended) note('Your bet is still being confirmed. It is in My bets once it is', 4000);
+  return 'debiting';
+}
+
+// The round's confirmed bets and waiting slips as the server has them.
+async function refreshRoom(mine) {
+  try {
+    const { room, bets, pending } = await api(`/api/game/rooms/${view.id}`);
+    if (rs !== mine || String(room.round?.id) !== String(mine.id)) return;
+    mine.bets = stakesOf(bets.filter(b => b.status === 'open' || b.status === 'won' || b.status === 'lost'));
+    for (const p of pending ?? []) if (!mine.pending.has(String(p.id))) { mine.pending.set(String(p.id), p.total); pollSlip(mine, p.id); }
+    renderBetPanel();
+  } catch { /* the next Confirm sends the same key */ }
+}
 
 async function refreshMe() {
-  try { player = (await api('/api/game/me')).player; renderTopBar(); } catch { /* keep the last balance */ }
+  try {
+    const me = await api('/api/game/me');
+    if (setBalance(me.balance)) notifyBalance(HUB);
+    renderTopBar();
+  } catch { /* keep the last balance */ }
 }
 
 // Results appear once this client's playback has finished and the server has settled.
@@ -362,9 +456,9 @@ async function maybeShowResults() {
   if (!rs || rs.shown || !rs.raceDone || !rs.settlement) return;
   rs.shown = true;
   const S = rs.settlement, r = view.round, rules = r.rules;
-  let mine = { bets: [], player };
+  let mine = { bets: [], balance: null };
   try { mine = await api(`/api/game/rounds/${r.id}/mine`); } catch { /* show without payouts */ }
-  player = mine.player;
+  const changed = setBalance(mine.balance);
   const placed = mine.bets.filter(b => b.status !== 'refunded');
   const bets = stakesOf(placed);
   const staked = sum(bets);
@@ -381,6 +475,7 @@ async function maybeShowResults() {
   if (myShare) sfx.jackpot(); else if (returned > 0) sfx.win();
   race.hud.hidden = true;
   renderTopBar();
+  if (changed) notifyBalance(HUB);   // the winnings were credited
   const tick = () => { if (!rs?.shown || rs.id !== r.id) return; setNextIn((nextAt - performance.now()) / 1000); setTimeout(tick, 250); };
   tick();
 }
@@ -392,17 +487,21 @@ function logResult(v) {
     `  Course: ${r.order.map(m => MODULE_INFO[m].name).join(' → ')}`].join('\n'));
 }
 
-const renderTopBar = () => drawTop({ balance: player.balance / 100, label: view ? `${view.name} · ${trackLabel(view.track)} · #${view.round?.number ?? ''} · 👀 ${view.online}` : 'Lobby' });
+const renderTopBar = () => drawTop({ balance: balance == null ? null : balance / 100,
+  label: view ? `${view.name} · ${trackLabel(view.track)} · #${view.round?.number ?? ''} · 👀 ${view.online}` : 'Lobby' });
 
 function renderBetPanel() {
   const r = view?.round;
-  if (!r || !rs) return;
+  if (!r || !rs || r.phase !== 'betting') return;
   const stats = renderBetPanel.stats?.roomId === view.id ? renderBetPanel.stats.balls : {};
   drawBetPanel({
     jackpot: view.jackpot / 100, best: view.best_time_ms ? { time: view.best_time_ms / 1000, id: view.best_ball } : null,
-    bets: rs.bets, stats, chips: r.rules.chips, chip, balance: player.balance / 100, payouts: r.rules.payouts_pct.map(p => p / 100), canTopUp: false,
-    exactPayouts: r.rules.exact_payouts_pct.map(p => p / 100), lastBets: rs.lastBets, maxBet: r.rules.max_bet_per_round / 100, busy: rs.busy || rs.inFlight > 0,
-    onBet: id => placeBet(id), onExact: placeExact, onChip: c => { chip = c; renderBetPanel(); }, onCancel: clearBets, onRebet: rebet, onDouble: doubleBets,
+    confirmed: rs.bets, slip: betSlip.bets, pending: sum(Object.fromEntries(rs.pending)) / 100, stats, chips: r.rules.chips, chip,
+    // (a balance the wallet couldn't tell leaves Confirm to the server)
+    balance: balance == null ? Infinity : balance / 100, payouts: r.rules.payouts_pct.map(p => p / 100), canTopUp: false,
+    exactPayouts: r.rules.exact_payouts_pct.map(p => p / 100), lastBets: rs.lastBets, maxBet: r.rules.max_bet_per_round / 100, busy: Boolean(rs.confirming),
+    onBet: id => placeBet(id), onExact: placeExact, onChip: c => { chip = c; renderBetPanel(); },
+    onConfirm: confirmBets, onClear: clearBets, onRebet: rebet, onDouble: doubleBets,
   });
   // per-marble stats for the cards, refreshed once per round
   if (renderBetPanel.statsRound !== r.id) {
@@ -437,29 +536,52 @@ async function loadRecord(before) {
   };
 }
 
-export async function startRemote(server) {
-  SERVER = server.replace(/\/$/, '');
+// hub: the games site's address (GET /api/status → hub).
+export async function startRemote({ hub }) {
+  HUB = hub;
+  $('#balance').title = 'Your MINI GAMES coins';
+  // "Open this game from MINI GAMES": framed, its button asks the hub to close the game; else it is a link to the hub
+  $('#to-hub').href = hub ?? '/';
+  closeOnClick($('#to-hub'), hub);
+  // home: framed, ask the hub to close the game (never navigate the frame to the hub); else go to the hub
+  $('#home-btn').onclick = () => { sfx.click(); if (inHub()) closeToHub(hub); else if (hub) location.href = hub; };
   ({ closeHistory } = wireChrome({ history: () => loadHistory(view.id), record: loadRecord, inRoom: () => Boolean(view) }));
-  // Accounts: only when the server has Neon Auth (GET /api/status → auth). The client is loaded on demand.
-  const status = await fetch(`${SERVER}/api/status`).then(r => r.json()).catch(() => null);
-  if (status?.auth) {
-    const m = await import('./auth-client.ts').catch(() => null);
-    if (m) { authClient = m.neonAuth(status.auth); sessionJwtOf = m.sessionJwt; }
-  }
-  $('#acct-btn').onclick = () => { sfx.click(); showAccount(); };
-  $('#account .close').onclick = () => { sfx.click(); $('#account').hidden = true; };
-  $('#account').onclick = e => { if (e.target.id === 'account') $('#account').hidden = true; };
   $('#back-btn').onclick = () => { sfx.click(); history.replaceState(null, '', location.pathname + location.search); showLobby(); };
-  try { await ensurePlayer(); } catch (e) {
-    $('#lobby').classList.add('on');
-    $('#lobby-grid').innerHTML = `<p style="color:#fff">Can't reach the game server${SERVER ? ` at ${SERVER}` : ''} (${e.message}).</p>`;
+  window.__game = {
+    mode: 'remote', race, enterRoom, showLobby, placeBet, placeExact, doubleBets, rebet, clearBets, confirmBets, picker, betSlip,
+    me: () => api('/api/game/me'), get ended() { return ended; },
+    get resendForMs() { return resendForMs; }, set resendForMs(ms) { resendForMs = ms; },   // (tests: shorter resends)
+    get player() { return player; }, get balance() { return balance; }, get view() { return view; }, get round() { return rs; }, get offset() { return offset; },
+  };
+
+  // The session: a launch from the hub (?launch=, taken out of the address at once) replaces the stored one. A used
+  // or expired launch (say, a reload of the launch address) falls back to the stored session.
+  const { launch, rest } = launchFrom(location.search);
+  if (launch !== null) {
+    history.replaceState(null, '', location.pathname + rest + location.hash);
+    try {
+      const s = await startSession(launch);
+      token = s.token;      // kept in memory first: storage may be blocked in the hub's frame
+      storeToken(s.token);
+    } catch (e) {
+      if (e.code !== 'bad_launch') {
+        return showError(e.code === 'unreachable' ? `Can't reach MINI GAMES right now (${e.message}). Try again in a moment.` : e.message);
+      }
+      // refused: never fall back to the stored session (a shared device's other player); drop it
+      const old = storedToken();
+      if (old) dropToken(old);
+    }
+  }
+  token ??= storedFallback(launch, storedToken());
+  if (!token) return noSession();
+  try {
+    const me = await api('/api/game/me');
+    player = me.player;
+    setBalance(me.balance);
+  } catch (e) {
+    if (e.code !== 'no_session') showError(`Can't reach the game server (${e.message}).`);
     return;
   }
   const deep = location.hash.match(/room=([\w]+)/);
   if (deep) enterRoom(deep[1]); else showLobby();
-  window.__game = {
-    mode: 'remote', race, enterRoom, showLobby, placeBet, placeExact, doubleBets, rebet, clearBets, slip,
-    showAccount, signOut, get account() { return account; }, me: () => api('/api/game/me'),
-    get player() { return player; }, get view() { return view; }, get round() { return rs; }, get offset() { return offset; },
-  };
 }

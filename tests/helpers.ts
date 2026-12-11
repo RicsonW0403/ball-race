@@ -1,12 +1,13 @@
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join, resolve } from 'node:path'
 import postgres from 'postgres'
 import { inject } from 'vitest'
 import { createApi } from '../server/api.ts'
-import type { Auth, AuthUser } from '../server/auth.ts'
-import { createApp } from '../server/app.ts'
+import { createApp, hubOriginOf } from '../server/app.ts'
+import { createPlatform } from '../server/platform-client.ts'
+import type { FakePlatform } from './fake-platform.ts'
 
 export const root = resolve(import.meta.dirname, '..')
 
@@ -20,65 +21,82 @@ export async function freshDatabase(): Promise<string> {
   return `${base}/${name}`
 }
 
-/**
- * A stand-in for Neon Auth (see server/auth.ts): users live in memory and a token is
- * "fake.<user id>". `expire` makes a user's tokens fail verification, like a JWT past its 15 minutes.
- */
-export function fakeAuth() {
-  const users = new Map<string, AuthUser & { expired?: boolean }>()
-  const auth: Auth = {
-    url: 'https://auth.test/neondb/auth',
-    async verify(token) {
-      const u = users.get(token.replace(/^fake\./, ''))
-      return u && !u.expired && token.startsWith('fake.') ? { sub: u.id, email: u.email, name: u.name } : null
-    },
-    async user(id) {
-      const u = users.get(id)
-      return u ? { id: u.id, email: u.email, name: u.name, emailVerified: u.emailVerified } : null
-    },
-  }
-  return {
-    auth,
-    /** A new Neon Auth user; returns its id and a bearer header for it. */
-    signUp(email: string, { verified = true, name = email.split('@')[0] } = {}) {
-      const id = crypto.randomUUID()
-      users.set(id, { id, email, name, emailVerified: verified })
-      return { id, headers: { authorization: `Bearer fake.${id}` } }
-    },
-    verify(id: string) {
-      users.get(id)!.emailVerified = true
-    },
-    expire(id: string, expired = true) {
-      users.get(id)!.expired = expired
-    },
-  }
+/** A player as the hub would have sent them (no balance: money lives on the platform). */
+export async function seedPlayer(sql: postgres.Sql, name: string, id: string = randomUUID()) {
+  await sql`insert into race_players (id, name) values (${id}, ${name})`
+  return id
+}
+
+/** An open bet row, as a confirmed slip will leave it (Task 4 builds these through slips). */
+export async function seedBet(sql: postgres.Sql, b: { roundId: number; roomId: number; playerId: string; ball: string; amount: number }) {
+  await sql`
+    insert into race_bets (round_id, room_id, player_id, ball, amount) values (${b.roundId}, ${b.roomId}, ${b.playerId}, ${b.ball}, ${b.amount})
+    on conflict (round_id, player_id, ball) do update set amount = race_bets.amount + excluded.amount`
 }
 
 /** The real app (API + static files) on a random local port, with the room engine off unless asked for. */
-export async function startServer(opts: { databaseUrl?: string; engine?: boolean; adminEmail?: string; auth?: ReturnType<typeof fakeAuth>; adminServiceKey?: string; adminPortalUrl?: string; rateLimitPerMinute?: number } = {}) {
+export async function startServer(opts: { databaseUrl?: string; engine?: boolean; adminServiceKey?: string; rateLimitPerMinute?: number; platform?: FakePlatform; sweepMs?: number; initialRooms?: number } = {}) {
   const api = createApi({
     databaseUrl: opts.databaseUrl,
     engine: opts.engine ?? false,
+    // one room, unless the database has some already: 40 rooms on one simulation worker would be slow
+    initialRooms: opts.initialRooms ?? 1,
+    sweepMs: opts.sweepMs,
     simWorkers: 1,
     simDir: join(root, 'server', 'sim'),
-    adminEmail: opts.adminEmail,
     adminServiceKey: opts.adminServiceKey,
-    auth: opts.auth && (() => opts.auth!.auth),
+    platformUrl: opts.platform?.url,
+    platformKey: opts.platform?.key,
+    platform: opts.platform && createPlatform({ url: opts.platform.url, key: opts.platform.key }),
     // Every test request comes from 127.0.0.1; a header stands in for other addresses.
     ipOf: (req) => String(req.headers['x-test-ip'] ?? '127.0.0.1'),
     log: () => {},
   })
   await api.ready
-  const server: Server = createServer(createApp(api, join(root, 'dist'), { rateLimitPerMinute: opts.rateLimitPerMinute ?? 0, adminServiceKey: opts.adminServiceKey, adminPortalUrl: opts.adminPortalUrl }))
+  const server: Server = createServer(createApp(api, join(root, 'dist'), { rateLimitPerMinute: opts.rateLimitPerMinute ?? 0, adminServiceKey: opts.adminServiceKey, hubOrigin: hubOriginOf(opts.databaseUrl, opts.platform?.url, opts.platform?.key) }))
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   return {
     base,
+    api,
     async close() {
       server.closeAllConnections()
       await new Promise((r) => server.close(r))
       await api.close()
     },
+  }
+}
+
+/** A player added to the fake platform with `balance` cents, and their game session from a launch. */
+export async function session(base: string, fake: FakePlatform, name: string, balance: number) {
+  const id = fake.addPlayer(name, balance)
+  const r = await fetch(`${base}/api/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ launch: fake.launch(id) }) })
+  if (r.status !== 200) throw new Error(`session for ${name}: HTTP ${r.status}`)
+  const { token } = (await r.json()) as { token: string }
+  return { id, headers: { 'x-session-token': token } }
+}
+
+/** POST a slip to the room's open round (its id read from GET /api/game/rooms/:id). */
+export async function confirm(base: string, player: { headers: Record<string, string> }, roomId: string, slip: { key: string; bets: { picks: string[]; amount: number }[] }) {
+  const { room } = (await (await fetch(`${base}/api/game/rooms/${roomId}`, { headers: player.headers })).json()) as { room: { round: { id: string } | null } }
+  return fetch(`${base}/api/game/rooms/${roomId}/slips`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...player.headers },
+    body: JSON.stringify({ ...slip, round_id: room.round?.id }),
+  })
+}
+
+/** Polls the room every 100 ms until its round is in `phase`; returns that round. */
+export async function waitForPhase(base: string, roomId: string, phase: string, timeoutMs = 20_000): Promise<{ id: string } & Record<string, any>> {
+  const end = Date.now() + timeoutMs
+  for (;;) {
+    const r = await fetch(`${base}/api/game/rooms/${roomId}`)
+    if (r.status === 200) {
+      const { room } = (await r.json()) as { room: { round: ({ id: string; phase: string } & Record<string, any>) | null } }
+      if (room.round?.phase === phase) return room.round
+    }
+    if (Date.now() > end) throw new Error(`room ${roomId}: timed out waiting for ${phase}`)
+    await new Promise((res) => setTimeout(res, 100))
   }
 }
 

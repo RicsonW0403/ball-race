@@ -72,6 +72,8 @@ export interface EngineOptions {
   initialRooms?: number
   workers?: number
   log?: (msg: string) => void
+  /** Called after a round is settled or voided (its payouts are rows by then): the wallet should credit them. Must not throw or be awaited. */
+  onPayouts?: () => void
 }
 
 const SETTLE_MARGIN_MS = 1500 // after the race's end, so every player's playback has finished
@@ -173,6 +175,7 @@ export class RoomEngine {
     for (const r of await this.store.unfinishedRounds()) {
       const n = await this.store.voidRound(r.id)
       this.log(`voided unfinished round ${r.id} (${n} bets refunded)`)
+      this.kickPayouts()
     }
 
     // The server this one replaces may have gone on settling rounds after the migration gave the rooms their
@@ -239,6 +242,7 @@ export class RoomEngine {
         if (r && r.phase !== 'settled' && r.phase !== 'void') {
           const n = await this.store.voidRound(r.id).catch(() => 0)
           if (n) this.log(`voided round ${r.id} in ${room.name} on stop (${n} bets refunded)`)
+          if (n) this.kickPayouts()
           r.phase = 'void'
         }
       }
@@ -325,6 +329,7 @@ export class RoomEngine {
         this.log(`round in ${room.name} failed: ${(e as Error)?.stack || e}`)
         if (room.round && room.round.phase !== 'settled') {
           await this.store.voidRound(room.round.id).catch(() => {})
+          this.kickPayouts()
           room.round.phase = 'void'
           this.emit(room)
         }
@@ -461,6 +466,7 @@ export class RoomEngine {
       room: { id: room.id, jackpot, rounds_played: round.number, ...best, ran: { track: rules.track, course: round.order } },
     })
     if (!totals) return // someone else settled or voided it
+    this.kickPayouts()
     if (jp?.paid) jp.paid = totals.jackpotPaid // what was really credited
     room.jackpot = jackpot
     room.bestTimeMs = totals.best_time_ms
@@ -468,6 +474,15 @@ export class RoomEngine {
     round.phase = 'settled'
     round.settlement = { order: round.result, times_ms: round.timesByPlace, staked, returned: totals.returned, jackpot: jp }
     this.emit(room)
+  }
+
+  /** Tell the wallet there are payouts to credit; never waits for it and never throws into the round loop. */
+  private kickPayouts() {
+    try {
+      this.opts.onPayouts?.()
+    } catch (e) {
+      this.log(`payout kick failed: ${e}`)
+    }
   }
 
   private trimRecordings() {

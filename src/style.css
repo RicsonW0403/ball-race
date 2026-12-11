@@ -176,7 +176,7 @@ a.icon-btn { text-decoration: none; }
 .jp-icon.card { height: 30px; }
 .jp-icon.tiny { height: 18px; }
 .room-card .card-jp { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 800; color: #ffd77a; }
-.balls { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; overflow-y: auto; padding: 6px 4px 0 0; flex: 0 1 auto; min-height: 96px; }
+.balls { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; overflow-y: auto; padding: 6px 4px 0 0; flex: 0 1 auto; min-height: 70px; }
 .ball { display: flex; align-items: center; gap: 6px; background: rgba(120, 130, 255, .07); border: 1px solid rgba(140, 150, 255, .16); border-radius: 12px; padding: 4px 8px 4px 5px; text-align: left;
   color: var(--ink); position: relative; transition: transform .08s; }
 .ball:active { transform: scale(.97); }
@@ -209,9 +209,14 @@ a.icon-btn { text-decoration: none; }
 .slip .placed { display: flex; gap: 4px; overflow-x: auto; }
 .slip .placed span { flex: none; background: rgba(120, 130, 255, .1); border: 1px solid var(--line); border-radius: 8px; padding: 2px 7px; font-size: 11px; }
 .slip .placed b { color: #ffd77a; }
-.bet-actions { display: flex; gap: 6px; }
-.act { height: 38px; border: 1px solid var(--line); border-radius: 10px; padding: 0 10px; background: rgba(120, 130, 255, .1); color: var(--ink); font-weight: 700; font-size: 13px; white-space: nowrap; }
+.bet-actions { display: flex; gap: 6px; flex: 1 1 100%; }
+.act { height: 38px; border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; background: rgba(120, 130, 255, .1); color: var(--ink); font-weight: 700; font-size: 13px; white-space: nowrap; }
 .act:disabled, .slip .place:disabled { opacity: .4; box-shadow: none; }
+.act.confirm { flex: 1 1 0; min-width: 0; background: var(--pick); color: #fff; border-color: rgba(190, 210, 255, .55); box-shadow: 0 0 12px rgba(95, 140, 255, .4); }
+.act.confirm.pulse:not(:disabled) { animation: confirm-pulse .6s ease-in-out infinite alternate; }
+@keyframes confirm-pulse { from { box-shadow: 0 0 8px rgba(95, 140, 255, .4); } to { box-shadow: 0 0 22px rgba(255, 211, 106, .95); transform: scale(1.04); } }
+.ball .stake .new { color: #7a3a00; margin-left: 3px; }
+.slip .placed .amt .new { color: #9fd0ff; margin-left: 3px; }
 .bet-total { margin-left: auto; font-size: 13px; font-weight: 600; color: var(--muted); }
 .bet-total b { color: #ffd77a; }
 #top-up { align-self: center; }
@@ -253,14 +258,12 @@ a.icon-btn { text-decoration: none; }
 .modal-card h4 { margin: 14px 0 4px; font-size: 14px; color: var(--accent-hi); letter-spacing: .5px; }
 .modal-card p { margin: 0; font-size: 13px; }
 .modal-card p b { color: #ffd77a; }
-.acct-form { display: grid; gap: 8px; margin-top: 10px; }
-.acct-form input { font: inherit; font-size: 16px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: #0a0b24; color: var(--ink); }
-.acct-form input::placeholder { color: var(--muted); }
-.acct-form input:focus { outline: none; border-color: var(--glow); box-shadow: 0 0 10px rgba(95, 216, 255, .3); }
-.acct-form .err { color: var(--bad); font-weight: 700; }
-.acct-form .links { text-align: center; font-size: 13px; }
-.acct-form a { color: var(--accent); font-weight: 700; }
-#acct-btn.on { background: var(--pick); border-color: rgba(190, 210, 255, .55); }
+/* platform mode without a game session: "Open this game from MINI GAMES" and one button */
+.hub-block { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 16px; background: var(--stars), #05051a; }
+.hub-block[hidden] { display: none; }
+.hub-card { display: grid; gap: 14px; justify-items: center; text-align: center; max-width: 320px; padding: 22px 20px; border-radius: 16px; border: 1px solid var(--line); background: rgba(12, 14, 40, .85); color: var(--ink); font-weight: 700; }
+.hub-card a { text-decoration: none; }
+.greeting { margin: -4px 0 10px; color: var(--accent-hi); font-weight: 700; }
 .recent { display: flex; flex-direction: column; gap: 3px; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .rc { display: flex; align-items: center; gap: 6px; }
 .rc .nm { flex: 1; }

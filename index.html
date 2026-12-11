@@ -2,37 +2,73 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>Mini Games</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ccircle cx=%2250%22 cy=%2250%22 r=%2244%22 fill=%22%23e8344e%22/%3E%3Ccircle cx=%2236%22 cy=%2234%22 r=%2212%22 fill=%22%23fff%22 opacity=%22.7%22/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/src/hub/hub.css" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <title>Marble Derby — Race Room</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ccircle cx=%2250%22 cy=%2250%22 r=%2232%22 fill=%22%237b5cff%22/%3E%3Ccircle cx=%2240%22 cy=%2238%22 r=%2210%22 fill=%22%23c8f1ff%22 opacity=%22.6%22/%3E%3Cellipse cx=%2250%22 cy=%2252%22 rx=%2247%22 ry=%2212%22 fill=%22none%22 stroke=%22%235fd8ff%22 stroke-width=%225%22 transform=%22rotate(-18 50 52)%22/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/src/style.css" />
 </head>
 <body>
-  <header class="hub-top">
-    <div class="hub-logo" id="hub-name"></div>
+  <canvas id="gl"></canvas>
+
+  <header id="topbar">
+    <button id="home-btn" class="icon-btn" title="All games" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/></svg></button>
+    <button id="back-btn" class="icon-btn" title="All rooms" hidden>‹</button>
+    <div class="logo-mini">MARBLE DERBY</div>
+    <span id="room-tag" class="room-tag"></span>
+    <div class="spacer"></div>
+    <div id="balance" class="balance" title="Demo coins"><i class="coin" aria-hidden="true"></i><b>0</b></div>
+    <button id="hist-btn" class="icon-btn" title="History"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></button>
+    <button id="mute-btn" class="icon-btn" title="Sound"></button>
   </header>
-  <div class="ticker" aria-hidden="true"><div class="ticker-run" id="ticker"></div></div>
 
-  <main>
-    <div class="grid" id="games"></div>
-  </main>
+  <!-- lobby (platform mode): all rooms -->
+  <section id="lobby" class="screen">
+    <h2 class="screen-title">Race rooms</h2>
+    <p id="greeting" class="greeting" hidden></p>
+    <div id="lobby-grid" class="lobby-grid"></div>
+  </section>
 
-  <div class="pop" id="enter-pop" hidden>
-    <div class="pop-card" role="dialog" aria-modal="true" aria-labelledby="pop-title" aria-describedby="pop-text">
-      <svg class="pop-icon" viewBox="0 0 80 80" aria-hidden="true">
-        <circle cx="40" cy="40" r="36" fill="none" stroke="currentColor" stroke-width="3" />
-        <circle cx="40" cy="24" r="3.2" fill="currentColor" />
-        <rect x="37.5" y="33" width="5" height="26" rx="2" fill="currentColor" />
-      </svg>
-      <h2 id="pop-title"></h2>
-      <p id="pop-text"></p>
-      <div class="pop-btns">
-        <button type="button" class="pop-cancel" id="pop-cancel"></button>
-        <button type="button" class="pop-go" id="pop-go"></button>
-      </div>
+  <!-- betting window -->
+  <section id="bet-panel" class="sheet">
+    <div class="bet-head">
+      <span class="bet-title">Place your bets</span>
+      <span class="bet-clock"><span id="bet-timer">15</span>s</span>
+    </div>
+    <div id="bet-method" class="bet-method" role="tablist"></div>
+    <div id="bet-bar" class="bet-bar"><i></i></div>
+    <div id="odds" class="odds"></div>
+    <div id="jackpot" class="jackpot"></div>
+    <div id="balls" class="balls"></div>
+    <div id="slip" class="slip" hidden></div>
+    <div class="bet-foot">
+      <div id="chips" class="chips"></div>
+      <div id="bet-actions" class="bet-actions"></div>
+      <span id="bet-total" class="bet-total"></span>
+    </div>
+    <button id="top-up" class="btn small" hidden>+1,000 demo coins</button>
+  </section>
+
+  <div id="wait-note" class="wait-note" hidden>Setting up the race…</div>
+  <div id="race-hud" hidden></div>
+  <section id="results" class="screen"></section>
+
+  <!-- history -->
+  <div id="history" class="modal" hidden>
+    <div class="modal-card">
+      <div class="modal-head"><h3>History</h3><button class="icon-btn close" title="Close">✕</button></div>
+      <div id="hist-tabs" class="bet-method" role="tablist" hidden></div>
+      <div class="body"></div>
     </div>
   </div>
 
-  <script type="module" src="/src/hub/hub.js"></script>
+  <!-- platform mode without a game session: the game is opened from MINI GAMES -->
+  <section id="open-from-hub" class="hub-block" hidden>
+    <div class="hub-card">
+      <p id="hub-msg">Open this game from MINI GAMES</p>
+      <a id="to-hub" class="btn small primary" href="/">Go to MINI GAMES</a>
+    </div>
+  </section>
+
+  <script type="module" src="/src/main.js"></script>
 </body>
 </html>
