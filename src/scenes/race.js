@@ -20,8 +20,9 @@
 import * as THREE from 'three';
 import { MARBLE_R, MODULE_INFO } from '../track.js';
 import { RaceSim, REC_DT, F } from '../sim/core.js';
-import { makeMarble, marbleThumb, studioEnv } from '../marbles.js';
+import { makeMarble, planetHtml, studioEnv } from '../marbles.js';
 import { sfx } from '../sfx.js';
+import { settings } from '../settings.js';
 import { wait } from '../anim.js';
 import { dotTexture } from '../textures.js';
 import { buildSky } from '../space.js';
@@ -37,6 +38,10 @@ const START_EASE = 1.2;   // seconds the chase camera takes to go from the start
 // The strip along the bottom of the screen (px) that captions keep to over the roll, out of the roll's view (.caption.low
 // in src/style.css: 4 px up, 26 px high)
 const CAPTION_STRIP = 30;
+const HOT = 6;             // the last seconds before the record time, while it can still be beaten: the screen glows for them
+const RISE_MS = 1400;      // how long "↑2" stays beside your marble after it gains places
+// the banner's icon as the leader comes to a piece of the track
+const ICONS = { wedges: '🔺', pegs: '🎯', slalom: '〰️', blocks: '🧱', bridge: '🌉', buffer: '🐢', speed: '⚡', snake: '🐍', spiral: '🌀', jar: '🫙', rods: '🛤️', runin: '🏁', slow: '🐢', boost: '☄️' };
 // Seconds: a page less than this before the race's start (play()), or whose frames come back this much after it in
 // the countdown, joins the race where the clock has it instead of counting down to GO
 const JOIN_LATE = 0.3;
@@ -222,13 +227,14 @@ export class RaceScene {
   }
 
   // ---------- 3. playback ----------
-  // picks: ids of the marbles the player has a Single bet on (red rows, stars, tags).
+  // picks: ids of the marbles the player has a Single bet on (gold rows and name tags).
   // follow: id of the marble the camera button jumps to, if the player has a bet.
   // sequences: the player's Correct result bets, ids in order, biggest stake first (a labelled column each beside the standings,
   // with the place each marble was picked for beside its row).
+  // record: { time (s), id } to beat for the Best Run jackpot, or null before the first one.
   // goAt: performance.now() time the gate should open (the server's race start); the countdown is timed to
   // end then. If it's already past, the countdown is skipped and playback jumps to the right moment.
-  play({ picks = [], follow = null, sequences = [], onDone, goAt = null }) {
+  play({ picks = [], follow = null, sequences = [], record = null, onDone, goAt = null }) {
     this.onDone = onDone;
     if (!this.roll) this.close({ at: performance.now(), until: goAt ?? performance.now() + ROLL_SECONDS * 1000, goAt });   // (bets are closed by now)
     else if (goAt !== null) this.roll.goAt = goAt;
@@ -239,12 +245,20 @@ export class RaceScene {
     for (const m of this.marbles) m.isPick = picks.includes(m.def.id);
 
     this.sequences = sequences;
+    this.record = record;
+    this.backed = picks.length > 0;   // (only a Single bet wins the jackpot)
+    this.lastBeat = null;
     this.hud.innerHTML = `
       <div class="race-row ${sequences.length ? 'labelled' : ''}">
         <div class="standings"></div>
         ${sequences.map((ids, i) => `<div class="seq-col" title="Correct result bet ${i + 1}"><b>B${i + 1}</b></div>`).join('')}
-        <div class="race-top"><span class="race-timer">0.00s</span><button class="cam-btn"></button></div>
+        <div class="race-top">
+          <div class="race-time"><small>Race time</small><span class="race-timer">0.00s</span>
+            ${record ? `<small>Record ${record.time.toFixed(2)}s</small><span class="race-gap"></span>` : ''}</div>
+          <button class="cam-btn"></button>
+        </div>
       </div>
+      <div class="glow" aria-hidden="true"></div>
       <div class="countdown"></div>
       <div class="caption"></div>
       <div class="tags"></div>`;
@@ -252,6 +266,8 @@ export class RaceScene {
     this.$standings = this.hud.querySelector('.standings');
     this.$seqCols = [...this.hud.querySelectorAll('.seq-col')];
     this.$timer = this.hud.querySelector('.race-timer');
+    this.$gap = this.hud.querySelector('.race-gap');
+    this.$glow = this.hud.querySelector('.glow');
     this.$count = this.hud.querySelector('.countdown');
     this.$caption = this.hud.querySelector('.caption');
     this.$tags = this.hud.querySelector('.tags');
@@ -269,7 +285,8 @@ export class RaceScene {
     for (const m of this.marbles) {
       const tag = document.createElement('div');
       tag.className = 'tag' + (m.isPick ? ' me' : '');
-      tag.textContent = `${m.isPick ? '★ ' : ''}${m.def.no} ${m.def.name}`;
+      tag.textContent = `${m.isPick ? '★ YOU · ' : ''}${m.def.no} ${m.def.name}`;
+      m.rank = null; m.roseAt = -Infinity; m.rose = 0;
       tag.style.setProperty('--c', m.def.accent);
       tag.style.display = 'none';   // (until updateTags places it)
       this.$tags.appendChild(tag);
@@ -291,7 +308,7 @@ export class RaceScene {
     this.standT = 0;
     this.particles = [];
     for (const m of this.marbles) m.progress = this.course.progress(m.mesh.position);
-    this.follow(null, true);
+    this.follow(settings.camera === 'mine' ? follow : null, true);
     this.goAt = null;
     this.targetGoAt = goAt;
     const lead = goAt === null ? null : (goAt - performance.now()) / 1000;
@@ -323,7 +340,7 @@ export class RaceScene {
   // tab): a count already over when the frames come back is skipped, and a page whose frames come back JOIN_LATE or
   // more after the gate's time joins the race where the clock has it (startAt, as play() does), without a GO.
   async runCountdown() {
-    this.caption('Bets are closed!', 1.6, 3);
+    this.caption('Bets are closed!', 1.6, 3, '🔒');
     const beats = 0.65;   // one count
     const goAt = this.targetGoAt ?? performance.now() + (0.5 + 3 * beats) * 1000;
     const until = async t => { while (performance.now() < t) await wait(0); };   // (checked every frame)
@@ -353,10 +370,11 @@ export class RaceScene {
     this.$count.className = 'countdown';
   }
 
-  caption(text, dur = 1.8, prio = 1) {
+  // tone: the banner's colour ('' | 'lead' | 'gold')
+  caption(text, dur = 1.8, prio = 1, icon = '🚀', tone = '') {
     // Commentary queue: higher priority interrupts, lower ones wait their turn.
     if (this.captionCur && prio > this.captionCur.prio) this.captionT = 0;
-    this.captionQ.push({ text, dur, prio });
+    this.captionQ.push({ text, dur, prio, icon, tone });
     this.captionQ.sort((a, b) => b.prio - a.prio);
     if (this.captionQ.length > 3) this.captionQ.length = 3;
   }
@@ -368,7 +386,10 @@ export class RaceScene {
       if (next) {
         this.captionCur = next;
         this.captionT = next.dur;
-        this.$caption.textContent = next.text;
+        this.$caption.innerHTML = '<span class="ban"><i aria-hidden="true"></i><b></b></span>';
+        this.$caption.querySelector('.ban').className = `ban ${next.tone}`;
+        this.$caption.querySelector('i').textContent = next.icon;
+        this.$caption.querySelector('b').textContent = next.text;
         this.$caption.classList.remove('show'); void this.$caption.offsetWidth; this.$caption.classList.add('show');
       } else if (this.captionCur) {
         this.captionCur = null;
@@ -428,6 +449,22 @@ export class RaceScene {
     this.updateCaption(dt);
     this.updateTags(rolling);
     this.$timer.textContent = `${this.time.toFixed(2)}s`;
+    this.updateRecord();
+  }
+
+  // The race against the Best Run record: the time left to beat it; then, once the winner is in, whether it did.
+  // While it can still be beaten in the last seconds the screen glows and, with a Single bet on, a heart beats.
+  updateRecord() {
+    if (!this.record) return;
+    const ms = s => Math.round(s * 1000);   // (the server compares records in whole milliseconds)
+    const first = this.finishOrder[0], left = this.record.time - this.time;
+    const beaten = first && ms(first.time) < ms(this.record.time);
+    this.$gap.textContent = first ? (beaten ? 'New record!' : `+${(first.time - this.record.time).toFixed(2)}s`) : left > 0 ? `${left.toFixed(1)}s left` : 'Record safe';
+    const hot = this.state === 'racing' && !first && left > 0 && left <= HOT;
+    this.$gap.parentElement.classList.toggle('hot', hot || Boolean(beaten));
+    this.$glow.classList.toggle('on', hot && this.backed);
+    const beat = Math.ceil(left);
+    if (hot && this.backed && beat !== this.lastBeat) { this.lastBeat = beat; sfx.heart(); }
   }
 
   playbackLogic(dt) {
@@ -442,7 +479,7 @@ export class RaceScene {
       const e = ev[this.evIdx++], m = this.byBody[e.i];
       if (e.type === 'clack') { if (clacks++ < 3) sfx.clack(e.v); }
       else if (e.type === 'finish') { m.finished = true; this.finishOrder.push(m); this.onFinishCross(m); }
-      else if (e.type === 'stuck') this.caption(`${m.def.name} is stuck! Come on!`, 1.6, 2);
+      else if (e.type === 'stuck') this.caption(`${m.def.name} is stuck! Come on!`, 1.6, 2, '😱');
     }
 
     // leader / commentary
@@ -452,15 +489,15 @@ export class RaceScene {
       // (none while the pack is level: its "leader" would only be ahead by millimetres)
       if (this.leadCalls.update(this.time, lead.def.id, this.start.callsOpen(this.time))) {
         const lines = ['{n} takes the lead!', '{n} pulls ahead!', 'Overtake! {n} is in front!', '{n} — what a move!'];
-        this.caption(lines[Math.floor(Math.random() * lines.length)].replace('{n}', lead.def.name), 1.8, 2);
+        this.caption(lines[Math.floor(Math.random() * lines.length)].replace('{n}', lead.def.name), 1.8, 2, lead.isPick ? '🔥' : '⚡', lead.isPick ? 'gold' : 'lead');
       }
       const segIdx = this.course.locate(lead.mesh.position).index;
       if (segIdx > this.leaderSeg && segIdx < this.course.segments.length) {
         this.leaderSeg = segIdx;
-        const line = MODULE_INFO[this.course.segments[segIdx]?.kind]?.line;
-        if (line && segIdx > 0) this.caption(line, 1.8, 1);
+        const kind = this.course.segments[segIdx]?.kind, line = MODULE_INFO[kind]?.line;
+        if (line && segIdx > 0) this.caption(line, 1.8, 1, ICONS[kind]);
       }
-      if (lead.progress > this.course.funnelProgress && !this.spiralSaid) { this.spiralSaid = true; this.caption('Golden spiral! Who drops first?', 2, 2); }
+      if (lead.progress > this.course.funnelProgress && !this.spiralSaid) { this.spiralSaid = true; this.caption('Golden spiral! Who drops first?', 2, 2, '🌀', 'gold'); }
     }
 
     this.standT -= dt;
@@ -476,7 +513,8 @@ export class RaceScene {
     sfx.finish();
     this.burst(m.mesh.position, new THREE.Color(m.def.accent), 50);
     const ord = ['1st', '2nd', '3rd'][m.place - 1] ?? `${m.place}th`;   // any field size (7 marbles today)
-    this.caption(m.place === 1 ? `${m.def.name} wins it!!` : `${m.def.name} takes ${ord}`, m.place === 1 ? 2.5 : 1.4, m.place === 1 ? 6 : 4);
+    this.caption(m.place === 1 ? `${m.def.name} wins it!!` : `${m.def.name} takes ${ord}`, m.place === 1 ? 2.5 : 1.4, m.place === 1 ? 6 : 4,
+      ['🥇', '🥈', '🥉'][m.place - 1] ?? '🏁', m.place === 1 || m.isPick ? 'gold' : 'lead');
     this.renderStandings(this.ranking());
   }
 
@@ -509,10 +547,17 @@ export class RaceScene {
   }
 
   renderStandings(ranked) {
+    const now = performance.now();
+    // your marbles' gains since the last time, once the pack has left the start
+    for (const [i, m] of ranked.entries()) {
+      if (m.isPick && m.rank !== null && i < m.rank && this.state === 'racing' && !this.start?.hold) { m.rose = (now - m.roseAt < RISE_MS ? m.rose : 0) + m.rank - i; m.roseAt = now; }
+      else if (m.rank !== null && i > m.rank) m.roseAt = -Infinity;
+      m.rank = i;
+    }
     this.$standings.innerHTML = ranked.map((m, i) => `
       <div class="st ${m.isPick ? 'me' : ''} ${m.finished ? 'fin' : ''} ${m.def.id === this.followId ? 'cam' : ''}" data-id="${m.def.id}" title="Watch ${m.def.name}">
-        <span class="pos">${i + 1}</span><img src="${marbleThumb(m.def)}"><span class="no">${m.def.no}</span><span class="nm">${m.isPick ? '★ ' : ''}${m.def.name}</span>
-        ${m.finished ? `<span class="t">${m.time.toFixed(2)}s</span>` : ''}
+        <span class="pos">${i + 1}</span>${planetHtml(m.def)}<span class="no">${m.def.no}</span><span class="nm">${m.def.name}</span>
+        ${now - m.roseAt < RISE_MS ? `<em class="rise">↑${m.rose}</em>` : m.isPick && !m.finished ? '<em>YOU</em>' : ''}${m.finished ? `<span class="t">${m.time.toFixed(2)}s</span>` : ''}
       </div>`).join('');
     // beside each row, the place its marble was picked for in each Correct result bet (empty if it isn't in that bet)
     this.$seqCols.forEach((col, k) => {

@@ -15,7 +15,9 @@ import { TRACKS } from './sim/core.js';
 import { decodeRecording } from './sim/recording.js';
 import { jackpotShare, picksOf, selectionKey } from '../server/bets.ts';
 import { race, picker, betSlip, marblesOf, singlesOf, sequencesOf, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
-  renderResults as drawResults, hideResults, setNextIn, flashBalance, wireChrome, jackpotIcon } from './app.js';
+  renderResults as drawResults, hideResults, setNextIn, flashBalance, coins, esc } from './app.js';
+import { wireChrome } from './menu.js';
+import { hideIntro, setIntroJackpot, showIntro } from './intro.js';
 import { closeOnClick, closeToHub, inHub, notifyBalance } from './hub-bridge.js';
 import { dropToken, launchFrom, SESSION_KEY, storedFallback, storedToken, storeToken } from './launch.js';
 
@@ -33,7 +35,7 @@ let token = null;               // the game session (x-session-token)
 let player = null;              // { id, name }
 let balance = null;             // cents: the last balance the server gave (a null from it keeps this one)
 let ended = false;              // the session is gone: "Open this game from MINI GAMES" is up
-let closeHistory = () => {};    // from wireChrome
+let closeMenu = () => {};       // from wireChrome
 let offset = 0;                 // server clock - local clock (ms)
 const serverNow = () => Date.now() + offset;
 const toPerf = serverMs => performance.now() + (serverMs - serverNow());   // a server time on the performance clock
@@ -85,7 +87,8 @@ function noSession() {
   if (ended) return;
   ended = true;
   leaveRoom();
-  closeHistory();
+  closeMenu();
+  hideIntro();
   dropToken(token);   // (not a newer tab's session)
   token = null;
   $('#lobby').classList.remove('on');
@@ -98,7 +101,6 @@ function showError(message) {
   $('#lobby').classList.add('on');
   $('#lobby-grid').innerHTML = '';
   const p = document.createElement('p');
-  p.style.color = '#fff';
   p.textContent = message;
   $('#lobby-grid').append(p);
 }
@@ -124,15 +126,16 @@ async function showLobby() {
         const left = r.phase === 'betting' ? Math.max(0, Math.ceil((r.closes_at - server_time) / 1000)) : null;
         const label = { betting: `Betting · ${left}s`, closed: 'Starting', racing: 'Racing', settled: 'Results', void: 'Restarting' }[r.phase] || 'Opening';
         return `<button class="room-card" data-id="${r.id}">
-          <span class="rn">${r.name}${r.track ? ` <i class="trk ${r.track}">${trackLabel(r.track)} · ${trackSeconds(r.track)}</i>` : ''}</span>
+          <span class="rn">${esc(r.name)}${r.track ? ` <i class="trk ${r.track}">${trackLabel(r.track)} · ${trackSeconds(r.track)}</i>` : ''}</span>
           <span class="ph"><b class="${r.phase}">${label}</b> · round ${r.round}</span>
-          <span class="card-jp">${jackpotIcon('card')}<b>${(r.jackpot / 100).toLocaleString()}</b></span>
+          <span class="card-jp"><small>Jackpot</small><b class="gold">${coins(r.jackpot / 100)}</b></span>
           <small>👀 ${r.online} watching${r.best_time_ms ? ` · best ${(r.best_time_ms / 1000).toFixed(2)}s` : ''}</small>
         </button>`;
       }).join('');
+      if (rooms.length) setIntroJackpot(coins(Math.max(...rooms.map(r => r.jackpot)) / 100));   // (the biggest)
       $('#lobby-grid').querySelectorAll('.room-card').forEach(b => b.onclick = () => { sfx.click(); enterRoom(b.dataset.id); });
     } catch (e) {
-      if (e.code !== 'no_session') $('#lobby-grid').innerHTML = `<p style="color:#fff">Can't reach the game server (${e.message}). Retrying…</p>`;
+      if (e.code !== 'no_session') $('#lobby-grid').innerHTML = `<p>Can't reach the game server (${esc(e.message)}). Retrying…</p>`;
     }
   };
   await draw();
@@ -203,7 +206,7 @@ function onRoom(v) {
     rs.recordingP?.then(() => race.ready).then(ok => Promise.race([rs?.betsP, new Promise(done => setTimeout(done, 1500))]).then(() => ok)).then(ok => {
       if (!ok || rs?.id !== r.id) return;
       showWait(null);
-      race.play({ picks: singlesOf(rs.bets), follow: marblesOf(rs.bets)[0], sequences: sequencesOf(rs.bets), goAt, onDone: () => { rs.raceDone = true; maybeShowResults(); } });
+      race.play({ picks: singlesOf(rs.bets), follow: marblesOf(rs.bets)[0], sequences: sequencesOf(rs.bets), record: bestOf(view), goAt, onDone: () => { rs.raceDone = true; maybeShowResults(); } });
     });
   }
   if (r.phase === 'settled') { rs.settlement = r.settlement; maybeShowResults(); }
@@ -472,7 +475,6 @@ async function maybeShowResults() {
   const nextAt = performance.now() + rules.result_seconds * 1000;
   drawResults({ order: S.order, timeOf: Object.fromEntries(S.order.map((id, i) => [id, S.times_ms?.[i] != null ? S.times_ms[i] / 1000 : null])),
     bets, payouts: rules.payouts_pct.map(p => p / 100), exactPayouts: rules.exact_payouts_pct.map(p => p / 100), staked, returned: returned + myShare, nextIn: rules.result_seconds, jackpot });
-  if (myShare) sfx.jackpot(); else if (returned > 0) sfx.win();
   race.hud.hidden = true;
   renderTopBar();
   if (changed) notifyBalance(HUB);   // the winnings were credited
@@ -487,30 +489,22 @@ function logResult(v) {
     `  Course: ${r.order.map(m => MODULE_INFO[m].name).join(' → ')}`].join('\n'));
 }
 
+const bestOf = v => v?.best_time_ms ? { time: v.best_time_ms / 1000, id: v.best_ball } : null;
+
 const renderTopBar = () => drawTop({ balance: balance == null ? null : balance / 100,
-  label: view ? `${view.name} · ${trackLabel(view.track)} · #${view.round?.number ?? ''} · 👀 ${view.online}` : 'Lobby' });
+  label: view ? `${view.name} · ${trackLabel(view.track)} · #${view.round?.number ?? ''} · 👀 ${view.online}` : 'Lobby', jackpot: view ? view.jackpot / 100 : null, best: bestOf(view) });
 
 function renderBetPanel() {
   const r = view?.round;
   if (!r || !rs || r.phase !== 'betting') return;
-  const stats = renderBetPanel.stats?.roomId === view.id ? renderBetPanel.stats.balls : {};
   drawBetPanel({
-    jackpot: view.jackpot / 100, best: view.best_time_ms ? { time: view.best_time_ms / 1000, id: view.best_ball } : null,
-    confirmed: rs.bets, slip: betSlip.bets, pending: sum(Object.fromEntries(rs.pending)) / 100, stats, chips: r.rules.chips, chip,
+    confirmed: rs.bets, slip: betSlip.bets, pending: sum(Object.fromEntries(rs.pending)) / 100, chips: r.rules.chips, chip,
     // (a balance the wallet couldn't tell leaves Confirm to the server)
     balance: balance == null ? Infinity : balance / 100, payouts: r.rules.payouts_pct.map(p => p / 100), canTopUp: false,
     exactPayouts: r.rules.exact_payouts_pct.map(p => p / 100), lastBets: rs.lastBets, maxBet: r.rules.max_bet_per_round / 100, busy: Boolean(rs.confirming),
     onBet: id => placeBet(id), onExact: placeExact, onChip: c => { chip = c; renderBetPanel(); },
     onConfirm: confirmBets, onClear: clearBets, onRebet: rebet, onDouble: doubleBets,
   });
-  // per-marble stats for the cards, refreshed once per round
-  if (renderBetPanel.statsRound !== r.id) {
-    renderBetPanel.statsRound = r.id;
-    loadHistory(view.id).then(h => {
-      renderBetPanel.stats = { roomId: view?.id, balls: Object.fromEntries(h.rows.map(x => [x.id, x])) };
-      if (view?.round?.phase === 'betting') renderBetPanel();
-    }).catch(() => {});
-  }
 }
 
 async function loadHistory(roomId) {
@@ -523,6 +517,13 @@ async function loadHistory(roomId) {
     note: 'this room, last 500 rounds',
   };
 }
+
+// The rules of the room on screen, as the menu tells them.
+const info = () => {
+  const rules = view?.round?.rules;
+  return rules ? { payouts: rules.payouts_pct.map(p => p / 100), exactPayouts: rules.exact_payouts_pct.map(p => p / 100), jackpotRate: rules.jackpot_rate_bp / 10000,
+    betSeconds: rules.bet_seconds, chips: rules.chips, maxBet: rules.max_bet_per_round / 100, jackpot: view.jackpot / 100, best: bestOf(view), hub: true } : null;
+};
 
 // A page of the player's bet record: the newest rounds, or the ones before round `before`.
 async function loadRecord(before) {
@@ -545,7 +546,9 @@ export async function startRemote({ hub }) {
   closeOnClick($('#to-hub'), hub);
   // home: framed, ask the hub to close the game (never navigate the frame to the hub); else go to the hub
   $('#home-btn').onclick = () => { sfx.click(); if (inHub()) closeToHub(hub); else if (hub) location.href = hub; };
-  ({ closeHistory } = wireChrome({ history: () => loadHistory(view.id), record: loadRecord, inRoom: () => Boolean(view) }));
+  const leave = button => ({ label: button === '#back-btn' ? 'Exit to lobby' : 'Exit the game', go: () => $(button).onclick(),
+    text: 'Your balance is kept. A race you have confirmed a bet on still runs, and pays, if you leave.' });
+  ({ closeMenu } = wireChrome({ info, history: () => loadHistory(view.id), record: loadRecord, inRoom: () => Boolean(view), exit: () => leave(view ? '#back-btn' : '#home-btn') }));
   $('#back-btn').onclick = () => { sfx.click(); history.replaceState(null, '', location.pathname + location.search); showLobby(); };
   window.__game = {
     mode: 'remote', race, enterRoom, showLobby, placeBet, placeExact, doubleBets, rebet, clearBets, confirmBets, picker, betSlip,
@@ -583,5 +586,7 @@ export async function startRemote({ hub }) {
     return;
   }
   const deep = location.hash.match(/room=([\w]+)/);
-  if (deep) enterRoom(deep[1]); else await showLobby();   // (awaited: the rooms are listed when this resolves)
+  if (deep) return enterRoom(deep[1]);   // (a reload in a room: straight back to it)
+  showIntro();
+  await showLobby();   // (awaited: the rooms are listed when this resolves)
 }
