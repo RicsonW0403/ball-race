@@ -47,6 +47,9 @@ export function marbleThumb(def) {
   return (thumbCache[def.id] = thumbR.domElement.toDataURL());
 }
 
+/** A planet's picture for the page, `--s` wide (1.2em unless set in CSS); Saturn wears its rings. */
+export const planetHtml = def => `<span class="planet ${def.look.style === 'ringed' ? 'ringed' : ''}" style="--c:${def.accent}"><img src="${marbleThumb(def)}" alt=""></span>`;
+
 // A simple procedural "studio" for reflections on glossy marbles.
 export function studioEnv() {
   const s = new THREE.Scene();

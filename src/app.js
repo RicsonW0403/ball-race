@@ -1,12 +1,15 @@
 // The shell shared by both modes: renderer and frame loop, the race scene, and the room UI
-// (top bar, betting sheet, results, history). The UI renders plain view-models, so the local room
+// (top bar, betting panel, results; the menu is in src/menu.js). The UI renders plain view-models, so the local room
 // (src/local.js) and the server room (src/remote.js) can share it.
+import '@fontsource-variable/inter/wght.css';
 import * as THREE from 'three';
 import { FIELD, fieldById } from './data.js';
 import jackpotArt from './art/jackpot.svg';
-import { marbleThumb } from './marbles.js';
+import { planetHtml } from './marbles.js';
 import { updateTweens } from './anim.js';
-import { sfx, toggleMute, isMuted } from './sfx.js';
+import { sfx } from './sfx.js';
+import { settings } from './settings.js';
+import { coinRain, rollNumber, winTier } from './celebrate.js';
 import { RaceScene } from './scenes/race.js';
 import { isExact, payoutPct, picksOf, selectionKey } from '../server/bets.ts';
 import { betSlip } from './slip.js';
@@ -46,16 +49,23 @@ export const ordinal = n => ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th'][n 
 export const coins = v => (Math.round(v * 100) / 100).toLocaleString(undefined, { maximumFractionDigits: 2 });
 export const sum = o => Object.values(o).reduce((a, b) => a + b, 0);
 export const ballLabel = d => `<span class="no" style="--c:${d.accent}">${d.no}</span>`;
-const median = m => (m == null ? '–' : Number.isInteger(m) ? ordinal(m) : m.toFixed(1));
+const money = v => v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 // The jackpot badge (src/art/jackpot.svg); cls sets its size.
 export const jackpotIcon = (cls = '') => `<img class="jp-icon ${cls}" src="${jackpotArt}" alt="Jackpot">`;
-const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+export const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 // ---------- top bar ----------
-// v: { balance (coins; null while the wallet can't tell), label }
+// v: { balance (coins; null while the wallet can't tell), label, jackpot (coins; null in the lobby), best: { time (s), id } | null }
+let shownJackpot = null;
 export function renderTop(v) {
   $('#balance b').textContent = v.balance == null ? '–' : coins(v.balance);
   $('#room-tag').textContent = v.label;
+  $('#jackpot').hidden = v.jackpot == null;
+  // it counts up to what the pool is now; a pool that was won (or another room's) is shown at once
+  if (v.jackpot != null && v.jackpot !== shownJackpot) rollNumber($('#jackpot .jp-n'), v.jackpot > shownJackpot && shownJackpot != null ? shownJackpot : v.jackpot, v.jackpot, 1200, money);
+  shownJackpot = v.jackpot;
+  $('#jackpot .jp-r').innerHTML = v.best ? `<small>Best Run record</small><b>${v.best.time.toFixed(2)}s</b> <i>${fieldById[v.best.id]?.name ?? esc(v.best.id)}</i>`
+    : '<small>Best Run record</small><i>First race sets it</i>';
 }
 
 export function flashBalance() {
@@ -84,9 +94,8 @@ export const sequencesOf = bets => byStake(bets).filter(isExact).slice(0, 3).map
 // Every marble in a set of bets: Single bets first (biggest stake first), then the sequences'.
 export const marblesOf = bets => [...new Set([...singlesOf(bets), ...byStake(bets).filter(isExact).flatMap(picksOf)])];
 
-// v: { jackpot, best: { time (s), id } | null, confirmed: { key: coins } (a key is a marble, or a sequence: server/bets.ts),
-//      slip: { key: coins } (not yet confirmed), pending (coins being confirmed), stats: { id: { firsts, median, n } },
-//      chips, chip, balance, payouts: [x3, x1.5, ...], exactPayouts: [x for 2, 3 ... 7], lastBets: { key: coins },
+// v: { confirmed: { key: coins } (a key is a marble, or a sequence: server/bets.ts),
+//      slip: { key: coins } (not yet confirmed), pending (coins being confirmed), chips, chip, balance, payouts: [x3, x1.5, ...], exactPayouts: [x for 2, 3 ... 7], lastBets: { key: coins },
 //      maxBet (coins), busy, canTopUp,
 //      onBet(id), onExact(), onChip(c), onConfirm(), onClear(), onRebet(), onDouble(), onTopUp() }
 let hurry = false;
@@ -98,15 +107,10 @@ export function renderBetPanel(v) {
     `<button role="tab" data-m="${m}" aria-selected="${picker.method === m}">${label}</button>`).join('');
   $('#bet-method').querySelectorAll('button').forEach(b => b.onclick = () => { sfx.click(); picker.method = b.dataset.m; again(); });
   $('#odds').innerHTML = exact
-    ? `Exact order: ${v.exactPayouts.map((m, i) => n === i + 2 ? `<b>${i + 2} ×${m}</b>` : `${i + 2} ×${m}`).join(' · ')}`
-    : `Payout: ${v.payouts.map((m, i) => `<b>${ordinal(i + 1)} ×${m}</b>`).join(' · ')} · ${ordinal(v.payouts.length + 1)}–${ordinal(FIELD.length)} lose`;
-  $('#jackpot').innerHTML = `${jackpotIcon('panel')}<span>Best Run jackpot <b>${coins(v.jackpot)}</b>` +
-    (v.best ? ` · record <b>${v.best.time.toFixed(2)}s</b> (${fieldById[v.best.id]?.name ?? v.best.id})` : ' · first race sets the record') +
-    (exact ? `<div>Correct result bets don't win the Best Run jackpot</div>` : '') + '</span>';
-  const statsLine = id => {
-    const s = v.stats[id];
-    return s?.n ? `🥇 ${s.firsts} · median ${median(s.median)}` : 'no races yet';
-  };
+    ? v.exactPayouts.map((m, i) => `<span class="${n === i + 2 ? 'on' : ''}">${i + 2} <b>×${m}</b></span>`).join('')
+    : v.payouts.map((m, i) => `<span class="p${i + 1}">${ordinal(i + 1)} <b>×${m}</b></span>`).join('') + '<em>+ Jackpot</em>';
+  $('#odds').classList.toggle('exact', exact);
+  $('#bet-note').textContent = exact ? "Correct result bets don't win the Best Run jackpot" : 'Every planet has the same chance each race.';
   // a stake: the confirmed part, then the unconfirmed part set apart
   const stakeTag = key => {
     const c = confirmed[key] || 0, d = drafted[key] || 0;
@@ -115,9 +119,8 @@ export function renderBetPanel(v) {
   $('#balls').innerHTML = FIELD.map(d => {
     const place = picker.picks.indexOf(d.id) + 1;
     return `
-    <button class="ball ${(exact ? place : confirmed[d.id] || drafted[d.id]) ? 'has' : ''}" data-id="${d.id}">
-      ${ballLabel(d)}<img src="${marbleThumb(d)}" alt="">
-      <span class="info"><b>${d.name}</b><small>${statsLine(d.id)}</small></span>
+    <button class="ball ${exact ? 'seq ' : ''}${(exact ? place : confirmed[d.id] || drafted[d.id]) ? 'has' : ''}" data-id="${d.id}">
+      ${planetHtml(d)}<span class="nm"><i>${d.no}</i> ${d.name}</span>
       ${exact ? (place ? `<span class="stake pos">${ordinal(place)}</span>` : '') : stakeTag(d.id)}
     </button>`;
   }).join('');
@@ -162,18 +165,28 @@ let lastTick = 0;
 export function renderBetClock(secondsLeft, total) {
   const left = Math.max(0, secondsLeft);
   $('#bet-timer').textContent = Math.ceil(left);
-  $('#bet-bar i').style.transform = `scaleX(${Math.min(1, left / total)})`;
-  $('#bet-panel').classList.toggle('hurry', left <= 5);
+  $('#bet-clock .arc').style.strokeDashoffset = 1 - Math.min(1, left / total);
+  $('#bet-clock').classList.toggle('hurry', left <= 5);
   hurry = left <= 5 && left > 0;
   syncPulse();
   if (left <= 5 && left > 0 && Math.ceil(left) !== lastTick) { lastTick = Math.ceil(left); sfx.tick(); }
 }
 
-export const showBetPanel = on => $('#bet-panel').classList.toggle('on', on);
+export function showBetPanel(on) {
+  $('#bet-panel').classList.toggle('on', on);
+  $('#bet-clock').hidden = !on;
+}
+// The space bar presses Confirm bet (Settings), unless something else on the page has the focus or is over the panel.
+addEventListener('keydown', e => {
+  if (e.code !== 'Space' || e.repeat || !settings.space || (document.activeElement && document.activeElement !== document.body)) return;
+  if (!$('#bet-panel').classList.contains('on') || !$('#menu').hidden || !$('#intro').hidden) return;
+  e.preventDefault();
+  $('#bet-actions .confirm')?.click();   // (nothing while it is disabled)
+});
 export const showWait = text => { $('#wait-note').hidden = !text; if (text) $('#wait-note').textContent = text; };
 
 // ---------- results ----------
-// v: { order, timeOf: { id: s }, bets: { key: coins }, payouts, exactPayouts, staked, returned, nextIn (s),
+// v: { order, timeOf: { id: s }, bets: { key: coins }, payouts, exactPayouts, staked, returned (the jackpot share included), nextIn (s),
 //      jackpot: null | { first, time } | { paid, backers, mine, time, prev } | { rolled, time, prev } }
 export function renderResults(v) {
   const w = fieldById[v.order[0]];
@@ -181,133 +194,71 @@ export function renderResults(v) {
   const jackpotHtml = !J ? '' : J.first
     ? `<div class="jp">⏱️ First Best Run record: <b>${J.time.toFixed(2)}s</b></div>`
     : J.paid
-      ? `<div class="jp hit">${jackpotIcon('big')}<br>NEW BEST RUN ${J.time.toFixed(2)}s (was ${J.prev.toFixed(2)}s)!<br>` +
+      ? `<div class="jp hit">${jackpotIcon('big')}<span>NEW BEST RUN ${J.time.toFixed(2)}s (was ${J.prev.toFixed(2)}s)!<br>` +
         (J.mine ? `Jackpot <b>${coins(J.paid)}</b>: your share <b>${coins(J.mine)}</b> for backing ${w.name}`
-                : `Jackpot <b>${coins(J.paid)}</b> shared by stake among ${J.backers} backer${J.backers === 1 ? '' : 's'} of ${w.name}`) + '</div>'
+                : `Jackpot <b>${coins(J.paid)}</b> shared by stake among ${J.backers} backer${J.backers === 1 ? '' : 's'} of ${w.name}`) + '</span></div>'
       : `<div class="jp">⏱️ New Best Run ${J.time.toFixed(2)}s, but nobody backed ${w.name}: jackpot <b>${coins(J.rolled)}</b> rolls over</div>`;
-  const net = v.returned - v.staked;
+  const net = v.returned - v.staked, tier = winTier(v), signed = `${net >= 0 ? '+' : '−'}${coins(Math.abs(net))}`;
+  const time = id => (v.timeOf[id] != null ? v.timeOf[id].toFixed(2) + 's' : '');
+  const mine = Object.keys(v.bets), only = mine.length === 1 && !isExact(mine[0]) ? fieldById[mine[0]] : null;
+  const title = { big: 'BIG WIN', win: 'WIN', returned: `Returned ${coins(v.returned)}`, none: `${w.name} wins!`,
+    lost: only ? `${only.name} finished ${ordinal(v.order.indexOf(only.id) + 1)}` : 'No win this time' }[tier];
+  const podium = [1, 0, 2].filter(i => v.order[i]).map(i => {
+    const d = fieldById[v.order[i]];
+    return `<div class="step s${i + 1} ${v.bets[d.id] ? 'me' : ''}">${planetHtml(d)}<b>${d.name}</b><small>${time(d.id)}</small><span>${i + 1}</span></div>`;
+  }).join('');
   $('#results').innerHTML = `
-    <div class="res-panel">
-      <h2>${ballLabel(w)} ${w.name} wins!</h2>
+    <div class="res-panel ${tier}">
+      <div class="res-win"><h2 class="${tier === 'big' || tier === 'win' ? 'gold' : ''}">${title}</h2>
+        ${tier === 'big' || tier === 'win' ? '<div class="amount"></div>' : ''}
+        ${v.staked ? `<p>${tier === 'returned' || tier === 'lost' ? '' : `${w.name} wins the race · `}Net <b class="${net >= 0 ? 'up' : 'down'}">${signed}</b></p>` : ''}</div>
+      <div class="podium">${podium}</div>
       <div class="res-list">${v.order.map((id, i) => {
         const d = fieldById[id], stake = v.bets[id], mult = v.payouts[i] || 0;
         return `<div class="res-row ${stake ? 'me' : ''} ${i === 0 ? 'w' : ''}">
-          <span class="pl">${['🥇', '🥈', '🥉'][i] || i + 1}</span>${ballLabel(d)}<img src="${marbleThumb(d)}" alt="">
-          <span class="nm">${d.name}</span>
-          <span class="tm">${v.timeOf[id] != null ? v.timeOf[id].toFixed(2) + 's' : ''}</span>
+          <span class="pl">${i + 1}</span>${planetHtml(d)}
+          <span class="nm">${d.no} ${d.name}</span>
+          <span class="tm">${time(id)}</span>
           <span class="pay ${stake ? (mult ? 'up' : 'down') : ''}">${stake ? (mult ? `+${coins(stake * mult)}` : `−${coins(stake)}`) : ''}</span>
         </div>`;
-      }).join('')}</div>
+      }).join('')}
       ${Object.entries(v.bets).filter(([key]) => isExact(key)).map(([key, stake]) => {
         const mult = payoutPct(key, v.order, { payouts_pct: [], exact_payouts_pct: v.exactPayouts });   // in multipliers here
         return `<div class="seq-row"><span class="nm">${numbers(picksOf(key))}</span> <span>${mult ? `×${mult}` : ''}</span> <span class="pay ${mult ? 'up' : 'down'}">${mult ? `+${coins(stake * mult)}` : `−${coins(stake)}`}</span></div>`;
-      }).join('')}
-      ${jackpotHtml}
-      <div class="rewards">${v.staked
-        ? `<div><span>Staked</span><span>${coins(v.staked)}</span></div><div><span>Returned</span><span>${coins(v.returned)}</span></div>
-           <div class="tot"><span>Net</span><span class="${net >= 0 ? 'up' : 'down'}">${net >= 0 ? '+' : '−'}${coins(Math.abs(net))}</span></div>`
-        : '<div><span>No bets this round</span><span></span></div>'}</div>
-      <p class="next">Next round in <b id="next-in">${Math.max(0, Math.ceil(v.nextIn))}</b>s</p>
+      }).join('')}</div>
+      <div class="res-foot">${jackpotHtml}
+        <div class="rewards">${v.staked
+          ? `<div><span>Staked</span><b>${coins(v.staked)}</b></div><div><span>Returned</span><b>${coins(v.returned)}</b></div><div><span>Net</span><b class="${net >= 0 ? 'up' : 'down'}">${signed}</b></div>`
+          : '<div><span>No bets this round</span></div>'}</div>
+        <p class="next">Next round in <b id="next-in">${Math.max(0, Math.ceil(v.nextIn))}</b>s</p></div>
     </div>`;
   $('#results').classList.add('on');
+  const celebrate = () => {
+    const amount = $('#results .amount');
+    if (amount) rollNumber(amount, 0, v.returned, tier === 'big' ? 1600 : 900, n => coins(n === v.returned ? n : Math.round(n)));
+    if (tier === 'big') coinRain($('#results'), 140);
+  };
+  if (J?.mine) { sfx.jackpot(); showJackpot(v, w, celebrate); }
+  else { if (tier === 'big' || tier === 'win') sfx.win(); celebrate(); }
 }
-export const hideResults = () => $('#results').classList.remove('on');
+
+// Your share of the Best Run jackpot, over the whole screen, then the results under it. A tap puts it away.
+function showJackpot({ jackpot: J, nextIn }, winner, then) {
+  const el = document.createElement('div');
+  el.className = 'jp-show fx';
+  el.innerHTML = `<i class="rays" aria-hidden="true"></i><div class="gold big">JACKPOT!</div><div class="won"></div>
+    <p>New record <b>${J.time.toFixed(2)}s</b> · ${winner.name} <small>(was ${J.prev.toFixed(2)}s)</small></p>`;
+  $('#results').append(el);
+  rollNumber(el.querySelector('.won'), 0, J.mine, 1600, money);
+  coinRain(el, 200);
+  let done = false;
+  const close = () => { if (done) return; done = true; const up = el.isConnected; el.remove(); if (up) then(); };
+  el.onclick = close;
+  setTimeout(close, Math.min(3400, nextIn * 500));   // (never more than half of the time the results are up)
+}
+
+export function hideResults() {
+  $('#results').classList.remove('on');
+  $('#results').querySelectorAll('.fx').forEach(e => e.remove());
+}
 export const setNextIn = s => { const el = $('#next-in'); if (el) el.textContent = Math.max(0, Math.ceil(s)); };
-
-// ---------- history ----------
-// v: { rows: [{ id, n, firsts, median }], rounds, best: { time, id, round } | null, jackpot,
-//      recent: [{ n, winner, time, net, staked, jackpot }], note, onReset? }
-export function renderHistory(v) {
-  const recent = v.recent.slice(0, 10);
-  $('#history .body').innerHTML = `
-    <table class="hist">
-      <thead><tr><th>#</th><th>Marble</th><th>1st</th><th>Win %</th><th>Median</th></tr></thead>
-      <tbody>${v.rows.map(r => { const d = fieldById[r.id]; return `<tr><td>${ballLabel(d)}</td><td class="mn"><img src="${marbleThumb(d)}" alt="">${d.name}</td>
-        <td>${r.firsts}</td><td>${r.n ? Math.round(100 * r.firsts / r.n) + '%' : '–'}</td><td>${median(r.median)}</td></tr>`; }).join('')}</tbody>
-    </table>
-    <p class="hist-note">${v.rounds} rounds · median = middle finishing place${v.note ? ' · ' + esc(v.note) : ''}</p>
-    <h4>Best Run</h4>
-    <p>${v.best ? `Record <b>${v.best.time.toFixed(2)}s</b> by ${fieldById[v.best.id]?.name ?? v.best.id}${v.best.round ? ` (round ${v.best.round})` : ''}` : 'No record yet'} · jackpot <b>${coins(v.jackpot)}</b></p>
-    <h4>Recent rounds</h4>
-    <div class="recent">${recent.length ? recent.map(r => `<div class="rc"><span>#${r.n}</span>${ballLabel(fieldById[r.winner])}
-      <span class="nm">${fieldById[r.winner].name}</span><span>${r.time != null ? r.time.toFixed(2) + 's' : ''}</span>
-      <span class="${r.net > 0 ? 'up' : r.net < 0 ? 'down' : ''}">${r.staked ? (r.net >= 0 ? '+' : '−') + coins(Math.abs(r.net)) : ''}${r.jackpot ? ' ' + jackpotIcon('tiny') : ''}</span></div>`).join('') : '<p>No rounds yet</p>'}</div>
-    ${v.onReset ? '<button class="btn small" id="reset-demo">Reset demo balance &amp; history</button>' : ''}`;
-  if (v.onReset) $('#reset-demo').onclick = v.onReset;
-}
-
-// ---------- bet record ----------
-// v: { rounds: [{ id, room, n, at (ms), status: 'open' | 'settled' | 'void', net, jackpot,
-//      bets: [{ picks, stake, returned, places: [1 = 1st, ...] | null }] }], more, onMore(button) }   (amounts in coins)
-function renderRecord(v) {
-  const signed = n => (n >= 0 ? '+' : '−') + coins(Math.abs(n));
-  const result = r => r.status === 'open' ? '<span>Pending</span>' : r.status === 'void' ? '<span>Refunded</span>'
-    : `<span class="${r.net > 0 ? 'up' : r.net < 0 ? 'down' : ''}">${signed(r.net)}</span>`;
-  const bet = (r, b) => {
-    const single = b.picks.length === 1;
-    const picks = b.picks.map((id, i) => {
-      const d = fieldById[id], place = b.places && (b.places[i] ? ordinal(b.places[i]) : '–');
-      return `<span class="pk">${!d ? esc(id) : ballLabel(d) + (single ? `<img src="${marbleThumb(d)}" alt="">${d.name}` : '')}${place ? ` <i>${esc(place)}</i>` : ''}</span>`;
-    }).join('');
-    return `<div class="rec-bet">${picks}${r.status === 'open' ? '<i>Pending</i>' : ''}
-      <span class="of">${single ? 'Single' : 'Correct result'} · ${coins(b.stake)}${r.status === 'open' ? '' : ` → <b class="${b.returned > b.stake ? 'up' : b.returned < b.stake ? 'down' : ''}">${coins(b.returned)}</b>`}</span></div>`;
-  };
-  $('#history .body').innerHTML = !v.rounds.length ? '<p>No bets yet</p>' : v.rounds.map(r => `
-    <div class="rec-round">
-      <div class="rec-head"><span class="nm">${esc(r.room)} · #${esc(r.n)} · ${esc(new Date(r.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }))}</span>
-        ${r.jackpot ? `<span class="share">${jackpotIcon('tiny')} +${coins(r.jackpot)}</span>` : ''}${result(r)}</div>
-      ${r.bets.map(b => bet(r, b)).join('')}
-    </div>`).join('') + (v.more ? '<button class="btn small" id="rec-more">Show more</button>' : '');
-  if (v.more) $('#rec-more').onclick = e => v.onMore(e.currentTarget);
-}
-
-// ---------- chrome ----------
-// history(): returns (or resolves to) the history view-model. Server mode also has the player's bet record:
-// record(before?) resolves to a page of it, { rounds, more } as renderRecord takes them (`before`: a round's id), and
-// inRoom() says whether there is a room to show the stats of. Returns closeHistory(), which closes the dialog
-// as its own close button does (what it was still loading is dropped).
-export function wireChrome({ history, record, inRoom }) {
-  const muteBtn = $('#mute-btn');
-  // a speaker, with waves or crossed out (drawn as sword-forging's top bar draws it)
-  const drawMute = m => {
-    muteBtn.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/>${m ? '<path d="M17 9l5 6M22 9l-5 6"/>' : '<path d="M17 8.5a5 5 0 0 1 0 7M19.5 6a8.5 8.5 0 0 1 0 12"/>'}</svg>`;
-    muteBtn.title = m ? 'Sound off' : 'Sound on';
-  };
-  drawMute(isMuted());
-  muteBtn.onclick = () => drawMute(toggleMute());
-  // Counts what the dialog is asked to show (and its closing): what arrives for an earlier count is dropped.
-  let asked = 0;
-  const show = async (load, render) => {
-    const mine = ++asked;
-    $('#history .body').innerHTML = '<p>Loading…</p>';
-    let v;
-    try { v = await load(); } catch (e) {
-      if (mine === asked) $('#history .body').innerHTML = `<p>Could not load this: ${esc(e.message)}</p>`;
-      return;
-    }
-    if (mine === asked) render(v);
-  };
-  const showBets = v => renderRecord({ ...v, onMore: async btn => {
-    const mine = asked;
-    btn.disabled = true;   // until the page is here: this button only ever asks for the one after `v`
-    try {
-      const next = await record(v.rounds.at(-1).id);
-      if (mine === asked) showBets({ rounds: [...v.rounds, ...next.rounds], more: next.more });
-    } catch {
-      btn.disabled = false; btn.textContent = 'Could not load more. Try again';
-    }
-  } });
-  const open = tab => {
-    const tabs = !record ? [] : inRoom() ? [['bets', 'My bets'], ['stats', 'Room stats']] : [['bets', 'My bets']];
-    const bar = $('#hist-tabs');
-    bar.hidden = !tabs.length;
-    bar.innerHTML = tabs.map(([t, label]) => `<button role="tab" data-t="${t}" aria-selected="${t === tab}">${label}</button>`).join('');
-    bar.querySelectorAll('button').forEach(b => b.onclick = () => { sfx.click(); open(b.dataset.t); });
-    if (tab === 'bets') show(record, showBets); else show(history, renderHistory);
-  };
-  const close = () => { asked++; $('#history').hidden = true; };
-  $('#hist-btn').onclick = () => { sfx.click(); $('#history').hidden = false; open(record ? 'bets' : 'stats'); };
-  $('#history .close').onclick = () => { sfx.click(); close(); };
-  $('#history').onclick = e => { if (e.target.id === 'history') close(); };
-  return { closeHistory: close };
-}

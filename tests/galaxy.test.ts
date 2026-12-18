@@ -150,9 +150,8 @@ it('softBlob paints the same pixels as the plain Math.hypot version', () => {
   expect(p.some((v, i) => v !== 20 && q[i] !== 20)).toBe(true)   // (it painted something)
 })
 
-it('the stylesheet is galaxy: sword-forging palette and fonts, no old toy colours', () => {
+it('the stylesheet is Marble Derby Galaxy: violet glass, gold, Inter; no old toy colours', () => {
   const css = readFileSync('src/style.css', 'utf8')
-  for (const v of ['--accent: #9b8cff', '--glow: #5fd8ff', '--ink: #e8ecff', '--panel: rgba(9, 10, 30, .86)']) expect(css).toContain(v)
-  expect(css).toContain('"Orbitron"')
+  for (const v of ['--gold: #ffd34a', '--ink: #eef0ff', '--glass: linear-gradient(180deg, rgba(36, 26, 96', '"Inter Variable"']) expect(css).toContain(v)
   for (const old of ['#fff7ea', '#e8344e', '"Nunito"']) expect(css).not.toContain(old)
 })

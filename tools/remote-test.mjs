@@ -1,6 +1,7 @@
 // Platform mode in the browser, end to end: the built game server (in this process, as server/index.ts runs it) on
 // a throwaway Postgres, with its wallet on the fake platform (tests/fake-platform.ts), driven by headless Chromium.
 //   - the page opens from ?launch=, greets the player, and the token is gone from the address;
+//   - the start screen is over the lobby until START, and stays away once ticked;
 //   - two taps leave nothing debited; Confirm bet makes one debit and the balance updates; a Confirm whose reply is
 //     lost is sent again under its key and debited once, and one with no answer at all is settled under its key
 //     before a changed slip goes under a new one;
@@ -70,6 +71,8 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
 const errs = [];
 async function page(context) {
   const ctx = context ?? await browser.newContext({ viewport: { width: 390, height: 800 } });
+  // (the start screen is in the way of the clicks: off, as "Don't show this screen again" leaves it)
+  await ctx.addInitScript(() => { try { localStorage.setItem('marble-derby-ui', JSON.stringify({ intro: false })); } catch { /* a page without storage */ } });
   const p = await ctx.newPage();
   p.on('pageerror', e => errs.push(e.message));
   return p;
@@ -116,6 +119,24 @@ try {
   check('it keeps the session token', await a.evaluate(() => (localStorage.getItem('marble-derby-session') ?? '').length > 20), null);
   check('home is shown in platform mode, open-from-hub is not', await a.evaluate(() => !document.querySelector('#home-btn').hidden && document.querySelector('#open-from-hub').hidden), null);
   if (shots) await a.screenshot({ path: `${shots}_lobby.png` });
+
+  // ---------- the start screen ----------
+  // over the lobby, with the session already made behind it; START puts it away, and ticked it stays away
+  const introCtx = await browser.newContext({ viewport: { width: 390, height: 800 } });
+  const s1 = await introCtx.newPage();
+  s1.on('pageerror', e => errs.push(e.message));
+  await s1.goto(`${BASE}/?launch=${fake.launch(fake.addPlayer('Ivy', 5_000))}`);
+  await s1.waitForSelector('#start-btn', { timeout: 30000 });
+  await until(s1, () => __game.player?.name === 'Ivy' && document.querySelector('.intro-jp').textContent !== '★');
+  if (shots) await s1.screenshot({ path: `${shots}_intro.png` });
+  await s1.check('#intro-skip');
+  await s1.click('#start-btn');
+  await until(s1, () => document.querySelector('#intro').hidden);
+  await s1.click('#menu-btn');   // (nothing is over the lobby any more)
+  await s1.reload();
+  await until(s1, () => !document.querySelector('#greeting').hidden);
+  check("START opens the lobby, and \"Don't show this screen again\" keeps the start screen away", await s1.evaluate(() => document.querySelector('#intro').hidden), null);
+  await introCtx.close();
 
   // ---------- taps, Confirm ----------
   const roomId = await bettingRoom(30);
