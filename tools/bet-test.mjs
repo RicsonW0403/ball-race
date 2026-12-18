@@ -11,6 +11,8 @@
 import { chromium } from 'playwright';
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
 const page = await browser.newPage({ viewport: { width: 390, height: 800 } });
+// (the start screen is in the way of the clicks: off, as "Don't show this screen again" leaves it)
+await page.addInitScript(() => localStorage.setItem('marble-derby-ui', JSON.stringify({ intro: false })));
 const errs = []; page.on('pageerror', e => errs.push(e.message));
 const order = 'sol,moss,jam,ember,riptide,obsidian,aurora';
 let fails = 0;

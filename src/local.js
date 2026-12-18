@@ -8,8 +8,10 @@ import { MODULE_INFO, SHUFFLE_MODULES } from './track.js';
 import { payoutPct, selectionKey, picksOf } from '../server/bets.ts';
 import { drawCourse, raceFits, RACE, TRACKS } from './sim/core.js';
 import { rollSlot } from '../server/roll.ts';
-import { race, $, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
-  renderResults as drawResults, picker, betSlip, marblesOf, singlesOf, sequencesOf, hideResults, setNextIn, flashBalance, wireChrome } from './app.js';
+import { race, coins, onTick, ordinal, sum, renderTop as drawTop, renderBetPanel as drawBetPanel, renderBetClock, showBetPanel, showWait,
+  renderResults as drawResults, picker, betSlip, marblesOf, singlesOf, sequencesOf, hideResults, setNextIn, flashBalance } from './app.js';
+import { wireChrome } from './menu.js';
+import { showIntro } from './intro.js';
 
 const params = new URLSearchParams(location.search);
 export const BET_SECONDS = +(params.get('bettime') || 15);
@@ -95,7 +97,7 @@ async function closeBets() {
   race.close({ at, until, goAt });
   logResult();
   round.phase = 'racing';
-  race.play({ picks: singlesOf(round.bets), follow: marblesOf(round.bets)[0], sequences: sequencesOf(round.bets), goAt, onDone: settle });
+  race.play({ picks: singlesOf(round.bets), follow: marblesOf(round.bets)[0], sequences: sequencesOf(round.bets), record: save.best, goAt, onDone: settle });
 }
 
 // Print the finishing order to the console before the race is shown, as proof it is decided up front.
@@ -186,7 +188,6 @@ function settle({ ranking }) {
   persist();
 
   round.settlement = { order, ranking, staked, returned, jackpot };
-  if (jackpot?.paid) sfx.jackpot(); else if (returned > 0) sfx.win();
   drawResults({ order, timeOf: Object.fromEntries(ranking.map(r => [r.def.id, r.time])), bets: round.bets, payouts: PAYOUT, exactPayouts: EXACT_PAYOUT,
     staked, returned, nextIn: RESULT_SECONDS, jackpot });
   renderTop();
@@ -208,9 +209,9 @@ function stats() {
   }));
 }
 
-const renderTop = () => drawTop({ balance: save.balance, label: `${ROOM} · #${round.n}` });
+const renderTop = () => drawTop({ balance: save.balance, label: `${ROOM} · #${round.n}`, jackpot: save.jackpot, best: save.best });
 const renderBetPanel = () => drawBetPanel({
-  jackpot: save.jackpot, best: save.best, confirmed: round.bets, slip: betSlip.bets, pending: 0, stats: stats(), chips: CHIPS, chip, balance: save.balance, payouts: PAYOUT, canTopUp: true,
+  confirmed: round.bets, slip: betSlip.bets, pending: 0, chips: CHIPS, chip, balance: save.balance, payouts: PAYOUT, canTopUp: true,
   exactPayouts: EXACT_PAYOUT, lastBets: save.lastBets, maxBet: Infinity, busy: false,
   onBet: id => placeBet(id), onExact: placeExact, onChip: c => { chip = c; renderBetPanel(); }, onConfirm: confirmBets, onClear: clearBets, onRebet: rebet, onDouble: doubleBets,
   onTopUp: () => { save.balance += START_BALANCE; persist(); sfx.win(); renderBetPanel(); renderTop(); },
@@ -228,13 +229,18 @@ const history = () => {
       round.bets = {}; betSlip.clear();
       if (round.phase === 'betting') renderBetPanel();
       renderTop();
-      $('#hist-btn').onclick();
+      openMenu('stats');
     },
   };
 };
 
+let openMenu = () => {};   // from wireChrome
+const info = () => ({ payouts: PAYOUT, exactPayouts: EXACT_PAYOUT, jackpotRate: JACKPOT_RATE, betSeconds: BET_SECONDS, chips: CHIPS, maxBet: Infinity,
+  jackpot: save.jackpot, best: save.best, hub: false });
+
 export function startLocal() {
-  wireChrome({ history });
+  ({ openMenu } = wireChrome({ info, history }));
+  showIntro({ payouts: PAYOUT, jackpot: coins(save.jackpot) });
   newRound();
   // Debug/test hooks (used by headless checks; harmless in production).
   window.__game = {
