@@ -27,7 +27,7 @@ function toTex(c, repeat = [1, 1]) {
 const cache = {};
 
 // The Milky Way board's base colour, under its band of stars and haze. Every planet's accent stands out from it.
-export const BOARD_BASE = '#11123a';
+export const BOARD_BASE = '#040915';
 
 // Soft round blobs painted straight into a buffer of pixels (W×H, RGB, 0-255), each fading linearly from its centre
 // out to rad, as a two-stop radial gradient does. (Canvas gradients are dithered, and many faint ones laid over each
@@ -62,44 +62,60 @@ export function putPixels(g, px, W, H) {
   g.putImageData(img, 0, 0);
 }
 
-// The Milky Way board: BOARD_BASE under a band of violet and cyan haze with dark dust lanes and stars, running along
-// the board (the texture's v axis, which repeats along it every 3 units) and centred across it (u), meandering a
-// little. It wraps seamlessly in v. One canvas, shared by every board (each clones the texture for its own repeat).
-// Drawn from its own seeded rng; without a DOM (the server) it is left unpainted (the layout never reads it).
+// Adapted from the Galaxy 3D demo. Wrap the clouds along the course and
+// use a separate seed so the artwork never changes a race.
 export function milkyWayTexture() {
   if (cache.milky) return cache.milky;
-  const W = 512, H = 512;
-  const [c, g] = canvas(W, H);
+  const W = 512, H = 2048, [c, g] = canvas(W, H);
   if (HEADLESS) return (cache.milky = toTex(c));
-  const px = new Float32Array(W * H * 3), base = hexToRgb(BOARD_BASE);
-  for (let i = 0; i < px.length; i++) px[i] = base[i % 3];
-  const r = rng(41);
-  const mid = y => W * (0.5 + Math.sin((y / H) * Math.PI * 2) * 0.07);   // the band's centre at canvas y
-  const across = spread => (r() + r() + r() - 1.5) / 1.5 * spread;   // (bunched toward the middle)
-  const blob = (x, y, rad, rgb, a, add = true) => softBlob(px, W, H, x, y, rad, rgb, a, { add, wrapY: true });
-  // the haze: many faint overlapping blobs in sword-forging's nebula hues, strongest along the band
-  const hues = [[123, 92, 255], [214, 72, 200], [63, 200, 255], [90, 60, 190]];
-  for (let i = 0; i < 150; i++) {
-    const y = r() * H, rad = 24 + r() * 80;
-    blob(mid(y) + across(W * 0.2), y, rad, hues[Math.floor(r() * hues.length)], 0.025 + r() * 0.035);
+  const rand = rng(41), pixels = new Float32Array(W * H * 3);
+  const base = hexToRgb(BOARD_BASE);
+  for (let i = 0; i < pixels.length; i++) pixels[i] = base[i % 3];
+  const band = y => {
+    const a = 2 * Math.PI * y / H;
+    return W * (0.5 + 0.19 * Math.sin(a) + 0.08 * Math.sin(3 * a + 1));
+  };
+  const spread = () => rand() + rand() + rand() - 1.5;
+  const cloud = (x, y, radius, color, strength, add = true) =>
+    softBlob(pixels, W, H, x, y, radius, color, strength, { wrapY: true, add });
+  const hues = [[44, 85, 163], [90, 80, 156], [31, 115, 170]];
+  for (let i = 0; i < 400; i++) {
+    const y = rand() * H;
+    cloud(band(y) + spread() * 230, y, 35 + 120 * rand(), hues[i % 3], 0.044);
   }
-  // dust lanes: a few faint dark streaks through the bright band, long along the direction of travel (the texture
-  // repeats every 3 units, so round blobs would read as a row of dark ovals down a straight)
-  for (let i = 0; i < 12; i++) {
-    const y = r() * H, x = mid(y) + across(W * 0.08), rad = 10 + r() * 16;
-    for (let k = -3; k <= 3; k++) blob(x, y + k * rad * 0.9, rad, [4, 4, 18], 0.28 / 3, false);
+  // Star clouds and a winding dark dust lane down the galactic plane.
+  for (let i = 0; i < 550; i++) {
+    const y = rand() * H;
+    cloud(band(y) + spread() * 70, y, 8 + 36 * rand(), [152, 195, 236], 0.062);
   }
-  // stars: faint ones everywhere, denser in the band, and a few bright ones with a soft halo
-  const stars = Array.from({ length: 1500 }, (_, i) => {
-    const y = r() * H, x = i % 3 ? mid(y) + across(W * 0.3) : r() * W;
-    return [x, y, `rgba(${200 + r() * 55 | 0},${200 + r() * 55 | 0},255,${0.15 + r() * 0.5})`];
-  });
-  const bright = Array.from({ length: 26 }, () => { const y = r() * H; return [mid(y) + across(W * 0.3), y]; });
-  for (const [x, y] of bright) blob(x, y, 5, [200, 240, 255], 0.35);
-  putPixels(g, px, W, H);
-  for (const [x, y, col] of stars) { g.fillStyle = col; g.fillRect(x, y, 1, 1); }
-  g.fillStyle = 'rgba(240,248,255,0.95)';
-  for (const [x, y] of bright) g.fillRect(x - 1, y - 1, 2, 2);
+  for (let y = 0; y < H; y += 8) {
+    cloud(band(y) + 16 * Math.sin(y * Math.PI / 128) + spread() * 9,
+      y, 12 + rand() * 23, [3, 7, 16], 0.38, false);
+  }
+  const stars = [];
+  for (let i = 0; i < 10500; i++) {
+    const y = rand() * H, x = i % 2 ? band(y) + spread() * 135 : rand() * W;
+    const bright = i % 85 === 0;
+    if (bright) cloud(x, y, 7, [149, 210, 255], 0.55);
+    stars.push([x, y, bright ? 2.4 : 0.7 + rand(), bright ? 1 : rand() * 0.7]);
+  }
+  putPixels(g, pixels, W, H);
+  g.fillStyle = '#effaff';
+  for (const [x, y, size, opacity] of stars) {
+    g.globalAlpha = opacity;
+    g.fillRect(x, y, size, size);
+  }
+  g.globalAlpha = 1;
+  g.fillStyle = 'rgba(109,224,255,0.38)';
+  for (const x of [W / 3, W * 2 / 3]) {
+    for (let y = 0; y < H; y += 128) g.fillRect(x - 2, y, 4, 72);
+  }
+  for (const x of [0, W - 8]) {
+    g.shadowColor = '#ff36cf';
+    g.shadowBlur = 18;
+    g.fillStyle = '#ff78dd';
+    g.fillRect(x, -30, 8, H + 60);
+  }
   return (cache.milky = toTex(c));
 }
 

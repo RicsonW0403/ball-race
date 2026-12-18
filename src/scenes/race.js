@@ -155,6 +155,7 @@ export class RaceScene {
   setRecording(sim) {
     if (!this.raceSim || this.sim) return;
     this.sim = sim;
+    for (const rock of this.course.meteors) rock.prepare(sim.frames, sim.frameDt || REC_DT, F, MARBLE_R);
     this.raceSim.free();
     if (this.pendingResult) this.cast(this.pendingResult);
     this.resolveReady(true);
@@ -209,6 +210,7 @@ export class RaceScene {
 
   // Set every mesh to the recorded transform at time t (interpolated between 60 Hz frames).
   pose(t) {
+    for (const rock of this.course.meteors) rock.pose(t);
     const { frames } = this.sim;
     const f = Math.min(t / (this.sim.frameDt || REC_DT), frames.length - 1);
     const i0 = Math.floor(f), i1 = Math.min(i0 + 1, frames.length - 1), a = f - i0;
