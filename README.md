@@ -105,7 +105,7 @@ The server refuses to start on the old all-in-one database (the one that has `ra
 |---|---|
 | `DATABASE_URL` | The game's own database (pooled string). |
 | `DATABASE_URL_UNPOOLED` | The direct string. Preferred when set: the room engine holds a session-level advisory lock and creates tables on start, which the pooler (transaction mode) would break. |
-| `PLATFORM_URL` | The hub platform's address. Its origin is the only one allowed in `frame-ancestors` and the only target of `postMessage` (`hub:balance`, `hub:close`). |
+| `PLATFORM_URL` | The hub platform's address. Its origin is the only one allowed in `frame-ancestors` and the only target of `postMessage` (`hub:loading`, `hub:ready`, `hub:balance`, `hub:close`). |
 | `PLATFORM_GAME_KEY` | This game's key for wallet and launch calls (`x-game-id: ball-race`, `x-game-key`). The same value as in the platform's `PLATFORM_GAMES` entry. |
 | `ADMIN_SERVICE_KEY` | The key the hub's admin sends to `/api/admin/*`; the same value as in the admin's `GAMES` entry, and different from `PLATFORM_GAME_KEY`. At least 32 random characters (the server warns when it is shorter). Needs only the database. |
 | `GAME_ENGINE` | `off` on any extra instance: exactly one server runs the rooms on a database. |
@@ -119,7 +119,7 @@ The server refuses to start on the old all-in-one database (the one that has `ra
 
 - `POST /api/session { launch }` returns `{ token, player: { id, name }, balance }`. A used or unknown launch token is 404 `bad_launch`; an unreachable platform is 502 `unreachable`. The token is 32 random bytes, only its sha256 is stored, it lasts 24 h, and a new launch replaces the player's older sessions. Player routes (`/api/game/*`) take it as `x-session-token`; without a live one the personal ones (`me`, `me/bets`, slips, `rounds/:id/mine`) answer 401 `no_session`. The rooms list, room events, history and recording routes are public.
 - Every HTML response sends `frame-ancestors 'self' <hub origin>` in platform mode and `frame-ancestors 'self'` otherwise (never `X-Frame-Options`).
-- Exactly two messages go to the hub, only when framed, targeted at the hub origin: `{ type: 'hub:balance' }` after a confirmed debit or credit, and `{ type: 'hub:close' }` from the home control.
+- Exactly four messages go to the hub, only when framed, targeted at the hub origin: `{ type: 'hub:loading' }` while the page starts and `{ type: 'hub:ready' }` once the lobby (or a message instead of it) is drawn, which end the hub's loading scene; `{ type: 'hub:balance' }` after a confirmed debit or credit, and `{ type: 'hub:close' }` from the home control.
 
 ### Bets and the wallet
 

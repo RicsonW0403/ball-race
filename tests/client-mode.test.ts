@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 // @ts-expect-error plain JS module
 import { dropToken, launchFrom, storedFallback, modeOf, SESSION_KEY, storedToken, storeToken, unavailableLink } from '../src/launch.js'
 // @ts-expect-error plain JS module
-import { closeToHub, inHub, notifyBalance } from '../src/hub-bridge.js'
+import { closeToHub, inHub, notifyBalance, notifyLoading, readyWhenDrawn } from '../src/hub-bridge.js'
 
 describe('client mode', () => {
   it('launchFrom takes the token out of the query', () => {
@@ -94,5 +94,46 @@ describe('client mode', () => {
     // no readable status: nothing is final yet, so the launch token stays in the address and in the retry
     expect(unavailableLink(null, 'https://game.example.com/?launch=abc&x=1#room=2'))
       .toEqual({ href: 'https://game.example.com/?launch=abc&x=1#room=2', text: 'Try again', toHub: false, stripLaunch: false })
+  })
+})
+
+/** A framed window whose animation frames, fonts and load event are stepped by the test. */
+function startingWin() {
+  const sent: [unknown, string][] = []
+  let frames: (() => void)[] = []
+  let fontsIn = () => {}
+  let loaded = () => {}
+  const win = {
+    parent: { postMessage: (m: unknown, o: string) => void sent.push([m, o]) },
+    requestAnimationFrame: (f: () => void) => frames.push(f),
+    addEventListener: (_: string, f: () => void) => { loaded = f },
+    document: { readyState: 'complete', fonts: { ready: new Promise<void>(r => { fontsIn = r }) } },
+  }
+  const settle = () => new Promise(r => setTimeout(r))
+  const draw = async (n: number) => { for (let i = 0; i < n; i++) { const now = frames; frames = []; now.forEach(f => f()); await settle() } }
+  return { win, sent, draw, fontsIn: () => { fontsIn(); return settle() }, load: () => { loaded(); return settle() } }
+}
+
+describe('the hub loading scene', () => {
+  it('hub:loading goes out at once; hub:ready only once the fonts are in and the picture is drawn', async () => {
+    const s = startingWin()
+    notifyLoading('https://hub.test/x', s.win as never)
+    expect(s.sent).toEqual([[{ type: 'hub:loading' }, 'https://hub.test']])
+    void readyWhenDrawn('https://hub.test/x', s.win as never)
+    await s.draw(5)
+    expect(s.sent).toHaveLength(1) // the fonts are still on their way
+    await s.fontsIn()
+    expect(s.sent).toHaveLength(1) // not drawn with them yet
+    await s.draw(2)
+    expect(s.sent[1]).toEqual([{ type: 'hub:ready' }, 'https://hub.test'])
+  })
+
+  it('outside the hub neither is sent, and nothing waits', async () => {
+    const s = startingWin()
+    const top = { ...s.win } as Record<string, unknown>
+    top.parent = top
+    notifyLoading('https://hub.test', top as never)
+    await readyWhenDrawn('https://hub.test', top as never)
+    expect(s.sent).toEqual([])
   })
 })

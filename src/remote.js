@@ -583,5 +583,5 @@ export async function startRemote({ hub }) {
     return;
   }
   const deep = location.hash.match(/room=([\w]+)/);
-  if (deep) enterRoom(deep[1]); else showLobby();
+  if (deep) enterRoom(deep[1]); else await showLobby();   // (awaited: the rooms are listed when this resolves)
 }
