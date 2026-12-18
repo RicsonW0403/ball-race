@@ -7,7 +7,7 @@
 //   launch token leaves the address; without, the token stays and "Try again" reopens the page as it was.
 // - local: outside the hub, no platform, no server or ?mode=local. The whole room runs in this browser with demo
 //   coins.
-import { closeOnClick, inHub } from './hub-bridge.js';
+import { closeOnClick, inHub, notifyLoading, readyWhenDrawn } from './hub-bridge.js';
 import { launchFrom, modeOf, unavailableLink } from './launch.js';
 
 const where = {
@@ -46,7 +46,14 @@ function showUnavailable(hub) {
 
 serverStatus().then(s => {
   const mode = modeOf(s, where);
-  if (mode === 'remote') return import('./remote.js').then(m => m.startRemote({ hub: s.hub }));
-  if (mode === 'unavailable') return showUnavailable(s?.hub ?? null);
+  // the hub's loading scene stays up until the lobby, or whatever screen takes its place, is drawn
+  if (mode === 'remote') {
+    notifyLoading(s.hub);
+    return import('./remote.js').then(m => m.startRemote({ hub: s.hub })).finally(() => readyWhenDrawn(s.hub));
+  }
+  if (mode === 'unavailable') {
+    showUnavailable(s?.hub ?? null);
+    return readyWhenDrawn(s?.hub ?? null);
+  }
   return import('./local.js').then(m => m.startLocal());
 });
