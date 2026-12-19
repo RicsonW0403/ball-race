@@ -23,6 +23,7 @@ const WALL_T = 0.15, WALL_H = 0.75, BOARD_T = 0.2;   // rails clear a marble kic
 // The ramp's mounts under the start board (the ramp's frame stands on them): across from its centre line, in from its
 // uphill end, how thick, and how far down they reach (the track floats in space: no other legs hold it up)
 const DECK_REPEAT = TRACK_W * 40 / 9; // same proportions as the Galaxy 3D demo
+const LIGHT_HALF = 0.045;
 const LEG = { x: TRACK_W / 2 + 0.25, in: 0.4, w: 0.18, h: 0.8 };
 export const GROUP = { BOARD: 1, OBST: 2, MARBLE: 4 };
 
@@ -143,8 +144,8 @@ export class Course {
     const milky = milkyWayTexture();
     this.matBoard = new THREE.MeshStandardMaterial({ map: milky, roughness: 0.65, metalness: 0.08,
       envMapIntensity: 0.16, emissive: 0xffffff, emissiveMap: milky, emissiveIntensity: 0.32 });
-    this.glass = new THREE.MeshStandardMaterial({ color: 0x9a8cff, transparent: true, opacity: 0.18,
-      roughness: 0.05, side: THREE.DoubleSide, depthWrite: false });
+    this.glass = new THREE.MeshBasicMaterial({ color: 0x7974de, transparent: true, opacity: 0.16,
+      side: THREE.DoubleSide, depthWrite: false });
     this.lights = new Map([-1, 1].map(side => [side, new THREE.MeshBasicMaterial({
       color: side < 0 ? 0x40e8ff : 0xff4ad8, side: THREE.DoubleSide,
     })]));
@@ -216,13 +217,23 @@ export class Course {
       if ((kind === 'runin' && s > 0) || kind === 'snake' || kind === 'spiral') continue;
       // The colliders overhang each end by 0.25, so a marble running along a rail never meets a rail's end;
       // the visible rail is cut to meet its neighbour's (see joinUp). They're on the rail body (mats.rail).
-      const rail = this.box(seg, s * (TRACK_W / 2 + WALL_T / 2), wallBottom + wallH / 2, -L / 2, WALL_T, wallH, L + 0.5, { mat: this.glass, body: 'rail', cast: false });
-      const light = this.box(seg, rail.position.x, WALL_H, -L / 2, WALL_T, 0.09, L, { mat: this.lights.get(s), cast: false });
-      rail.geometry.setDrawRange(0, 24); // omit glass end caps at adjoining pieces
-      seg.joinStart.push(light); seg.joinEnd.push(light);
-      seg.joinStart.push(rail); seg.joinEnd.push(rail);
+      const x = s * (TRACK_W + WALL_T) / 2;
+      this.box(seg, x, wallBottom + wallH / 2, -L / 2, WALL_T, wallH, L + 0.5, { body: 'rail' });
+      if (kind !== 'bridge') this.sideRail(seg, s, [[x, 0], [x, -L]]);
     }
     return seg;
+  }
+
+  // Open-ended strips share an edge. Keep glass out of the light and omit
+  // internal end faces so neighbouring pieces never draw over each other.
+  sideRail(seg, side, pts, joinEnd = true) {
+    // Fractional snake steps can leave two samples at the same endpoint.
+    pts = pts.filter((p, i) => i === pts.length - 1 || Math.abs(p[1] - pts[i + 1][1]) > 1e-6);
+    const glass = this.sweepWall(seg, pts, WALL_T, -BOARD_T, WALL_H - LIGHT_HALF, this.glass);
+    const light = this.sweepWall(seg, pts, WALL_T, WALL_H - LIGHT_HALF, WALL_H + LIGHT_HALF, this.lights.get(side));
+    glass.castShadow = light.castShadow = false;
+    seg.joinStart.push(glass, light);
+    if (joinEnd) seg.joinEnd.push(glass, light);
   }
 
   // Make every joint seamless once all the pieces are in place. Two boards meet in a mitre: the plane
@@ -243,14 +254,14 @@ export class Course {
     for (const s of this.segments) if (s.turn) this.turnVisuals(s);
   }
 
-  // Slide the vertices at one end of each mesh ('start': its uphill end, 'end': its downhill end) along the
-  // board until they lie on the plane through J with normal n (world), give or take 2 mm: both sides reach
-  // that far past the plane, so the two meshes overlap a hair instead of leaving a crack the background
-  // shows through where rounding differs. The meshes sit unrotated in seg.group.
+  // Cut to the plane through J with normal n. Opaque boards overlap by
+  // 2 mm on each side to hide rounding errors. Glass must meet exactly.
   cutTo(seg, meshes, which, J, n) {
     const past = J.clone().addScaledVector(n, which === 'end' ? 0.002 : -0.002);
-    const p = past.sub(seg.origin).applyQuaternion(seg.inv), m = n.clone().applyQuaternion(seg.inv);
+    const m = n.clone().applyQuaternion(seg.inv);
     for (const mesh of meshes) {
+      const rail = mesh.material === this.glass || mesh.material === this.lights.get(1) || mesh.material === this.lights.get(-1);
+      const p = (rail ? J : past).clone().sub(seg.origin).applyQuaternion(seg.inv);
       const pos = mesh.geometry.attributes.position, o = mesh.position;
       let zEnd = which === 'start' ? -Infinity : Infinity;
       for (let i = 0; i < pos.count; i++) zEnd = which === 'start' ? Math.max(zEnd, pos.getZ(i)) : Math.min(zEnd, pos.getZ(i));
@@ -293,10 +304,13 @@ export class Course {
     return b;
   }
 
-  // Visual wall swept along a polyline of segment-local [x, z] points: thickness t, from height y0 to y1.
+  // Sweep a wall along local [x, z, optional height offset] samples.
   sweepWall(seg, pts, t, y0, y1, mat) {
     const pos = [], uv = [], ind = [];
     const n = pts.map((p, i) => {
+      // The snake walls ease into straight neighbours. Pin their endpoint
+      // normals to the track axis instead of estimating from the last chord.
+      if ((i === 0 || i === pts.length - 1) && t === WALL_T) return [-1, 0];
       const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
       const dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz);
       return [dz / l, -dx / l];
@@ -307,12 +321,13 @@ export class Course {
       run = 0;
       pts.forEach((p, i) => {
         if (i) run += Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]);
-        for (const [side, y, u] of [fa, fb]) pos.push(p[0] + n[i][0] * side * t / 2, y, p[1] + n[i][1] * side * t / 2), uv.push(u, run / 3);
+        for (const [side, y, u] of [fa, fb]) pos.push(p[0] + n[i][0] * side * t / 2, y + (p[2] ?? 0), p[1] + n[i][1] * side * t / 2), uv.push(u, run / 3);
         if (i < pts.length - 1) { const a = base + i * 2; ind.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
       });
     };
     strip([-1, y0, 0], [-1, y1, 0.1]);
-    strip([-1, y1, 0], [1, y1, 0.1]);
+    if (mat !== this.glass) strip([-1, y1, 0], [1, y1, 0.1]);
+    if (mat.isMeshBasicMaterial && mat !== this.glass) strip([1, y0, 0], [-1, y0, 0.1]);
     strip([1, y1, 0], [1, y0, 0.1]);
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -780,13 +795,8 @@ export class Course {
         pts.push([x, -Math.min(d, d1)]);
       }
       if (pts[pts.length - 1][1] !== -d1) pts.push([outer ? xr : x0 + wig(d1), -d1]);
-      const wall = this.sweepWall(seg, pts, t, y0, y1, outer ? this.glass : wallMat);
-      if (outer) {
-        const light = this.sweepWall(seg, pts, t, WALL_H - 0.045, WALL_H + 0.045, this.lights.get(Math.sign(xr)));
-        wall.castShadow = light.castShadow = false;
-        seg.joinStart.push(wall, light);
-        seg.joinEnd.push(wall, light);
-      }
+      if (outer) this.sideRail(seg, Math.sign(xr), pts);
+      else this.sweepWall(seg, pts, t, y0, y1, wallMat);
       for (let i = 0; i < pts.length - 1; i++) {
         const [xa, za] = pts[i], [xb, zb] = pts[i + 1], len = Math.hypot(xb - xa, zb - za);
         this.box(seg, (xa + xb) / 2, (y0 + y1) / 2, (za + zb) / 2, t, y1 - y0, len * 1.15,
@@ -1019,6 +1029,11 @@ export class Course {
     // catch tray under the gap. It runs on until it is right under the end of the bridge's plane, and the
     // next board starts flush with it there (lane riders drop onto that board, tray riders roll on).
     const exitZ = -L + trayY * Math.tan(seg.slope);
+    // Follow the drop to the catch floor so the next rail starts at the same height.
+    for (const side of [-1, 1]) {
+      const x = side * (TRACK_W + WALL_T) / 2;
+      this.sideRail(seg, side, [[x, 0], [x, gapZ], [x, exitZ, trayY]]);
+    }
     seg.exit = new THREE.Vector3(0, trayY, exitZ).applyQuaternion(seg.quat).add(seg.origin);
     seg.joinEnd.push(this.box(seg, 0, trayY - BOARD_T / 2, (gapZ + 0.3 + exitZ) / 2, TRACK_W, BOARD_T, gapZ + 0.3 - exitZ, { mat: this.boardMat(gapZ + 0.3 - exitZ, seg.startDist + L - (gapZ + 0.3 - exitZ), TRACK_W), body: 'board' }));
     this.dampZones.push({ seg, z0: gapZ, z1: exitZ, yBelow: -0.35, damp: 0.9 });
@@ -1117,6 +1132,7 @@ export class Course {
     const sweep = (poly, mat) => {
       const pos = [], uv = [], ind = [];
       for (let e = 0; e < poly.length; e++) {
+        if (mat === this.glass && e % 2) continue;
         const [r0, h0] = poly[e], [r1, h1] = poly[(e + 1) % poly.length];
         const base = pos.length / 3;
         for (let i = 0; i <= N; i++) {
@@ -1139,8 +1155,8 @@ export class Course {
     sweep([[ri, 0], [ro, 0], [ro, -BOARD_T], [ri, -BOARD_T]], matFloor);
     for (const [r, side] of [[ro, -seg.side], [ri - WALL_T, seg.side]]) {
       const strip = (lo, hi, mat) => sweep([[r, lo], [r, hi], [r + WALL_T, hi], [r + WALL_T, lo]], mat);
-      strip(-BOARD_T, WALL_H, this.glass);
-      strip(WALL_H - 0.045, WALL_H + 0.045, this.lights.get(side));
+      strip(-BOARD_T, WALL_H - LIGHT_HALF, this.glass);
+      strip(WALL_H - LIGHT_HALF, WALL_H + LIGHT_HALF, this.lights.get(side));
     }
   }
 
@@ -1175,7 +1191,9 @@ export class Course {
     seg.joinStart.push(this.box(seg, 0, -BOARD_T / 2, zb / 2, W, BOARD_T, -zb, { mat: this.boardMat(-zb, seg.startDist, W), body: 'board' }));
     const laneW = TRACK_W / 2 + WALL_T + laneWall + 0.075;   // outer edge of left rail → right face of lane wall
     this.box(seg, -W / 2 + laneW / 2, -BOARD_T / 2, (zb - L) / 2, laneW, BOARD_T, L + zb, { mat: this.boardMat(L + zb, seg.startDist - zb, laneW, (laneW - W) / 2), body: 'board' });
-    seg.joinStart.push(this.box(seg, TRACK_W / 2 + WALL_T / 2, 0.3 - BOARD_T / 2, zb / 2 + 0.25, WALL_T, 0.6 + BOARD_T, -zb + 0.5, { mat: this.matRail, body: 'board' }));
+    const right = (TRACK_W + WALL_T) / 2;
+    this.box(seg, right, 0.3 - BOARD_T / 2, zb / 2 + 0.25, WALL_T, 0.6 + BOARD_T, -zb + 0.5, { body: 'board' });
+    this.sideRail(seg, 1, [[right, 0], [right, zb]], false);
     this.runIn = seg;
   }
 

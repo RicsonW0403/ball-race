@@ -467,3 +467,42 @@ it('a saved Long course with a Spiral Drop runs the default instead', () => {
     expect(c).not.toContain('spiral')
   }
 })
+
+it('glass panels and neon strips meet edge to edge through bends and drops', () => {
+  for (const track of ['short', 'medium', 'long']) {
+    const order = ['bridge', 'boost', 'snake', 'slow', 'blocks', 'pegs', 'boost']
+    const { course } = new RaceSim({ seed: 41, order, track })
+    course.root.updateMatrixWorld(true)
+    // Each swept face stores its two vertices at each sample, from start to end.
+    const ends = (seg: any, start: boolean) => {
+      const points: any[] = []
+      const meshes = seg.turn
+        ? course.bands[seg.band].children.filter((m: any) => m.userData.seg === seg.index)
+        : start ? seg.joinStart : seg.joinEnd
+      for (const mesh of meshes) {
+        const glass = mesh.material === course.glass
+        if (!glass && ![...course.lights.values()].includes(mesh.material)) continue
+        const pos = mesh.geometry.attributes.position
+        const stride = pos.count / (glass ? 2 : 4)
+        for (let i = start ? 0 : stride - 2; i < pos.count; i += stride) {
+          for (const j of [i, i + 1]) {
+            const p = new THREE.Vector3().fromBufferAttribute(pos, j).applyMatrix4(mesh.matrixWorld)
+            points.push({ p, material: mesh.material })
+          }
+        }
+      }
+      return points
+    }
+    for (let i = 1; i < course.segments.length; i++) {
+      const a = course.segments[i - 1], b = course.segments[i]
+      const left = ends(a, false), right = ends(b, true)
+      const at = track + ' ' + a.kind + ' to ' + b.kind
+      expect(left.length, at).toBe(24)
+      expect(right.length, at).toBe(24)
+      for (const { p, material } of left) {
+        const distances = right.filter(q => q.material === material).map(q => q.p.distanceTo(p))
+        expect(Math.min(...distances), at).toBeLessThan(0.00002)
+      }
+    }
+  }
+})

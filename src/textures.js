@@ -198,7 +198,7 @@ const ellipseAt = (u, v, u0, v0, ru, rv) => {
 };
 
 // The surface of one planet of the field, painted by its look's style: Mercury grey and cratered, Venus yellow
-// cloud swirls, Earth blue with land, ice and cloud, Mars rust with dark patches and polar caps, Jupiter cream and
+// cloud swirls, Earth blue with land, ice and cloud, Mars rust with dark patches, Jupiter cream and
 // orange bands with the red spot, Saturn gold bands with its rings as a band round the middle, Neptune deep
 // blue with the dark spot. Each is drawn from its own seeded rng, so every page paints the same planet. The
 // texture is small (256×128): a planet is some 40 px across in a race and 24–32 px in a thumbnail.
@@ -245,8 +245,6 @@ export function planetTexture(def) {
           const n = n1(u, v, 4, 5), p = n2(u, v, 5, 4);
           col = mix(L.base, L.light, smooth(0.35, 0.8, n) * 0.7);
           col = mix(col, L.dark, smooth(0.47, 0.6, p) * 0.85);
-          const edge = (n3(u, v, 10, 2) - 0.5) * 0.03;
-          if (v < 0.09 + edge || v > 0.94 + edge) col = mix(col, L.cap, 0.92);
           break;
         }
         case 'bands': {

@@ -12,7 +12,7 @@ export const FIELD = [
   { id: 'moss',     name: 'Earth',   title: 'The Blue Marble',    accent: '#4ab8ff',
     look: { style: 'earth', base: '#1c4cae', light: '#2f78d0', land: '#3d7f3a', desert: '#9a7b47', cloud: '#ffffff' } },
   { id: 'sol',      name: 'Mars',    title: 'The Red Planet',     accent: '#e8483a',
-    look: { style: 'mars', base: '#c0532f', light: '#dc7a4c', dark: '#6e2e1e', cap: '#f4f1ec' } },
+    look: { style: 'mars', base: '#c0532f', light: '#dc7a4c', dark: '#6e2e1e' } },
   { id: 'jam',      name: 'Jupiter', title: 'King of the Planets', accent: '#f59a4e',
     look: { style: 'bands', base: '#e2c69c', light: '#f4e7d0', dark: '#c8743c', deep: '#94502c', spot: '#c4402a' } },
   { id: 'obsidian', name: 'Saturn',  title: 'Lord of the Rings',  accent: '#dcb98a',
