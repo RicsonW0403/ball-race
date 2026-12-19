@@ -274,7 +274,7 @@ try {
   // ---------- framed by the hub ----------
   const hubPage = `${fake.url}/play/ball-race`;
   const frameHtml = src => `<!doctype html><title>hub</title><body style="margin:0"><iframe id="g" src="${src}" style="width:390px;height:800px;border:0"></iframe>
-    <script>window.got = []; addEventListener('message', e => got.push({ data: e.data, origin: e.origin }));</script></body>`;
+    <script>window.got = []; window.starts = []; /* hub:loading, hub:ready */ addEventListener('message', e => (/^hub:(loading|ready)$/.test(e.data?.type) ? starts : got).push({ data: e.data, origin: e.origin }));</script></body>`;
   const bo = fake.addPlayer('Bo', 50_000);
   const hctx = await browser.newContext({ viewport: { width: 420, height: 840 } });
   await hctx.route(`${fake.url}/play/**`, r => r.fulfill({ contentType: 'text/html', body: frameHtml(`${BASE}/?launch=${fake.launch(bo)}`) }));
